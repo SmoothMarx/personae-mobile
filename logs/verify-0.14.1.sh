@@ -20,6 +20,12 @@
 # release: a conflicted revert left in the tree was followed by a full BUILD, and `git revert --abort`
 # then discarded an uncommitted script edit — hence the APK-freshness check in step 5 and the worktrees.)
 #
+# **The per-step logs this script writes under logs/ are NOT tracked** — suite, typecheck, payload,
+# revert and mutant logs. Their content is a function of the tree the run gates on (the suite grew from
+# 327 to 331 checks between W1 and W2, and the committed copies went dirty, making both cleanliness
+# checks below fail for a reason that is not a defect). The transcript is the committed evidence; the
+# build logs and `logs/wire-0.14.1.txt` record ONE specific build/run and stay tracked.
+#
 # What it measures, in order:
 #   1. `npm test` (floor 324, 0 failed, and every 0.14.1 check of BOTH workstreams EXECUTED by name) + tsc;
 #   2. THE PAYLOAD CHECK AGAINST THE UNFIXED TREE — backend.ts from the W1 commit's parent, mock and
