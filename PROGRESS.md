@@ -3427,3 +3427,208 @@ same reason.
 3. **`scripts/patch-android-branding.sh` is part of the release lane but the README's lane (§52-60) does
    not list it** — it was run here (rc 0) so the launch screen matches the shipped 0.13.0. The README is
    the one place the lane is written down and it is one line out of date.
+
+---
+
+## 0.14.1 — the phone stops filing sessions under the wrong profile (2026-10-14)
+
+**Brief: `GOAL-0.14.1.md`** (the user: *"forget the plug-in, let's focus on the android app — I just want to
+fix it, no need to migrate retroactively. It just needs to work from this point on."*). One release, ONE
+workstream, no new dependency, no new RPC, no protocol change, one build, one APK. Baseline `0.14.0` /
+`versionCode` **17**, suite **324/324 passed, 0 failed** (measured before any change); target `0.14.1` /
+`versionCode` **18**, signed with 0.14.0's own release key so it installs straight over it.
+
+### W1 — the profile the user picked reaches the wire, and the row carries the gateway's OWN answer
+
+`src/logic/profileEcho.ts` (new), `src/api/backend.ts`, `src/roster/useRoster.ts`, `src/i18n.ts`,
+`mock/dashboard.mjs` (+ `tests/run.ts`, `logs/wire-0.14.1.*`).
+
+**The rule, in one line:** the create sends the profile it was handed, and what the app files the row
+under is the profile the GATEWAY says it built it under — a disagreement between the two is a notice
+naming both, never a thrown error.
+
+**The defect** was one dropped argument with a total blast radius: `backend.ts`'s dashboard
+`createSession(title)` built `title.trim() ? {title} : {}` and put NO `profile` key on the wire, so
+`_create_session` bound `_profile_home(None)` (`methods_session.py:334`) and built every session in the
+gateway's LAUNCH profile. The interface already declared `createSession(title, profile?)` (`:136`) and
+the legacy implementation already honoured it (`:1377` → `api.createSession(title, profile)`), so the
+two implementations disagreed about the shape they were given — and 47 sessions created from the phone
+(all of them, going back to 2026-10-13) landed under `default` = the face the app calls **Crabby**.
+It was invisible for that long because `mock/dashboard.mjs` answered `session.create` with
+`{session_id, title}` and ignored `params` altogether: no check could see the profile leave, and none
+could see it fail to leave. The mock now models the real contract on both sides — every params frame it
+receives is recorded (`rpcCalls`) and the reply names the profile the session was built under,
+`profile_name`, the way `_response_profile_name` does (`tui_gateway/server.py:545-553`).
+
+- **R1, one writer.** The profile is put on the wire from the app's only create call site, and the key is
+  OMITTED when the caller passed none — never `profile: ""` (the gateway reads `""` as `None` anyway; a
+  frame should not lie about what was asked for).
+- **R2, one shape, both implementations.** A source check asserts both take `(title, profile = '')`, that
+  the dashboard one writes `params.profile`, that the legacy one still delegates with it, and that the
+  `{title}`-only shape which dropped it is gone.
+- **R3, read back what the gateway ANSWERED.** `src/logic/profileEcho.ts` is the pure rule (so it needs
+  no renderer): `null` when the two names agree, when the reply carries no `profile_name` at all
+  (UNKNOWN — recorded in the export log, never invented, never blocking), or when the requested name is a
+  launcher basename the server canonically resolves to the launch profile
+  (`_canonical_profile_request`, `server.py:529-542`: `.hermes`/`hermes` → `default`, unless a real
+  profile of that name exists — which is why the exemption is bounded and tested in that direction too).
+  Otherwise it names both, and the hook shows it on the same `setNotice` channel a refused create already
+  uses. **It is never a throw**: the create succeeded, and a spurious throw here would take the
+  "+ new session" control down with it.
+
+**Checks** (three new, at the end of `tests/run.ts`, 325-327): *…the profile the user picked reaches the
+wire - the recorded session.create params carry it*; *…the gateway's own answer is read back - a mismatch
+is a NOTICE naming both profiles, never a failed create*; *…and the read-back does NOT fire on a correct
+create - the launch profile and its launcher basenames included*.
+
+**RED, measured with the fix removed and the mock and checks kept** (`git stash push -- src/api/backend.ts`,
+i.e. the file at `7562367`, the W1 commit's parent): **`324/327 passed, 3 failed`** — the three by name,
+the first with `THE PROFILE IS ON THE WIRE — this is the defect` (`logs/red-0.14.1-payload.log`). Every
+pre-existing check stayed green on that tree, so the failure is W1-specific and the payload check is not
+a tautology. **GREEN after, with the fix restored byte-identical (`cmp`): `327/327 passed, 0 failed`.**
+
+**Teeth, measured by mutation** (three mutants of `src/logic/profileEcho.ts`, each reverted after, each
+restore proven with `cmp`): the rule made to **never fire** → case **326** fails by name (the mismatch
+case is what proves it fires; 327 fails with it, which is expected — 327 also asserts the bounded
+exemption); made to **always fire** → case **327** fails alone (the positive control is what proves it
+does not fire on a correct create); the **launcher-basename exemption deleted** → case **327** fails
+alone (the launch-profile trap is what proves the exemption is real). 3/3 caught by name, with
+`325/327`, `326/327`, `326/327` green respectively (`logs/mut-0.14.1-*.log`).
+
+**The wire** (`logs/wire-0.14.1.txt`, from `logs/wire-0.14.1.ts` against the fake gateway — the live
+gateway's shapes read from its source, not the live gateway): the raw frames are quoted, not summarised —
+
+    sent     : {"jsonrpc":"2.0","id":"pm1","method":"session.create","params":{"title":"Nova conversa","profile":"host"}}
+    received : {"jsonrpc":"2.0","id":"pm1","result":{"session_id":"sess-new-1","title":"Nova conversa","profile_name":"host"}}
+
+then through the app — the params frame `{"title":"Nova conversa","profile":"host"}`, the row's profile
+`host`, and the read-back `null` (a correct create, no notice); the mismatch branch FIRING — the frame
+still asks for `host`, `profile_name` comes back `default`, the create still resolves (`id=sess-new-1`),
+and the notice reads *"The new session was filed under \"default\", not \"host\"."*; and NOT firing — the
+launch profile (`default` → `default`) and its launcher basename (`hermes` → `default`) both `null`, while
+a REAL `hermes` profile in the roster makes the same reply a disagreement again.
+
+### §6 diagnosis — report only, nothing changed
+
+**(a) The lineage: it is the compression continuation, and it is NOT the app's path.**
+Read from a **copy** of `~/.hermes/state.db` (the real store was never opened, let alone written — R5):
+the phone's population is **48 rows** with `user_id='personae-mobile:personae-mobile'` (the brief counted
+47 when it was written), every one of them `profile_name='default'`, and **43 of the 48 carry a
+`parent_session_id`** — each parent being the session created just before it, 12–25 s apart, forming
+five chains. **43 of the 48 have `end_reason='compression'`**, 3 `ws_orphan_reap`, 2 no `end_reason` at
+all (the Plex row is one of the two), and the parent of the Plex row begins
+`[CONTEXT COMPACTION — REFERENCE ONLY]`. That is the compression-reset continuation, not a client
+parameter: the writers of `parent_session_id` are the client-supplied param (`methods_session.py:380`),
+the branch/seed paths (`:255`, `:283`), and the routing-transition INSERT that lands
+`parent_session_id` + `model_config._reset_from` atomically (`gateway/session_recovery.py:416-438`; the
+`acp_adapter` provenance note names the shape outright: *"a continuation is a session whose immediate
+parent ended with `end_reason='compression'`"*).
+
+**The app cannot send it, measured both ways:** `grep -rn parent_session_id src app` → **3** hits, all
+read-only (`client.ts:49`, `dashboard.ts:104`, `backend.ts:322` are type/field copies, none of them in a
+request); the positive control `grep -rn session_id src app` → **55** hits on the same tree, so the probe
+can find things. The cause is not inside the app's own session path, so per §6(a) this is reported and
+**stopped** — nothing in the app was changed for it.
+
+One correction to the brief's premise, worth keeping: the field is NOT written on a plain create at all.
+`_create_session` deliberately persists NO row (*"we intentionally do NOT persist a DB row here"*,
+`:445-460`), and `_ensure_session_db_row` writes the row on the first prompt with the parent **from the
+session record** (`session_workdir.py:538`); a continuation is a DIFFERENT row written by the transition
+path above. Also: `created_source` is **not** the calling client — it is `_resolve_session_platform()`
+reading the gateway PROCESS's own env (`server.py:1560-1573`, `HERMES_DESKTOP`), which is why 31 rows say
+`tui` and 17 say `desktop` in one population and why the Plex row's `created_source=desktop` says nothing
+about who created it. That evidence line should not be read as "the desktop did it".
+
+**(b) A retried create cannot mint a duplicate on this path — the path has no retry.**
+`_create_session` documents the remedy (`methods_session.py:340-370`: a stable `idempotency_key` gets the
+SAME session back, *"which would leave a duplicate child"* otherwise) and the app sends none — but it
+does not need to: the dashboard socket fails EVERY pending RPC on close (`dashboard.ts:340-346`) and
+refuses a new one on a closed socket without re-sending anything (`:443-464`), `backend.createSession`
+awaits exactly ONE `live.rpc('session.create', …)` with no retry wrapper, and its only caller
+(`app/index.tsx:1202`) calls it once. So a socket drop mid-create produces a REJECTION the user sees, not
+a second mint; the ~40 untitled rows are explained by (a) instead (compression continuations of
+conversations that started as untitled drafts) and by the profile being dropped. **The wire was not
+changed for this, as the brief requires.**
+
+**(c) An untitled create used to send nothing at all.**
+`title.trim() ? {title} : {}` meant an empty title put an EMPTY params object on the wire — pre-fix there
+was no frame that could carry a profile even in principle, which is why every untitled draft was
+double-fated. After W1 the frame is `{"profile":"host"}` — the title key is still omitted when there is
+no title (measured in `logs/wire-0.14.1.txt`); the consequence noted here is that the gateway titles such
+a row from the first prompt's preview, and there is nothing else in the app that could ever have carried
+the profile for it.
+
+### The build, the artifact, and the checks
+
+The documented lane, in order: `CI=1 npx expo prebuild -p android --no-install` (rc 0; the generated
+`android/app/build.gradle` reads `versionCode 18 / versionName "0.14.1"`, and no version field was
+hand-edited) → `bash scripts/patch-android-signing.sh` (rc 0) → `bash scripts/patch-android-branding.sh`
+(rc 0) → the container build
+(`docker run --rm --env-file ~/.personae-android/build.env -v "$PWD":/work … personae-android:1 bash -lc
+'./gradlew :app:assembleRelease --no-daemon --console=plain'`, `logs/gradle-0141.log`): **BUILD SUCCESSFUL
+in 6m 29s, 605 actionable tasks** (577 executed, 28 up-to-date). The release signing configuration is the
+one in use, said out loud at configuration time: `Personae: release build signed with
+/signing/personae-release.keystore` (`logs/gradle-0141.log:71`) — the debug fallback that would have made
+this APK un-installable never fired (asserted both ways in the verifier). The container's root-owned
+`android/build` + `android/.kotlin` were chowned back to the host user.
+
+| | 0.14.0 (shipped) | 0.14.1 (this build) |
+|---|---|---|
+| artifact | `dist/personae-0.14.0.apk` — 131,681,049 B | `dist/personae-0.14.1.apk` — **131,680,893 B** |
+| `aapt2 dump badging` | `versionCode='17' versionName='0.14.0'` | `versionCode='18' versionName='0.14.1'` |
+| signer SHA-256 (`apksigner verify --print-certs`) | `bd40e005…dd37f26` | `bd40e005…dd37f26` — **the same key**, so it installs in place, nothing to re-enter |
+| file sha256 | — | `a0c3375f2fd80758415b7c5318e85e7b6f8c440c73a714f212928865351f1c94` |
+
+`logs/verify-0.14.1.sh` → `logs/verify-0.14.1.txt`: **26 PASS / 0 FAIL / 4 MANUAL**, ending
+`RESULT: PASS — 0.14.1 verified`. Every device-only item is `MANUAL`, never PASS. The verifier's own
+writes are the ones it measures: it runs `npm test`/`tsc`, proves the payload check red on the unfixed
+tree **and** that the other 324 stayed green there, runs the three mutants and requires each named case
+to be the one that fails, re-runs the wire driver, reads versionCode/versionName/signer FROM the APK, and
+performs the revert measurement. It refuses to start on a dirty tree (the revert step resets to HEAD) and
+proves every restore with `cmp`.
+
+### Revert discipline, measured
+
+`git revert --no-commit f6044f7` (W1 alone) against the tip: the reverted tree is **`324/324 passed,
+0 failed`** — the three 0.14.1 checks leave with their workstream and nothing else moves. Then
+`git reset --hard HEAD`, and the tree is verified clean again with the fixed `backend.ts` back in place
+(both asserted by the verifier, not by hand).
+
+### What could not be verified
+
+- **The device runs: NOT RUN.** No phone was attached (`adb devices` empty), so §9's own check — the user
+  installs `dist/personae-0.14.1.apk` over 0.14.0 and creates a session under `host`, which must land in
+  `~/.hermes/profiles/host/state.db` with `profile_name=host` — has NOT been watched happen. The rule
+  (the suite), the read-back (the wire log) and the artifact (its own badging and signer) are measured;
+  the phone is not, and nothing about it is claimed. **No device was touched and nothing was installed.**
+- **The live gateway was never called.** Its half is read from source today
+  (`_create_session` / `_response_profile_name`); the frames in `logs/wire-0.14.1.txt` are the mock's,
+  whose `session.create` now answers the same shape.
+- **`~/.hermes/hermes-agent` was read, never modified** (the parent-lineage investigation above); the
+  plugin was not opened for change either, per the brief.
+- **The 48 mis-filed rows are exactly where they were.** Nothing was migrated, re-keyed, moved or
+  deleted; the diagnostic above read a COPY of the store in the scratch directory. Forward-fix only.
+- **iOS parity**: only Android was built.
+
+### Deviations from the brief, named
+
+1. **`README.md:52-60` is NOT the build lane** — those lines are the Expo-Go instructions, and the repo
+   contains no docker lane in `README.md` at all (`grep -n 'docker run\|assembleRelease' README.md` → 0
+   hits). The lane the brief prints in §7 is the real one (also in `GOAL-UI.md:102-105`,
+   `GOAL-0.13.0.md:527-530`) and it is the one used here. Reported rather than silently worked around —
+   and 0.14.0's own record repeated the same stale citation, so it is now on the record twice.
+2. **The read-back is the NOTICE, not the degraded diagnostic.** §4.3 allows the fallback only if the
+   comparison cannot be made safe for both a non-launch profile and the launch profile; it can (the
+   helper resolves the server's own canonicalization, and case 327 proves both the launch row and the
+   launcher basename produce no notice — while a REAL profile of that name still does).
+3. **The brief's "47 sessions" is 48 today** on this store; the identity (`user_id` prefix
+   `personae-mobile`) and the conclusion (every one of them in `default`) are unchanged.
+4. **The new notice string is in BOTH i18n tables.** The parity check (`tests/run.ts:2503`) allows an
+   EN-only leaf only under `t.settings.*`, and this string belongs to the `plus` (new-session) flow, so
+   writing it EN-only would have gone red.
+5. **The mock gained a `createProfileEcho` override** (default `null` = echo the requested profile, as
+   `_response_profile_name` does). Without it the misfiling shape — a session built under a profile other
+   than the one asked for — could not be driven at all, and case 326 would have nothing to be red about.
+6. **No leak sweep was run and none is claimed**: §8 of this brief does not ask for one, so the record
+   says only what was measured. No credential value appears anywhere in this work; the env names were
+   read, never printed.
