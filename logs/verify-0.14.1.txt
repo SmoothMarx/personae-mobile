@@ -1,8 +1,8 @@
 verify-0.14.1 — W1: the profile the user picked reaches the wire, and the gateway own answer is read back
-tree 7f7f518 · W1 f6044f7 · unfixed tree 7562367
+tree a183b77 · W1 f6044f7 · unfixed tree 7562367
 
 ── 0. the tree this verifier starts from ──
-PASS   no tracked file is modified before the run (the revert step resets to HEAD)
+PASS   no tracked file is modified before the run (the revert step restores exactly what it changed)
 
 ── 1. the suite ──
        npm test: 327/327 passed, 0 failed
@@ -62,6 +62,7 @@ PASS   the debug-signing fallback did not fire
 PASS   BUILD SUCCESSFUL in the build log
 
 ── 7. the revert measurement (W1 alone) ──
+       the revert rewrote: GOAL-0.14.1.md logs/wire-0.14.1.ts logs/wire-0.14.1.txt mock/dashboard.mjs src/api/backend.ts src/i18n.ts src/logic/profileEcho.ts src/roster/useRoster.ts tests/run.ts
        npm test with W1 reverted: 324/324 passed, 0 failed
 PASS   W1 reverts alone and the suite is green on the reverted tree (324/324 passed, 0 failed)
 PASS   the tree is restored after the revert measurement (no tracked modification left)

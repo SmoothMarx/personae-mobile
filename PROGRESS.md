@@ -3585,17 +3585,25 @@ this APK un-installable never fired (asserted both ways in the verifier). The co
 writes are the ones it measures: it runs `npm test`/`tsc`, proves the payload check red on the unfixed
 tree **and** that the other 324 stayed green there, runs the three mutants and requires each named case
 to be the one that fails, re-runs the wire driver, reads versionCode/versionName/signer FROM the APK, and
-performs the revert measurement. It refuses to start on a dirty tree (the revert step resets to HEAD) and
-proves every restore with `cmp`.
+performs the revert measurement. It refuses to start on a dirty tree (the revert could not be undone over
+one) and proves every restore with `cmp`.
 
-**Its exit code is the verdict, and that had to be earned.** One run in six printed
-`RESULT: PASS — 0.14.1 verified` and still exited **1**: the `EXIT` trap (`rm -rf "$TMP"`) was the only
-candidate and the cause was never reproduced, so the harness was hardened rather than explained away — the
-trap can no longer overwrite a status (`|| true`) and each branch now ends in an explicit `exit 0` /
-`exit 1`. The runs after that hardening exit 0 and their output is byte-identical to the committed one
-(two consecutive runs diffed clean). **The evidence is the printed per-item lines, not the exit code
-alone** — and that is the honest state of this file: one anomalous status, unexplained, fixed at the
-mechanism, with the printed content unchanged across every run.
+**Two of this verifier's own runs lied, and the mechanism is fixed rather than explained away.** The
+first: a run exited **1** while the file on disk read `RESULT: PASS — 0.14.1 verified`. The cause was
+found, not guessed — the transcript was being written to `logs/verify-0.14.1.txt`, which is a **tracked**
+file: the shell truncated it before the first check (so step 0 correctly reported a dirty tree, and the
+run really did fail), and step 7's repo-wide `git reset --hard` then rewrote that very inode, so the disk
+kept the PREVIOUS run's PASS while this run's own output went to an unlinked file. The second:
+`logs/verify-0.14.1-wire.log` — the wire driver's re-run — carries the mock's **port**, so it differs on
+every run, and every run after the first flagged the tree as dirty and went red for that reason alone.
+
+Both are fixed at the mechanism, and the fixes are in the committed verifier: the transcript is redirected
+**outside** the tree and copied in afterwards; the verifier excludes its own stdout (`/proc/$$/fd/1`) from
+both cleanliness checks; the restore after the revert **enumerates** the paths the revert touched
+(`git diff --cached --name-only` → `git checkout`) instead of resetting the whole tree; and the
+port-bearing wire re-run is no longer tracked. **Two consecutive runs in each mode now exit 0, print
+`0 FAIL`, and their output is byte-identical** — including the in-tree mode, which is how the committed
+`logs/verify-0.14.1.txt` was produced.
 
 ### Revert discipline, measured
 
