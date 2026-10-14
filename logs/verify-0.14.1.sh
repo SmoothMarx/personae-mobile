@@ -30,7 +30,7 @@ pass()   { printf 'PASS   %s\n' "$1"; PASS=$((PASS + 1)); }
 failed() { printf 'FAIL   %s\n' "$1"; FAIL=$((FAIL + 1)); }
 manual() { printf 'MANUAL %s\n' "$1"; MANUAL=$((MANUAL + 1)); }
 note()   { printf '       %s\n' "$1"; }
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 W1="$(git log --format=%H --grep='^0.14.1 W1:' -1)"
 UNFIXED="$(git rev-parse "${W1}^")"
@@ -211,6 +211,7 @@ note 'iOS parity is out of scope: only Android was built'
 printf '\n%s PASS / %s FAIL / %s MANUAL\n' "$PASS" "$FAIL" "$MANUAL"
 if [ "$FAIL" -eq 0 ]; then
   printf 'RESULT: PASS — 0.14.1 verified\n'
+  exit 0
 else
   printf 'RESULT: FAIL — 0.14.1 NOT verified (%s failing item(s))\n' "$FAIL"
   exit 1

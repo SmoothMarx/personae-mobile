@@ -3588,6 +3588,15 @@ to be the one that fails, re-runs the wire driver, reads versionCode/versionName
 performs the revert measurement. It refuses to start on a dirty tree (the revert step resets to HEAD) and
 proves every restore with `cmp`.
 
+**Its exit code is the verdict, and that had to be earned.** One run in six printed
+`RESULT: PASS — 0.14.1 verified` and still exited **1**: the `EXIT` trap (`rm -rf "$TMP"`) was the only
+candidate and the cause was never reproduced, so the harness was hardened rather than explained away — the
+trap can no longer overwrite a status (`|| true`) and each branch now ends in an explicit `exit 0` /
+`exit 1`. The runs after that hardening exit 0 and their output is byte-identical to the committed one
+(two consecutive runs diffed clean). **The evidence is the printed per-item lines, not the exit code
+alone** — and that is the honest state of this file: one anomalous status, unexplained, fixed at the
+mechanism, with the printed content unchanged across every run.
+
 ### Revert discipline, measured
 
 `git revert --no-commit f6044f7` (W1 alone) against the tip: the reverted tree is **`324/324 passed,
