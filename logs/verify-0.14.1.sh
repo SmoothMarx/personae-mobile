@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # 0.14.1 W1 verifier — one PASS/FAIL/MANUAL line per item, ending with a RESULT line.
 #
-#   bash logs/verify-0.14.1.sh | tee logs/verify-0.14.1.txt
+#   bash logs/verify-0.14.1.sh > /tmp/verify-0.14.1.txt 2>&1; cp /tmp/verify-0.14.1.txt logs/verify-0.14.1.txt
 #
-# RUN IT ON A CLEAN TREE. Steps 2 and 7 mutate tracked files and restore them: step 2 from its own
-# backup (proven with `cmp`), step 7 with `git revert --no-commit` followed by `git reset --hard HEAD`.
-# An uncommitted tracked change would be destroyed by that reset, so step 0 refuses to continue if one
-# exists. Nothing under `logs/` is tracked by default (the directory is git-ignored); this script never
-# writes a file that is committed.
+# **Redirect the run OUTSIDE the tree, then copy the transcript in.** That is not a style preference: a
+# tracked transcript that the shell truncates at start is a file this run has MODIFIED before its first
+# check, so step 0 sees a dirty tree (correctly), step 7's restore rewrites the very inode bash is
+# streaming to, and the run then exits non-zero while the file on disk shows the PREVIOUS run's verdict —
+# observed exactly once here (`RESULT: PASS` on disk, rc 1, and the run's real output lost). The verifier
+# also excludes its own stdout from the two cleanliness checks, and restores ONLY the paths its revert
+# touched, so a transcript that does live in the tree can no longer be clobbered underneath it.
+#
+# RUN IT ON A CLEAN TREE. Steps 2, 3 and 7 mutate tracked files and restore them: step 2 and 3 from their
+# own backups (proven with `cmp`), step 7 with `git revert --no-commit` followed by an enumerated restore
+# of exactly what the revert changed. An uncommitted tracked change would be destroyed by that restore,
+# so step 0 refuses to continue if one exists.
 #
 # What it measures, in order:
 #   1. `npm test` (floor 324, 0 failed, and the three 0.14.1 checks EXECUTED by name) and `tsc` rc;
@@ -32,6 +39,14 @@ manual() { printf 'MANUAL %s\n' "$1"; MANUAL=$((MANUAL + 1)); }
 note()   { printf '       %s\n' "$1"; }
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
+# This run's own transcript, as a path relative to the tree (empty when stdout is a pipe/terminal).
+# Both cleanliness checks ignore it: it is being written while they look, and a tracked transcript must
+# never be mistaken for a dirty working tree.
+OUT_ABS="$(readlink -f /proc/$$/fd/1 2>/dev/null || true)"
+OUT_REL="${OUT_ABS#"$PWD"/}"
+[ -n "$OUT_ABS" ] && [ "$OUT_REL" = "$OUT_ABS" ] && OUT_REL=''
+dirty_paths() { git status --porcelain | grep -v '^?? ' | { if [ -n "$OUT_REL" ]; then grep -vF -- " $OUT_REL"; else cat; fi; } || true; }
+
 W1="$(git log --format=%H --grep='^0.14.1 W1:' -1)"
 UNFIXED="$(git rev-parse "${W1}^")"
 APK="dist/personae-0.14.1.apk"
@@ -50,9 +65,9 @@ printf 'verify-0.14.1 — W1: the profile the user picked reaches the wire, and 
 printf 'tree %s · W1 %s · unfixed tree %s\n' "$(git rev-parse --short HEAD)" "${W1:0:7}" "${UNFIXED:0:7}"
 
 printf '\n── 0. the tree this verifier starts from ──\n'
-DIRTY="$(git status --porcelain | grep -v '^?? ' || true)"
-if [ -z "$DIRTY" ]; then pass 'no tracked file is modified before the run (the revert step resets to HEAD)'
-else failed 'tracked files are modified before the run — refusing to reset over them:'; printf '%s\n' "$DIRTY"; fi
+DIRTY="$(dirty_paths)"
+if [ -z "$DIRTY" ]; then pass 'no tracked file is modified before the run (the revert step restores exactly what it changed)'
+else failed 'tracked files are modified before the run — refusing to restore over them:'; printf '%s\n' "$DIRTY"; fi
 
 printf '\n── 1. the suite ──\n'
 npm test > logs/verify-0.14.1-suite.log 2>&1
@@ -174,6 +189,10 @@ if grep -qF 'BUILD SUCCESSFUL' logs/gradle-0141.log; then pass 'BUILD SUCCESSFUL
 
 printf '\n── 7. the revert measurement (W1 alone) ──\n'
 if git revert --no-commit "$W1" > logs/verify-0.14.1-revert-git.log 2>&1; then
+  # The paths this revert staged, enumerated BEFORE the restore: the restore touches exactly these and
+  # nothing else — a repo-wide reset once rewrote this verifier's own transcript mid-run.
+  REVERTED="$(git diff --cached --name-only)"
+  note "the revert rewrote: $(printf '%s' "$REVERTED" | tr '\n' ' ')"
   npm test > logs/verify-0.14.1-revert.log 2>&1
   note "npm test with W1 reverted: $(summary logs/verify-0.14.1-revert.log)"
   if printf '%s' "$(summary logs/verify-0.14.1-revert.log)" | grep -qE '/[0-9]+ passed, 0 failed'; then
@@ -182,11 +201,16 @@ if git revert --no-commit "$W1" > logs/verify-0.14.1-revert-git.log 2>&1; then
     failed "the reverted tree is not green: $(summary logs/verify-0.14.1-revert.log)"
     failed_names logs/verify-0.14.1-revert.log | sed 's/^/       /'
   fi
+  git reset -q
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if git cat-file -e "HEAD:$path" 2>/dev/null; then git checkout -q -- "$path"; else rm -f -- "$path"; fi
+  done <<< "$REVERTED"
 else
   failed 'git revert --no-commit of W1 did not apply cleanly'
+  git reset -q
 fi
-git reset --hard HEAD > /dev/null 2>&1
-DIRTY_AFTER="$(git status --porcelain | grep -v '^?? ' || true)"
+DIRTY_AFTER="$(dirty_paths)"
 if [ -z "$DIRTY_AFTER" ]; then pass 'the tree is restored after the revert measurement (no tracked modification left)'
 else failed 'the tree is NOT clean after the revert measurement'; printf '%s\n' "$DIRTY_AFTER"; fi
 if cmp -s "$TMP/backend.fixed.ts" src/api/backend.ts; then pass 'and the fixed backend.ts is still in place after the restore'
