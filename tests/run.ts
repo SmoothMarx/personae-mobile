@@ -191,7 +191,8 @@ import {
   readPortable,
 } from '../src/sync/preferences';
 import { SYNC_KEYS as SYNC_KEY_LIST } from '../src/sync/uiSync';
-import { addSecret, buildLogDocument, createLog, redact } from '../src/logging';
+import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../src/logging';
+import { NO_CONNECTION, UNKNOWN as UNKNOWN_VERSION, systemLine, versionDetails, versionFrom, versionLabel } from '../src/logic/appVersion';
 import { contentToText, formatAge, formatDate, formatDateTime, formatHours, initialOf } from '../src/format';
 import { DEFAULT_LANGUAGE, EN_ONLY_SETTINGS_KEYS, getLanguage, setLanguage, stringsFor, t } from '../src/i18n';
 import { colors, radius, space } from '../src/theme';
@@ -302,6 +303,8 @@ import {
   settingsRows,
   siblingBelow,
   subPageRows,
+  versionFooterRow,
+  settingsFooterRows,
   visiblePageIds,
 } from '../src/settingsPages';
 // 0.12.0 — the plan module, the vendored text module, and (for D5) the same parsers the plan module
@@ -8628,6 +8631,128 @@ async function main(): Promise<void> {
       quietBackend.dispose();
       await quiet.close();
     }
+  });
+
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.14.1 W2 (§10) — the app can say which version it is. the user, 2026-10-14: *"try to squeeze in a
+  // version button to the settings for 0141, so i can tell within the app which version I'm running"*.
+  // The row is DATA (the plan module), its label is built from the ONE reader, and it paints with the
+  // gateway unreachable. The artifact half of the proof is §10.4, in the verifier, because the suite
+  // cannot read the APK.
+  // ════════════════════════════════════════════════════════════════════════════════════════
+
+  test('0.14.1 W2: the version FOOTER row - the label is BUILT from the reader, and the screen never types it', () => {
+    // §10.3.1 — for given inputs, the label is `Personae <version> (<versionCode>)`
+    const fixture = versionFrom(
+      { name: 'Personae', version: '0.14.1', android: { versionCode: 18 } },
+      { os: 'android', osVersion: 36, device: 'Pixel 8' },
+    );
+    const row = versionFooterRow(fixture, 'http://100.64.0.2:9119');
+    assert.equal(row.label, 'Personae 0.14.1 (18)', 'name, version, versionCode in parentheses');
+    assert.equal(row.id, 'version', 'the footer has its own id, not a page id');
+    assert.deepEqual(
+      row.detail.map((line) => line.key),
+      ['versionName', 'versionCode', 'system', 'connection'],
+      '§10.2: versionName, versionCode, the OS/device, and the active connection',
+    );
+    assert.deepEqual(row.detail.map((line) => line.value), ['0.14.1', '18', 'android 36 · Pixel 8', 'http://100.64.0.2:9119']);
+    // …and it moves with the value: a release bump needs no edit to the screen
+    assert.equal(versionFooterRow({ ...fixture, version: '9.9.9', versionCode: '99' }, '').label, 'Personae 9.9.9 (99)');
+    assert.equal(systemLine({ ...fixture, device: '' }), 'android 36', 'an unnamed handset leaves the OS line alone');
+
+    // §10.2 — it is a FOOTER, never a section row, and it did not loosen the row type to become one
+    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway'], 'the index rows are unchanged');
+    assert.ok(!settingsRows().some((r) => (r.id as string) === 'version'), 'the footer is not a section row');
+    assert.ok(!(visiblePageIds() as readonly string[]).includes('version'), 'and it opens no sub-page');
+    assert.deepEqual(settingsFooterRows(fixture, '').map((r) => r.id), ['version'], 'one footer row, drawn under them');
+
+    // …and the SCREEN prints the plan's label rather than a number of its own
+    const code = settingsCode();
+    assert.match(code, /settingsFooterRows\(appVersion\(\), form\.baseUrl\)\.map\(/, 'the footer comes from the plan, with LOCAL inputs');
+    assert.match(code, /\{row\.label\}/, "the screen prints the plan's label");
+    assert.match(code, /row\.detail\.map\(/, 'and the disclosure prints the plan\'s detail');
+    assert.ok(!/['"]\d+\.\d+\.\d+['"]/.test(code), 'no version number is a literal anywhere in app/settings.tsx');
+    assert.ok(!/appVersion:\s*['"]|versionCode:\s*['"]/.test(code), 'the support-log header takes its two values from the reader too');
+  });
+
+  test('0.14.1 W2: ONE reader - only src/logging.ts reads the config version fields, and both callers use it', () => {
+    // §10.3.2 — the repo's existing source-guard style (tests/run.ts:966-975): walk the production tree,
+    // strip comments, and name the files that carry the rule.
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!/\.tsx?$/.test(entry.name)) continue;
+        if (codeOnly(readFileSync(full, 'utf8')).includes('expoConfig')) out.push(full.slice(process.cwd().length + 1));
+      }
+      return out;
+    };
+    const readers = [...walk(join(process.cwd(), 'src')), ...walk(join(process.cwd(), 'app'))].sort();
+    assert.deepEqual(readers, ['src/logging.ts'], 'exactly ONE module reads the embedded config — the reader');
+    const reader = codeOnly(readFileSync(join(process.cwd(), 'src', 'logging.ts'), 'utf8'));
+    assert.match(reader, /export function appVersion\(\): AppVersion/, 'and it exports the one function that answers the question');
+    assert.match(reader, /expoConfig/, 'the read itself is there');
+
+    // the two callers that used to read it themselves now call the reader
+    assert.match(settingsCode(), /appVersion\(\)/);
+    assert.match(wizardCode(), /appVersion\(\)/);
+    assert.ok(!/expoConfig|Constants/.test(settingsCode()), 'the settings screen reads no config of its own');
+    assert.ok(!/expoConfig|Constants/.test(wizardCode()), 'nor does the wizard');
+
+    // and the reader answers OFF the phone: the suite imports it and gets `unknown`, never a fabrication.
+    // (`expo-constants` reaches react-native, which this runner cannot parse — so a top-level import in
+    // logging.ts would have taken the whole suite down; the lazy read is what makes this line possible.)
+    const here = appVersion();
+    assert.equal(here.version, UNKNOWN_VERSION, 'no embedded config here ⇒ unknown, not a version');
+    assert.equal(versionLabel(here), 'Personae unknown (unknown)');
+  });
+
+  test('0.14.1 W2: the row paints with the gateway UNREACHABLE - no backend, no recheck, no gateway status', () => {
+    // §10.3.3 (R-W2.3). The moment you most want to know what is installed is the moment the connection
+    // is broken, so the row takes exactly two LOCAL inputs and nothing else.
+    assert.equal(versionFooterRow.length, 2, 'the row is built from the version value and this phone\'s address — nothing else');
+    const row = versionFooterRow(appVersion(), '');
+    assert.equal(row.label, 'Personae unknown (unknown)', 'a complete label even with nothing readable');
+    assert.deepEqual(
+      row.detail.map((line) => line.value).filter((value) => !value.trim()),
+      [],
+      'every detail line has something to say',
+    );
+    assert.equal(row.detail[row.detail.length - 1].value, NO_CONNECTION, 'no stored address is said as such');
+    assert.equal(versionDetails(versionFrom(null), ' http://10.0.0.9:9119 ')[3].value, 'http://10.0.0.9:9119', 'a stored address is trimmed, not masked');
+
+    // …and the screen draws it with a LOCAL value, outside every connectivity gate: the second argument
+    // is `form.baseUrl` (a stored setting), never the diagnostic/probe/recheck state.
+    const code = settingsCode();
+    assert.ok(!/settingsFooterRows\(appVersion\(\), (diagnostic|probe|busy|status)/.test(code), 'nothing gateway-shaped reaches the row');
+    assert.match(code, /settingsFooterRows\(appVersion\(\), form\.baseUrl\)/, 'the stored address is what it shows');
+    // the label the user reads is built by the plan, and the plan's own read is the reader's value
+    assert.match(settingsCode(), /\{row\.label\}/, 'the row paints the plan`s label');
+    assert.ok(!/versionLabel\s*\(/.test(settingsCode()), 'the screen does not rebuild the label itself');
+  });
+
+  test('0.14.1 W2: the log header and the plan keep the shape they had — the READ moved, not the contract', () => {
+    // §10.3.4 — the refactor of R-W2.1 must leave the two interfaces it touched unchanged in intent: the
+    // support-log header's line, and the Settings plan's rows. These are the same claims their own
+    // long-standing checks make, asked again here at the point the values are now sourced from.
+    const doc = buildLogDocument(
+      { appVersion: '0.14.1', versionCode: '18', surface: 'dashboard', baseUrl: 'http://10.0.0.15:9119' },
+      '',
+      [],
+    );
+    assert.match(doc, /App: 0\.14\.1 \(versionCode 18\)/, 'the header still prints `App: <version> (versionCode <code>)`');
+    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway'], 'the index rows are the same three');
+    assert.deepEqual(subPageRows('gateway').map((r) => r.id), ['advanced'], 'and Advanced is still inside Gateway Settings');
+    assert.equal(pageTitle('index'), t.settings.pagesTitle, 'the index title is unchanged');
+    // the header's two values come from the reader's fields, in the one place that composes them
+    const src = settingsSource();
+    assert.match(src, /appVersion: installed\.version/);
+    assert.match(src, /versionCode: installed\.versionCode/);
+    assert.match(src, /const installed = appVersion\(\)/, 'read once, in the export path');
   });
 
   // ─────────────────────────────────────────────────────── report ──

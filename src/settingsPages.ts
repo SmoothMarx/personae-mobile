@@ -21,6 +21,7 @@
  */
 
 import { t } from './i18n';
+import { type AppVersion, type AppVersionDetail, versionDetails, versionLabel } from './logic/appVersion';
 
 export type SettingsPageId = 'index' | 'agent' | 'notifications' | 'gateway' | 'advanced';
 
@@ -135,6 +136,43 @@ export function subPageRows(id: SettingsPageId): SettingsPageRow[] {
 
 export function settingsRows(): SettingsPageRow[] {
   return SETTINGS_PAGE_ROWS.filter((row) => row.always);
+}
+
+// ────────────────────── 0.14.1 W2 (§10.2): the version FOOTER — data, beside the rows ──
+
+/**
+ * the user, 2026-10-14: *"try to squeeze in a version button to the settings for 0141, so i can tell
+ * within the app which version I'm running"* — and the row has to be TRUE against the installed APK,
+ * so its label is built from the ONE reader (`appVersion()`, `src/logging.ts`) rather than typed here.
+ *
+ * **It is a FOOTER, not a section row.** It does not go in `settingsRows()`, it gets no
+ * `SettingsPageId`, and it does not loosen `SettingsPageRow.id` (`Exclude<SettingsPageId,'index'>`): a
+ * row that navigates nowhere is not a sub-page, and the suite asserts the index's rows and their order.
+ * Its id is its own literal, so nothing can mistake it for a page.
+ *
+ * **It is offline by construction (R-W2.3).** Both inputs are LOCAL — the value the reader got from the
+ * APK, and this phone's stored address — so the row and its detail paint with no backend, no
+ * `recheck()`, no gateway status. The moment the user most wants to know what is installed is the moment
+ * the connection is broken.
+ */
+export const SETTINGS_FOOTER_ID = 'version' as const;
+
+export type SettingsFooterRow = {
+  id: typeof SETTINGS_FOOTER_ID;
+  /** Built from the reader — `Personae 0.14.1 (18)` — never a literal in JSX. */
+  label: string;
+  /** What a tap reveals. Each `label` is a `t.settings.*` key the screen resolves. */
+  detail: AppVersionDetail[];
+};
+
+/** The one footer row, for a value the reader produced and the address this device holds. */
+export function versionFooterRow(version: AppVersion, connection: string): SettingsFooterRow {
+  return { id: SETTINGS_FOOTER_ID, label: versionLabel(version), detail: versionDetails(version, connection) };
+}
+
+/** What the index draws UNDER its section rows. Today exactly one row. */
+export function settingsFooterRows(version: AppVersion, connection: string): SettingsFooterRow[] {
+  return [versionFooterRow(version, connection)];
 }
 
 /** The key into the string table for a scope chip. Every scope has words, never a bare colour. */

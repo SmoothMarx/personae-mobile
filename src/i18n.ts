@@ -416,6 +416,18 @@ const en = {
       'A setting is either shared with the desktop or kept on this phone. A gateway address or a key is never shared: the desktop dials itself and this phone dials the tailnet.',
     scopeOpen: 'See what is shared',
 
+    // ── 0.14.1 W2: the version FOOTER on this index (§10.2) ──────────────────
+    // The row's LABEL is built from the reader (`Personae 0.14.1 (18)`), so no string here carries a
+    // version number — these are only the four detail lines the disclosure reveals and its two
+    // accessibility labels. EN only, like the rest of this release's new words: the PT table is left in
+    // place and this asymmetry is declared in `EN_ONLY_SETTINGS_KEYS`.
+    versionDetailVersionName: 'Version name',
+    versionDetailVersionCode: 'Version code',
+    versionDetailSystem: 'System',
+    versionDetailConnection: 'Connection',
+    versionShow: 'Show what is installed',
+    versionHide: 'Hide what is installed',
+
     // ── 0.10.0: Gateway Settings and the connection wizard ───────────────────
     // The two nouns the user uses for the two kinds of connection, and the only words the connections
     // dropdown adds of its own: every other role keeps its `roleLabel()` name (src/routes.ts).
@@ -875,6 +887,14 @@ export const EN_ONLY_SETTINGS_KEYS = [
   'wizResume',
   'wizSaved',
   'wizAddConnection',
+  // 0.14.1 W2 — the version footer row on the Settings index (§10.2): its four detail lines and its
+  // two accessibility labels. The row's own label is built from the reader, not from a string.
+  'versionDetailVersionName',
+  'versionDetailVersionCode',
+  'versionDetailSystem',
+  'versionDetailConnection',
+  'versionShow',
+  'versionHide',
 ] as const;
 
 type EnOnlySettingsKey = (typeof EN_ONLY_SETTINGS_KEYS)[number];

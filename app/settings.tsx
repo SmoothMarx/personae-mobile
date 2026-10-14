@@ -7,7 +7,6 @@
  * clearing the key is a destructive action that names what it affects and asks first.
  */
 
-import Constants from 'expo-constants';
 import { File, Paths } from 'expo-file-system';
 import { Ionicons } from '@expo/vector-icons';
 import * as Sharing from 'expo-sharing';
@@ -31,13 +30,14 @@ import {
   backFrom,
   pageRowStyleKeys,
   pageTitle,
+  settingsFooterRows,
   settingsRows,
   subPageRows,
   type PreferenceScope,
   type SettingsPageId,
   type SettingsPageRow,
 } from '../src/settingsPages';
-import { buildLogDocument, log } from '../src/logging';
+import { appVersion, buildLogDocument, log } from '../src/logging';
 import { parseErrorForDisplay } from '../src/api/display';
 import { disconnectPatch } from '../src/boot';
 import { xhrTransport } from '../src/api/transport';
@@ -201,6 +201,12 @@ export default function SettingsScreen() {
 
   // ── 0.7.0 — Advanced is CLOSED by default; the Connection section is the wizard ──
   const [advancedOpen, setAdvancedOpen] = useState(ADVANCED_OPEN_BY_DEFAULT);
+  /**
+   * 0.14.1 W2 — the version footer's own disclosure. Closed by default, exactly like the Advanced
+   * section's (the model §10.2 names): the ROW answers the question in one glance, and the detail —
+   * versionName, versionCode, system, connection — is one tap away.
+   */
+  const [versionOpen, setVersionOpen] = useState(false);
 
   // ── 0.7.0 — the tailnet device picker (host endpoint, never the phone) ────────
   const [peers, setPeers] = useState<PeersResult | null>(null);
@@ -385,16 +391,22 @@ export default function SettingsScreen() {
    * "log + what went wrong".
    */
   const exportLog = useCallback(async () => {
+    /**
+     * 0.14.1 W2 (§10.1 R-W2.1) — the version comes from the ONE reader, never from a literal and never
+     * from a second read of `Constants.expoConfig` here. The comment this replaced is why: *"the log
+     * said 0.5.0 for two releases while the app was 0.6.x, which is exactly the kind of thing a support
+     * log must not do."* The value is the APK's own embedded `app.config`, and the version ROW on the
+     * Settings index reads the same function — one fact, one reader, two places it is shown.
+     */
+    const installed = appVersion();
     const doc = buildLogDocument(
       {
-        // Read from the embedded config instead of a literal: the log said 0.5.0 for two releases
-        // while the app was 0.6.x, which is exactly the kind of thing a support log must not do.
-        appVersion: String(Constants.expoConfig?.version ?? 'unknown'),
-        versionCode: String(Constants.expoConfig?.android?.versionCode ?? 'unknown'),
+        appVersion: installed.version,
+        versionCode: installed.versionCode,
         surface: surfaceLabel(form.surface),
         baseUrl: form.baseUrl,
         routes: form.routes.map((route, index) => ({ url: route.url, role: route.role, priority: index })),
-        deviceOs: `${Platform.OS} ${String(Platform.Version)}`,
+        deviceOs: `${installed.os} ${installed.osVersion}`,
         failures: log.entries.filter((entry) => entry.level !== 'info').slice(-3).map((entry) => entry.message),
       },
       logNote,
@@ -676,6 +688,34 @@ export default function SettingsScreen() {
           ))}
           {/* The split, said out loud once, on the page where it matters. */}
           <Text style={styles.help}>{t.settings.scopeHelp}</Text>
+
+          {/* ── 0.14.1 W2 (§10.2) — THE VERSION FOOTER. the user, 2026-10-14: *"so i can tell within the
+              app which version I'm running"*. It is on THIS page because this is what you see when you
+              open Settings, so the answer is one glance away. The label comes from the plan, which builds
+              it from the ONE reader (`appVersion()`, src/logging.ts) — the number is never typed here.
+              The disclosure is the Advanced section's own pattern (closed by default). */}
+          {settingsFooterRows(appVersion(), form.baseUrl).map((row) => (
+            <View key={row.id}>
+              <Pressable
+                onPress={() => setVersionOpen((open) => !open)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: versionOpen }}
+                accessibilityLabel={versionOpen ? t.settings.versionHide : t.settings.versionShow}
+                style={({ pressed }) => [styles.field, styles.advancedHeader, pressed && styles.pressed]}
+              >
+                <Text style={styles.label}>{row.label}</Text>
+                <Ionicons name={versionOpen ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.muted} />
+              </Pressable>
+              {versionOpen
+                ? row.detail.map((line) => (
+                    <View key={line.key} style={styles.field}>
+                      <Text style={styles.label}>{t.settings[line.label]}</Text>
+                      <Text style={styles.help}>{line.value}</Text>
+                    </View>
+                  ))
+                : null}
+            </View>
+          ))}
         </ScrollView>
       </>
     );

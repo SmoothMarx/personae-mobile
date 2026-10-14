@@ -24,7 +24,6 @@
  *   * the "key in Settings" link is hidden — the user is already in Settings.
  */
 
-import Constants from 'expo-constants';
 import * as Clipboard from 'expo-clipboard';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File, Paths } from 'expo-file-system';
@@ -64,6 +63,7 @@ import {
 import { DEFAULT_WIZARD_STATE, dismissPatch, loadWizardState, resumeStep, saveWizardState, stepPatch, type WizardState } from './wizardSession';
 
 import { t, useLanguage } from '../i18n';
+import { appVersion } from '../logging';
 import { PEER_LIST_MAX_HEIGHT, PEER_LIST_SCROLLS } from '../settingsLayout';
 import {
   candidateAddresses,
@@ -373,10 +373,15 @@ export default function ConnectWizard(props: WizardProps = {}) {
    * share sheet. No route, no upload, no server call.
    */
   const shareSupport = useCallback(async () => {
+    /**
+     * 0.14.1 W2 (§10.1 R-W2.1) — one reader for the app's version, shared with the Settings footer row
+     * and the support-log header. This bundle used to read `Constants.expoConfig` itself.
+     */
+    const installed = appVersion();
     const bundle = buildSupportBundle({
-      app: { name: 'Personae', version: String(Constants.expoConfig?.version ?? ''), versionCode: Constants.expoConfig?.android?.versionCode ?? null },
-      platform: { os: Platform.OS, osVersion: String(Platform.Version ?? '') },
-      device: { model: Constants.deviceName ?? '' },
+      app: { name: installed.name, version: installed.version, versionCode: installed.versionCode },
+      platform: { os: installed.os, osVersion: installed.osVersion },
+      device: { model: installed.device },
       server: test?.server ?? null,
       plugins: [],
       timeline,

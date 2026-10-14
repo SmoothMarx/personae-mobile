@@ -18,6 +18,10 @@
  */
 
 import { t } from './i18n';
+import { type AppVersion, type ExpoConfigLike, versionFrom } from './logic/appVersion';
+
+/** Re-exported so a caller imports the VALUE's shape from the same module that reads it. */
+export { UNKNOWN as UNKNOWN_VERSION, type AppVersion } from './logic/appVersion';
 
 export type LogLevel = 'info' | 'warn' | 'error';
 export type LogCategory = 'net' | 'auth' | 'api' | 'ws' | 'ui' | 'error';
@@ -106,6 +110,53 @@ export function createLog(options: ExportLogOptions = {}) {
 
 /** The one process-wide log the app writes to. */
 export const log = createLog();
+
+// ─────────────────────────────── 0.14.1 W2 (§10.1 R-W2.1): ONE reader for "which version am I" ──
+
+type ConstantsModule = {
+  default?: { expoConfig?: ExpoConfigLike; deviceName?: unknown };
+  expoConfig?: ExpoConfigLike;
+  deviceName?: unknown;
+};
+type NativeModule = { Platform?: { OS?: unknown; Version?: unknown } };
+
+/**
+ * THE one read of this app's version fields, and the only function a caller may use for them.
+ *
+ * Three callers need the answer — the support-log header (`app/settings.tsx`), the wizard's support
+ * bundle (`src/connect/Wizard.tsx`) and the Settings footer row W2 adds — and before this they each
+ * read `Constants.expoConfig` themselves, which is how the repo got the bug its own comment records at
+ * `settings.tsx:391`: *"the log said 0.5.0 for two releases while the app was 0.6.x."* One reader, one
+ * answer.
+ *
+ * **The import is LAZY, and that is measured rather than stylistic.** This module is imported by
+ * `tests/run.ts` (it owns the header shape), and `expo-constants` reaches
+ * `node_modules/react-native/index.js`, which the test runner cannot even parse:
+ *
+ *     node_modules/react-native/index.js:27:7: ERROR: Unexpected "typeof"
+ *
+ * A top-level `import Constants from 'expo-constants'` here would therefore break `npm test` before its
+ * first check — verified by running that import under `tsx` on this host. Off the phone the read fails,
+ * `versionFrom` answers `unknown`, and the caller still paints: a version row may not throw.
+ *
+ * The value itself is the APK's own `assets/app.config` (Expo embeds it at build time from `app.json`),
+ * which is what §10.4's three-way check proves against the artifact.
+ */
+export function appVersion(): AppVersion {
+  let config: ExpoConfigLike = null;
+  const runtime: { os?: unknown; osVersion?: unknown; device?: unknown } = {};
+  try {
+    const constants = require('expo-constants') as ConstantsModule;
+    config = constants?.default?.expoConfig ?? constants?.expoConfig ?? null;
+    runtime.device = constants?.default?.deviceName ?? constants?.deviceName;
+    const native = require('react-native') as NativeModule;
+    runtime.os = native?.Platform?.OS;
+    runtime.osVersion = native?.Platform?.Version;
+  } catch {
+    // Off the phone: `versionFrom` fills `unknown` for every field it cannot read. Nothing is invented.
+  }
+  return versionFrom(config, runtime);
+}
 
 export type LogHeader = {
   appVersion: string;
