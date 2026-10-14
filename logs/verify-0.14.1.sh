@@ -62,7 +62,9 @@ summary() { grep -E '^[0-9]+/[0-9]+ passed, [0-9]+ failed$' "$1" | tail -1; }
 failed_names() { grep '^not ok' "$1"; }
 
 printf 'verify-0.14.1 — W1: the profile the user picked reaches the wire, and the gateway own answer is read back\n'
-printf 'tree %s · W1 %s · unfixed tree %s\n' "$(git rev-parse --short HEAD)" "${W1:0:7}" "${UNFIXED:0:7}"
+# The header names the two stable commits and NOT the tip: this transcript is committed, and a tip sha in it
+# would be stale the moment it is (the commit that carries the file moves HEAD).
+printf 'W1 %s · the unfixed tree it is measured against %s · the run is against the tree this file is committed at\n' "${W1:0:7}" "${UNFIXED:0:7}"
 
 printf '\n── 0. the tree this verifier starts from ──\n'
 DIRTY="$(dirty_paths)"
