@@ -298,6 +298,10 @@ const en = {
     createRefused: (reason: string) => `This phone cannot create profiles: ${reason}`,
     createUnavailable: 'Only on the Dashboard connection.',
     invalidName: 'That name cannot be used for a profile.',
+    // ── 0.14.1 W1: the profile the session was FILED under, when it is not the one that was asked
+    // for. Both names, because "wrong profile" without naming them is not actionable.
+    profileEcho: (asked: string, filed: string) =>
+      `The new session was filed under "${filed}", not "${asked}".`,
   },
 
   settings: {
@@ -1150,6 +1154,8 @@ const pt: PtStrings = {
     createRefused: (reason: string) => `Este telemóvel não pode criar perfis: ${reason}`,
     createUnavailable: 'Só na ligação ao Dashboard.',
     invalidName: 'Esse nome não pode ser usado num perfil.',
+    // ── 0.14.1 W1: o perfil em que a sessão FICOU, quando não é o que foi pedido ──
+    profileEcho: (asked: string, filed: string) => `A nova sessão ficou no perfil «${filed}», não em «${asked}».`,
   },
 
   settings: {

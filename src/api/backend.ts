@@ -820,18 +820,53 @@ function createDashboardBackend(settings: Settings): Backend {
       return String(body.title ?? title);
     },
 
-    async createSession(title) {
-      // The dashboard creates sessions over the WS RPC (session.create); there is no REST POST for
-      // sessions on that surface.
+    /**
+     * 0.14.1 W1 — THE PROFILE GOES ON THE WIRE.
+     *
+     * The dashboard mints sessions over the WS RPC (there is no REST POST for sessions on that
+     * surface), and this is the app's only create call site (`useRoster.createSession`, which
+     * `app/index.tsx`'s "+ → new session" prompt calls with the profile the user picked). This
+     * implementation used to take `title` alone and send `{title}`, so the profile every caller had in
+     * hand was dropped one frame before the wire — the gateway then built the session in its LAUNCH
+     * profile and 47 sessions on the user's phone landed under `default` (Crabby) whatever was picked.
+     *
+     * `_create_session` binds `_profile_home(profile := (params.get("profile") or "").strip() or None)`
+     * (`tui_gateway/methods_session.py:334`), so the key is sent exactly when there is a profile to
+     * send: an empty string would be read as `None` anyway, and the wire stays honest about what the
+     * caller asked for — the rule is "omit the key", never `profile: ""`.
+     *
+     * The reply names the profile the session was actually BUILT under: `profile_name` =
+     * `_response_profile_name(profile)` (`:373` fresh create, `:481` the idempotent retry), which is
+     * `_response_profile_name` in `tui_gateway/server.py:545-553`. That is what this row carries — the
+     * gateway's answer, not the app's request — because the app files the row under what the store got.
+     */
+    async createSession(title, profile = '') {
       const live = await shared();
-      const result = await live.rpc<Record<string, unknown>>('session.create', title.trim() ? { title: title.trim() } : {});
+      const asked = profile.trim();
+      const params: Record<string, unknown> = {};
+      if (title.trim()) params.title = title.trim();
+      if (asked) params.profile = asked;
+      const result = await live.rpc<Record<string, unknown>>('session.create', params);
       const id = String(result.session_id ?? result.id ?? '');
       if (!id) throw new ApiError(t.errors.server(500, t.errors.sessionNoId), { kind: 'http', status: 500 });
       // 0.13.0 W3 — the id is REAL to this app and not yet real to the gateway. Mark it a draft, so a
       // 404 on the first read renders an empty thread instead of an error card. Cleared by the thread
       // screen on the first successful read or submit.
       markDraftSession(id);
-      return { id, title: title.trim() || null, message_count: 0, last_active: Date.now() / 1000 };
+      /**
+       * 0.14.1 W1 — R3: what the gateway REPORTED, never what was asked for. `null` means the reply
+       * carried no `profile_name` at all (an older gateway, or the legacy surface) — an unknown, and
+       * the caller decides what to say about it; nothing is invented here, and nothing is thrown: a
+       * create the gateway answered is a create that succeeded.
+       */
+      const reported = typeof result.profile_name === 'string' ? result.profile_name.trim() : '';
+      return {
+        id,
+        title: title.trim() || null,
+        message_count: 0,
+        last_active: Date.now() / 1000,
+        profile: reported || null,
+      };
     },
 
     /**

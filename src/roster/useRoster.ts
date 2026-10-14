@@ -66,6 +66,7 @@ import {
   toggleGroupCollapsed,
 } from '../logic/sessionGroups';
 import { profileSlug } from './plusMenu';
+import { profileEchoDisagreement } from '../logic/profileEcho';
 import { loadLastSeen, saveLastSeen } from '../settingsStore';
 import {
   EMPTY_PREFS,
@@ -503,17 +504,39 @@ export function useRoster() {
     ]);
   }, [fetchPages, loadAll, loaded, prefs]);
 
+  /**
+   * 0.14.1 W1 — a new session is created under the profile the user PICKED, and the gateway is asked
+   * to confirm it. `name` is the roster row's own `ProfileInfo.name` (the only thing `pendingProfile`
+   * ever holds), and it now reaches the wire (`src/api/backend.ts` — it did not before, which is the
+   * whole of this release's defect).
+   *
+   * R3: what comes back is the gateway's OWN answer (`created.profile` = `profile_name` from the
+   * reply, `_response_profile_name`), never the name asked for. When the two disagree the user is told,
+   * naming both — silently filing a conversation under another face is exactly what went unnoticed for
+   * 47 sessions. It is a NOTICE, on the same channel a failed create already uses, and it is never a
+   * thrown error: the create succeeded, and taking the "+ new session" control down over a
+   * bookkeeping disagreement would be worse than the disagreement.
+   *
+   * A reply with no `profile_name` at all is UNKNOWN, not agreement: it is recorded in the export log
+   * and blocks nothing (an older gateway, or a surface that has no profiles).
+   */
   const createSession = useCallback(
     async (name: string, title: string) => {
       try {
         const created = await backend.createSession(title, name);
+        const disagreement = profileEchoDisagreement({ requested: name, reported: created?.profile, known: profiles });
+        if (disagreement) {
+          setNotice(t.plus.profileEcho(disagreement.requested, disagreement.reported));
+        } else if (!created?.profile) {
+          log.warn('api', `session.create answered no profile_name for "${name}" — the profile it was filed under is unknown`);
+        }
         await loadAll({ silent: true });
         if (created?.id) openSession(name, created.id, created.title ?? undefined);
       } catch (error) {
         setNotice(normalizeError(error).message);
       }
     },
-    [backend, loadAll, openSession],
+    [backend, loadAll, openSession, profiles],
   );
 
   /**

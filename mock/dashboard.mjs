@@ -108,6 +108,14 @@ const DEFAULTS = {
    * must never be retried: one attempt, zero resumes.
    */
   submitRefusal: null,
+  /**
+   * 0.14.1 W1 — the echo override. By DEFAULT `session.create` answers the profile it was asked for
+   * (`params.profile || 'default'`), exactly as `_response_profile_name` does for a real profile
+   * (`tui_gateway/server.py:545-553`). Setting this to a name makes the reply claim THAT profile
+   * whatever was asked — the misfiling shape (the session was built somewhere else than requested),
+   * which is the one case the app must surface instead of swallowing.
+   */
+  createProfileEcho: null,
 };
 
 /** 0.9.0 G — every `image.attach_bytes` the app sent (bytes counted, never the payload). */
@@ -403,13 +411,21 @@ export function createMockDashboard(options = {}) {
      * 0.13.0 W3 — `session.create`: the dashboard mints sessions over the socket, and this is the id
      * the app must remember as a DRAFT until the gateway can answer for it. Answered here so the draft
      * registry can be driven from a REAL mint rather than a hand-written id.
+     *
+     * 0.14.1 W1 — the reply used to ignore `params` entirely apart from `title`, which is exactly why
+     * 47 mis-filed sessions were invisible to this suite: no check could see the profile leave, and
+     * none could see it fail to leave. The handler now models the real contract on both sides —
+     * every `session.create`'s params are recorded (`rpcCalls`, above), and the reply names the profile
+     * the session was built under, `profile_name`, the way `_response_profile_name` does
+     * (`tui_gateway/server.py:545-553`: the requested real profile, else the launch one).
      */
     if (method === 'session.create') {
       mintedSessions += 1;
       const newSessionId = `sess-new-${mintedSessions}`;
+      const builtUnder = config.createProfileEcho ?? String(params.profile || 'default');
       socket.write(
         encodeFrame(
-          `${JSON.stringify({ jsonrpc: '2.0', id, result: { session_id: newSessionId, title: String(params.title || '') } })}\n`,
+          `${JSON.stringify({ jsonrpc: '2.0', id, result: { session_id: newSessionId, title: String(params.title || ''), profile_name: builtUnder } })}\n`,
         ),
       );
       return;

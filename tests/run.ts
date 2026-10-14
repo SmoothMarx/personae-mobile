@@ -81,6 +81,7 @@ import {
 } from '../src/logic/avatars';
 import { threadTitle } from '../src/logic/roster';
 import { PIN_THRESHOLD_PX, distanceFromEnd, isPinned, scrollIntentFor } from '../src/logic/scrollPin';
+import { isLaunchProfileBasename, profileEchoDisagreement } from '../src/logic/profileEcho';
 import { peersPort, peerRoute, peersState, normalizePeers, type PeerRow } from '../src/logic/peers';
 import { isInlineWizard, wizardStepIds, wizardSteps, WIZARD_STEP_IDS } from '../src/connect/wizard';
 import { SERVICE_ENTRY_WITH_ADDRESS, addressFieldOpen, autoProbeTarget } from '../src/connect/wizard';
@@ -8479,6 +8480,154 @@ async function main(): Promise<void> {
     assert.equal((backendSrc.match(/singleFlightResume\(/g) ?? []).length, 2, 'both of them go through it');
     // and the frames of a resumed session are not filtered out of its own subscription
     assert.match(backendSrc, /const frameBelongsTo = /, 'frames are matched on BOTH identities');
+  });
+
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.14.1 W1 — the profile the user PICKED reaches the wire, and the gateway's OWN answer is read
+  // back. The defect: every session this phone created landed in `default` (Crabby) whatever was
+  // picked — 47 of them — because the dashboard `createSession` dropped the profile one frame before
+  // the wire AND the mock never echoed it back, so no check could see either half. The mock now
+  // models the real contract on both sides (params recorded, `profile_name` answered).
+  // ════════════════════════════════════════════════════════════════════════════════════════
+
+  test('0.14.1 W1: the profile the user picked reaches the wire - the recorded session.create params carry it', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    try {
+      const created = await backend.createSession('Nova conversa', 'host');
+      const call = mock.rpcCalls.find((entry) => entry.method === 'session.create');
+      assert.ok(call, 'the create reached the gateway over the socket');
+      assert.equal(String(call.params.profile), 'host', 'THE PROFILE IS ON THE WIRE — this is the defect');
+      assert.equal(String(call.params.title), 'Nova conversa', 'and the title did not move');
+      assert.equal(created.profile, 'host', 'the row carries what the gateway reported as the profile it built under');
+
+      // The two shapes that must NOT gain a `profile: ""` (R1): no profile asked for ⇒ no key at all.
+      mock.rpcCalls.length = 0;
+      await backend.createSession('', 'host');
+      assert.deepEqual(mock.rpcCalls.map((entry) => entry.params), [{ profile: 'host' }], 'an untitled create sends the profile and no title key');
+      mock.rpcCalls.length = 0;
+      await backend.createSession('Sem perfil');
+      assert.deepEqual(mock.rpcCalls.map((entry) => entry.params), [{ title: 'Sem perfil' }], 'no profile asked for ⇒ no profile key, never an empty one');
+
+      // R2 — one shape, both implementations: no implementation may accept a profile and drop it.
+      const backendSrc = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
+      assert.equal(
+        (backendSrc.match(/async createSession\(title, profile = ''\)/g) ?? []).length,
+        2,
+        'both implementations take the profile',
+      );
+      assert.match(backendSrc, /if \(asked\) params\.profile = asked;/, 'the dashboard one puts it on the wire');
+      assert.match(backendSrc, /await api\.createSession\(title, profile\)/, 'the legacy one still hands it to its own call');
+      assert.ok(
+        !/'session\.create', title\.trim\(\) \? \{ title: title\.trim\(\) \} : \{\}/.test(backendSrc),
+        'and the shape that dropped it is GONE',
+      );
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+  });
+
+  test("0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create", async () => {
+    // 'host' asked, 'default' built: the misfiling shape the mock can now answer with.
+    const misfiling = createMockDashboard({ port: 0, bearer: DASH_BEARER, createProfileEcho: 'default' });
+    await misfiling.listen();
+    const backend = createBackend(settingsFor(misfiling.url, { apiKey: DASH_BEARER }));
+    try {
+      const created = await backend.createSession('Nova conversa', 'host');
+      assert.ok(created.id, 'the create SUCCEEDED — a bookkeeping disagreement is not a failure');
+      assert.equal(created.profile, 'default', 'the row carries the profile the gateway REPORTED, not the one asked for');
+      assert.equal(String(misfiling.rpcCalls[0].params.profile), 'host', 'and the app still asked for the profile the user picked');
+
+      const known = [{ name: 'default', isDefault: true }, { name: 'host', isDefault: false }];
+      const disagreement = profileEchoDisagreement({ requested: 'host', reported: created.profile, known });
+      assert.deepEqual(disagreement, { requested: 'host', reported: 'default' }, 'the mismatch is detected, naming both');
+      const sentence = t.plus.profileEcho(disagreement!.requested, disagreement!.reported);
+      assert.match(sentence, /host/, 'the notice names the profile that was asked for');
+      assert.match(sentence, /default/, 'and the one the session actually landed in');
+    } finally {
+      backend.dispose();
+      await misfiling.close();
+    }
+
+    // The screen's own wiring: the notice rides the channel a failed create already uses, inside the
+    // create path, and nothing there throws — a throw would take the "+ new session" control down.
+    const hook = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    const createAt = hook.indexOf('const createSession = useCallback');
+    assert.ok(createAt > 0, 'the hook still creates sessions in one place');
+    const createBody = hook.slice(createAt, hook.indexOf('const createProfile = useCallback', createAt));
+    assert.match(createBody, /await backend\.createSession\(title, name\)/, 'the profile the user picked is the one asked for');
+    assert.match(
+      createBody,
+      /profileEchoDisagreement\(\{ requested: name, reported: created\?\.profile, known: profiles \}\)/,
+      "the read-back compares the request with the gateway's answer",
+    );
+    assert.match(
+      createBody,
+      /setNotice\(t\.plus\.profileEcho\(disagreement\.requested, disagreement\.reported\)\)/,
+      'and says it out loud, naming both',
+    );
+    assert.ok(!/throw /.test(createBody), 'a create that succeeded is never reported as failed');
+    assert.match(createBody, /log\.warn\('api', [^)]*no profile_name/, 'a gateway that answers no profile at all is RECORDED, not invented');
+  });
+
+  test('0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    try {
+      const created = await backend.createSession('Nova conversa', 'default');
+      assert.equal(created.profile, 'default', 'the launch profile resolves to itself');
+      const launch = [{ name: 'default', isDefault: true }];
+      assert.equal(profileEchoDisagreement({ requested: 'default', reported: created.profile, known: launch }), null, 'the launch row: NO notice');
+      assert.equal(profileEchoDisagreement({ requested: 'host', reported: 'host', known: launch }), null, 'a profile the gateway resolved to itself: no notice');
+
+      /**
+       * R3's trap. A launch-profile row may be keyed by a launcher basename, which the server
+       * canonically resolves to the launch profile (`_canonical_profile_request`,
+       * `tui_gateway/server.py:529-542`) — `.hermes`/`hermes` → `default`, and NO notice may fire for it.
+       */
+      for (const alias of ['.hermes', 'hermes']) {
+        assert.equal(
+          profileEchoDisagreement({ requested: alias, reported: 'default', known: launch }),
+          null,
+          `"${alias}" IS the launch profile — the reply is correct, not a disagreement`,
+        );
+      }
+      assert.equal(isLaunchProfileBasename('.HERMES'), true, 'and the rule is case-insensitive, like the server\'s');
+
+      // …and the exemption is BOUNDED: a real profile of that name wins, so a reply naming another
+      // profile is a genuine misfiling and stays reported.
+      const withHermes = [{ name: 'default', isDefault: true }, { name: 'hermes', isDefault: false }];
+      assert.deepEqual(
+        profileEchoDisagreement({ requested: 'hermes', reported: 'default', known: withHermes }),
+        { requested: 'hermes', reported: 'default' },
+        'a real "hermes" profile exists ⇒ the gateway resolves it to itself; `default` means the session went elsewhere',
+      );
+
+      // An older gateway that answers no `profile_name` at all: UNKNOWN, never a disagreement.
+      assert.equal(profileEchoDisagreement({ requested: 'host', reported: null }), null, 'no answer is not a disagreement');
+      assert.equal(profileEchoDisagreement({ requested: 'host', reported: '' }), null, 'nor is an empty one');
+      assert.equal(profileEchoDisagreement({ requested: '', reported: 'default' }), null, 'and a create that asked for nothing cannot disagree');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+
+    // The same UNKNOWN shape end to end: a reply with an empty `profile_name` still resolves, and the
+    // row carries NULL rather than a name the app made up.
+    const quiet = createMockDashboard({ port: 0, bearer: DASH_BEARER, createProfileEcho: '' });
+    await quiet.listen();
+    const quietBackend = createBackend(settingsFor(quiet.url, { apiKey: DASH_BEARER }));
+    try {
+      const created = await quietBackend.createSession('Nova conversa', 'host');
+      assert.ok(created.id, 'the create still succeeded');
+      assert.equal(created.profile, null, 'no reported profile ⇒ null, never the requested name echoed back');
+    } finally {
+      quietBackend.dispose();
+      await quiet.close();
+    }
   });
 
   // ─────────────────────────────────────────────────────── report ──
