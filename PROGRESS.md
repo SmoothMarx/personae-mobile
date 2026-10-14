@@ -3819,7 +3819,8 @@ what gated W1 alone, and the release's transcript supersedes it.
 ### W2's fences, confirmed
 
 No new dependency, no new RPC, no protocol or wire-format change, no new store or file format. The
-plugin and `~/.hermes/hermes-agent` were not touched (`git status` in the gateway tree shows only the
-five modifications that were already there before this run, none by me). Nothing was migrated: the 48
+plugin and `~/.hermes/hermes-agent` were not touched: the gateway tree carries **seven** modified paths
+and **all seven have mtime `2026-10-14T05:05:53Z`** — sixteen hours before this run started — so none of
+them is mine (this run only *read* files there). Nothing was migrated: the 48
 mis-filed rows are untouched. The row is not a section: `settingsRows()` and the plan's own types are
 unchanged except for the added footer data.
