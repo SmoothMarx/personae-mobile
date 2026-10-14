@@ -1,5 +1,5 @@
 verify-0.14.1 — W1: the profile the user picked reaches the wire, and the gateway own answer is read back
-tree 7a4f371 · W1 f6044f7 · unfixed tree 7562367
+W1 f6044f7 · the unfixed tree it is measured against 7562367 · the run is against the tree this file is committed at
 
 ── 0. the tree this verifier starts from ──
 PASS   no tracked file is modified before the run (the revert step restores exactly what it changed)
