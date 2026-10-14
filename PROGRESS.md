@@ -3514,8 +3514,9 @@ a REAL `hermes` profile in the roster makes the same reply a disagreement again.
 Read from a **copy** of `~/.hermes/state.db` (the real store was never opened, let alone written — R5):
 the phone's population is **48 rows** with `user_id='personae-mobile:personae-mobile'` (the brief counted
 47 when it was written), every one of them `profile_name='default'`, and **43 of the 48 carry a
-`parent_session_id`** — each parent being the session created just before it, 12–25 s apart, forming
-five chains. **43 of the 48 have `end_reason='compression'`**, 3 `ws_orphan_reap`, 2 no `end_reason` at
+`parent_session_id`** — each parent being the session created just before it, in **five chains**
+(28, 14, 4, and two of one row), with gaps between a child and its parent running from **3 s to 3 h 54 m**
+(median 40 s). **43 of the 48 have `end_reason='compression'`**, 3 `ws_orphan_reap`, 2 no `end_reason` at
 all (the Plex row is one of the two), and the parent of the Plex row begins
 `[CONTEXT COMPACTION — REFERENCE ONLY]`. That is the compression-reset continuation, not a client
 parameter: the writers of `parent_session_id` are the client-supplied param (`methods_session.py:380`),
