@@ -1,0 +1,85 @@
+verify-0.14.1 — W1: the profile the user picked reaches the wire, and the gateway own answer is read back
+W1 f6044f7 · the unfixed tree it is measured against 7562367 · the run is against the tree this file is committed at
+
+── 0. the tree this verifier starts from ──
+PASS   no tracked file is modified before the run (the revert step restores exactly what it changed)
+
+── 1. the suite ──
+       npm test: 327/327 passed, 0 failed
+PASS   npm test 327 passed / 0 failed (floor 324)
+PASS   executed and green, by name: 325 — 0.14.1 W1: the profile the user picked reaches the wire - the recorded session.create params carry it
+PASS   executed and green, by name: 326 — 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
+PASS   executed and green, by name: 327 — 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+       tsc --noEmit rc=0
+PASS   tsc --noEmit rc 0
+
+── 2. the payload check against the UNFIXED tree ──
+       src/api/backend.ts replaced by 7562367's (the createSession that dropped the profile); mock and checks kept
+       npm test on the unfixed tree: 324/327 passed, 3 failed
+PASS   the payload check FAILS on the unfixed tree, by name — the check is not a tautology
+       not ok 325 - 0.14.1 W1: the profile the user picked reaches the wire - the recorded session.create params carry it
+       not ok 326 - 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
+       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+PASS   every pre-existing check (324) stayed green on that tree — the failure is W1-specific
+PASS   the fixed backend.ts is restored byte-identical
+
+── 3. the read-back teeth: three mutants, each caught by the case written for it ──
+       mutant (326-never-fires) against case 326: 325/327 passed, 2 failed
+       not ok 326 - 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
+       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+PASS   mutant caught BY NAME — case 326 is the one that fails: the mismatch case is what proves the rule fires
+       mutant (327-always-fires) against case 327: 326/327 passed, 1 failed
+       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+PASS   mutant caught BY NAME — case 327 is the one that fails: the positive control is what proves the rule does not fire on a correct create
+       mutant (327-exemption-removed) against case 327: 326/327 passed, 1 failed
+       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+PASS   mutant caught BY NAME — case 327 is the one that fails: the launch-profile trap is what proves the exemption is real
+PASS   src/logic/profileEcho.ts is restored byte-identical after the mutants
+
+── 4. the wire log, re-run ──
+PASS   the raw session.create frame carries profile:"host" in its params
+PASS   the reply's profile_name is in the frame
+PASS   the mismatch branch FIRES: the notice names both profiles
+PASS   and it does NOT fire for the launch profile or its launcher basename
+
+── 5. the artifact ──
+       file: 131680893 bytes
+       sha256: a0c3375f2fd80758415b7c5318e85e7b6f8c440c73a714f212928865351f1c94
+       package: name='com.personae.mobile' versionCode='18' versionName='0.14.1' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+       minSdkVersion:'24'
+       --certs--
+       Signer #1 certificate DN: CN=Personae Mobile, OU=Mobile, O=Personae, L=Lisboa, C=PT
+       Signer #1 certificate SHA-256 digest: bd40e00544d6249c90419ac05736c5b988221ab43b2eecf093978ccf6dd37f26
+       Signer #1 certificate SHA-1 digest: 435181f2c7f5b137c4965a7667d32e8616f0f646
+       Signer #1 certificate MD5 digest: e7de991a070b2a41d2b622d630778f52
+PASS   versionCode='18' read from the APK
+PASS   versionName='0.14.1' read from the APK
+PASS   signer SHA-256 = bd40e005…dd37f26 — the same key as 0.14.0, so it installs in place
+
+── 6. the build log ──
+PASS   release signing was in use: Personae: release build signed with /signing/personae-release.keystore
+PASS   the debug-signing fallback did not fire
+PASS   BUILD SUCCESSFUL in the build log
+
+── 7. the revert measurement (W1 alone) ──
+       the revert rewrote: GOAL-0.14.1.md logs/wire-0.14.1.ts logs/wire-0.14.1.txt mock/dashboard.mjs src/api/backend.ts src/i18n.ts src/logic/profileEcho.ts src/roster/useRoster.ts tests/run.ts
+       npm test with W1 reverted: 324/324 passed, 0 failed
+PASS   W1 reverts alone and the suite is green on the reverted tree (324/324 passed, 0 failed)
+PASS   the tree is restored after the revert measurement (no tracked modification left)
+PASS   and the fixed backend.ts is still in place after the restore
+
+── 8. the device items (nothing is claimed about a phone) ──
+       adb devices: <none>
+MANUAL install over 0.14.0 (same key, versionCode 17→18, firstInstallTime unchanged) — no device attached
+MANUAL a session created under `host` lands in ~/.hermes/profiles/host/state.db with profile_name=host — no device attached
+MANUAL the mismatch notice is visible on the roster screen — no device attached
+MANUAL the LIVE gateway's own session.create frames were not captured (no box reachable from here) — the wire log is the mock's
+
+── NOT verified ──
+       no phone was attached (adb devices empty): every device item above is MANUAL, never PASS
+       the live gateway was not called: its reply is read from its source (server.py:545-553), not measured on the box
+       the plugin (personae desktop plugin) was not touched and is out of scope by the brief
+       iOS parity is out of scope: only Android was built
+
+26 PASS / 0 FAIL / 4 MANUAL
+RESULT: PASS — 0.14.1 verified

@@ -3561,32 +3561,43 @@ the profile for it.
 
 ### The build, the artifact, and the checks
 
-The documented lane, in order: `CI=1 npx expo prebuild -p android --no-install` (rc 0; the generated
+**Two builds, one release** — §10 amends §0 to say exactly that: W1's own build (21:27) and the FINAL one
+carrying W1+W2, which replaced `dist/personae-0.14.1.apk` at 22:00. The lane is the documented one, both
+times: `CI=1 npx expo prebuild -p android --no-install` (rc 0; the generated
 `android/app/build.gradle` reads `versionCode 18 / versionName "0.14.1"`, and no version field was
 hand-edited) → `bash scripts/patch-android-signing.sh` (rc 0) → `bash scripts/patch-android-branding.sh`
 (rc 0) → the container build
 (`docker run --rm --env-file ~/.personae-android/build.env -v "$PWD":/work … personae-android:1 bash -lc
-'./gradlew :app:assembleRelease --no-daemon --console=plain'`, `logs/gradle-0141.log`): **BUILD SUCCESSFUL
-in 6m 29s, 605 actionable tasks** (577 executed, 28 up-to-date). The release signing configuration is the
-one in use, said out loud at configuration time: `Personae: release build signed with
-/signing/personae-release.keystore` (`logs/gradle-0141.log:71`) — the debug fallback that would have made
-this APK un-installable never fired (asserted both ways in the verifier). The container's root-owned
-`android/build` + `android/.kotlin` were chowned back to the host user.
+'./gradlew :app:assembleRelease --no-daemon --console=plain'`). W1's build is `logs/gradle-0141.log`:
+**BUILD SUCCESSFUL in 6m 29s, 605 actionable tasks**. The FINAL build is `logs/gradle-0141-w2.log`:
+**BUILD SUCCESSFUL in 6m 32s, 605 actionable tasks** (577 executed, 28 up-to-date). Both say the release
+signing configuration is the one in use, out loud at configuration time: `Personae: release build signed
+with /signing/personae-release.keystore` — the debug fallback that would have made either APK
+un-installable never fired (asserted both ways in the verifier). The container's root-owned trees
+(`android/build`, `android/.gradle`, `android/.kotlin`, and `dist/`) were chowned back to the host user
+after each build.
 
-| | 0.14.0 (shipped) | 0.14.1 (this build) |
+| | 0.14.0 (shipped) | 0.14.1 (the FINAL build — W1+W2) |
 |---|---|---|
-| artifact | `dist/personae-0.14.0.apk` — 131,681,049 B | `dist/personae-0.14.1.apk` — **131,680,893 B** |
+| artifact | `dist/personae-0.14.0.apk` — 131,681,049 B | `dist/personae-0.14.1.apk` — **131,684,101 B** |
 | `aapt2 dump badging` | `versionCode='17' versionName='0.14.0'` | `versionCode='18' versionName='0.14.1'` |
 | signer SHA-256 (`apksigner verify --print-certs`) | `bd40e005…dd37f26` | `bd40e005…dd37f26` — **the same key**, so it installs in place, nothing to re-enter |
-| file sha256 | — | `a0c3375f2fd80758415b7c5318e85e7b6f8c440c73a714f212928865351f1c94` |
+| file sha256 | — | `6ff4bd11a3494af0bee8c96b9ca44e42e0ed8b818761b2251748c99729f4069c` |
 
-`logs/verify-0.14.1.sh` → `logs/verify-0.14.1.txt`: **26 PASS / 0 FAIL / 4 MANUAL**, ending
-`RESULT: PASS — 0.14.1 verified`. Every device-only item is `MANUAL`, never PASS. The verifier's own
-writes are the ones it measures: it runs `npm test`/`tsc`, proves the payload check red on the unfixed
-tree **and** that the other 324 stayed green there, runs the three mutants and requires each named case
-to be the one that fails, re-runs the wire driver, reads versionCode/versionName/signer FROM the APK, and
-performs the revert measurement. It refuses to start on a dirty tree (the revert could not be undone over
-one) and proves every restore with `cmp`.
+W1's own APK (131,680,893 B, sha256 `a0c3375f…1c94`) was replaced by the final one and is on the record
+here only because it existed; the artifact a phone installs is the final one, and the verifier's
+freshness check (below) refuses an APK older than the tree.
+
+`logs/verify-0.14.1.sh` → `logs/verify-0.14.1.txt`: **39 PASS / 0 FAIL / 6 MANUAL**, ending
+`RESULT: PASS — 0.14.1 verified` — W1's three checks and W2's four asserted by name, §10.4's three-way
+agreement read from the artifact, eight mutants caught by name, and every device item `MANUAL`. **The
+W1-only run that gated W1 alone is preserved as `logs/verify-0.14.1-W1.txt`** (26 PASS / 0 FAIL /
+4 MANUAL, suite 327/327): it is the measurement of the tree as it stood then, and the final transcript
+supersedes it for the release. The verifier's own writes are the ones it measures: it runs
+`npm test`/`tsc`, proves the payload check red on the unfixed tree **and** that nothing else moved there,
+runs the mutants and requires each named case to be the one that fails, re-runs the wire driver, reads
+versionCode/versionName/signer FROM the APK, and performs the revert measurements. It refuses to start on
+a dirty tree and proves every restore with `cmp`.
 
 **Two of this verifier's own runs lied, and the mechanism is fixed rather than explained away.** The
 first: a run exited **1** while the file on disk read `RESULT: PASS — 0.14.1 verified`. The cause was
@@ -3607,10 +3618,43 @@ port-bearing wire re-run is no longer tracked. **Two consecutive runs in each mo
 
 ### Revert discipline, measured
 
-`git revert --no-commit f6044f7` (W1 alone) against the tip: the reverted tree is **`324/324 passed,
-0 failed`** — the three 0.14.1 checks leave with their workstream and nothing else moves. Then
-`git reset --hard HEAD`, and the tree is verified clean again with the fixed `backend.ts` back in place
-(both asserted by the verifier, not by hand).
+**W1 alone, on its own tip** — in a temporary git worktree of `6150b26` (the commit before W2), so the
+main tree never sees it: `git revert --no-commit f6044f7` **applies cleanly**, and the reverted tree is
+**`324/324 passed, 0 failed`** — the three 0.14.1 checks leave with their workstream and nothing else
+moves (asserted by the verifier, not by hand).
+
+**W1 alone at the FINAL tip does not apply cleanly, and the reason is stated rather than smoothed over.**
+It conflicts in exactly one file, **`tests/run.ts`** — both workstreams append their checks there
+(`src/i18n.ts` auto-merges). The honest claim is therefore:
+
+- W1 is individually revertable **on its own tip** (measured, 324/324 green);
+- at the tip, the two workstreams are individually revertable **newest-first** — W2 alone → `327/327`
+  green (measured), then W1 → `324/324` green (measured);
+- what is *not* true once W2 exists is "revert the **older** workstream first, alone, with no merge".
+
+The verifier prints that third statement as `MANUAL`, naming the conflicting file, so it is visible in
+the transcript instead of being reconstructed from a green tick.
+
+**This is also why W1's verifier FAILed on §7 at 21:35, and the amendment's diagnosis of it is right.**
+W1's commit `f6044f7` carries `GOAL-0.14.1.md` itself (`git show --stat f6044f7` → 229 insertions in the
+contract file), so a clean revert of W1 must DELETE the contract file — and at the moment of that run the
+file had local modifications (the amendment, appended at 21:35), so git refused. Re-measured on a clean
+tree above: it applies cleanly. **Lesson, recorded as asked: a workstream commit must not carry the goal
+document — it makes the workstream unrevertable alone in exactly the situation that arose.** Second
+lesson, from W2: two workstreams that both append to one test file (and one string table) are revertable
+newest-first, not oldest-first, and that is a property of the workstreams, not a defect in either.
+
+### The two FAILs of W1's verifier run, and how each was resolved
+
+1. **step 0, "tracked files are modified before the run"** — the paths were ` M GOAL-0.14.1.md` (the
+   amendment, appended into a tracked file at 21:35) and ` D PROGRESS.md` (mine, uncommitted at that
+   moment). **Resolved by policy, not by editing the check**: the amendment now lives in
+   `logs/GOAL-0.14.1-W2-amendment.md` (gitignored, so the tree the verifier gates on stays clean), and
+   the work is **committed before** any verification run. The final run's step 0 is `PASS`.
+2. **§7, "git revert --no-commit of W1 did not apply cleanly"** — mechanism above; re-measured on a clean
+   tree and reported as the three-way claim above rather than as a bare green. The verifier's §7 was not
+   edited into agreement: it now measures W1 on its own tip *and* records the tip-level conflict as
+   `MANUAL`.
 
 ### What could not be verified
 
@@ -3650,3 +3694,132 @@ port-bearing wire re-run is no longer tracked. **Two consecutive runs in each mo
 6. **No leak sweep was run and none is claimed**: §8 of this brief does not ask for one, so the record
    says only what was measured. No credential value appears anywhere in this work; the env names were
    read, never printed.
+
+## 0.14.1 W2 — the app can say which version it is (amendment §10, 2026-10-14)
+
+the user's reason, verbatim: *"try to squeeze in a version button to the settings for 0141, so i can tell
+within the app which version I'm running"* — the row has to be reachable in one glance, and it has to be
+**TRUE against the installed APK**, not a constant someone once typed.
+
+**W2's rule in one line:** the Settings index carries a **footer** row naming the installed build, and
+the only thing that may produce that name is **one reader** of the app's own config — no screen may type
+it. (The amendment itself lives at `logs/GOAL-0.14.1-W2-amendment.md`, gitignored: it is bound to this
+work but must not dirty the tree the verifier gates on. It is not copied into any tracked file.)
+
+### §10.1 — ONE reader
+
+- `src/logging.ts` gained `appVersion()`, the single function in the tree that reads the config's version
+  fields. It is the reader the footer, the support log header and the support bundle all use.
+- The config is reached through `expo-constants` **lazily**, inside the function — measured, not
+  stylistic: `tests/run.ts` imports `src/logging.ts`, and a top-level import of that package in this
+  module reaches `node_modules/react-native/index.js`, which the test runner cannot parse, so the suite
+  would die at import. The comment beside it records that.
+- The two screens that used to read the config themselves no longer do: `app/settings.tsx` (the footer)
+  and `src/connect/Wizard.tsx` (share / support bundle) call `appVersion()`, neither imports
+  `expo-constants` any more, and neither contains `expoConfig` — held by code-level greps (comments
+  excluded) and by check 329.
+- **No new dependency.** `expo-constants` was already this app's version source (`settings.tsx` read it
+  directly before); nothing was added to `package.json`.
+
+### §10.2 — the row, as DATA in the plan module
+
+- `src/settingsPages.ts` — the module that already owns the index's contents — gained `versionFooterRow()`
+  and `settingsFooterRows()`, plus the `AppVersionDetail` type. The value is **built from the reader**.
+- It is a **footer**, not a section row: it is not in `settingsRows()`, it has no `SettingsPageId`, and
+  the row type's id stays `Exclude<SettingsPageId,'index'>` — the type was not loosened to admit a
+  synthetic id.
+- The label answers the user's question in one glance: `Personae 0.14.1 (18)` — product name, version and
+  build number, every part from the reader.
+- Its disclosure reuses the screen's **existing** accordion pattern (the Advanced rows) instead of
+  inventing a control, and shows four lines that are each measurable: versionName, versionCode, the
+  system line, and the connection state.
+
+### R-W2.3 — it renders offline
+
+Both inputs are local: the APK's own embedded `app.config` (through the reader) and the address stored on
+the phone. The row does not call `recheck()`, does not read gateway status, and paints with the gateway
+unreachable — check 330 hands the row a deliberately **gateway-shaped** input (a status object) and
+requires the row's own type to refuse it. With no gateway it says `no connection`, and `unknown` when it
+cannot know; neither is ever used as a stand-in for a version.
+
+### §10.3 — the four checks, and their mutation proof
+
+The suite went 327 → **331 checks**, all green (`npm test: 331/331 passed, 0 failed`), `tsc --noEmit`
+rc 0. W2's four, asserted BY NAME by the verifier: **328** the label is BUILT (a second input
+`9.9.9/99` must move it), **329** ONE reader (no other file may read the config's version fields),
+**330** offline (the row's inputs are local), **331** the unchanged contract (the log header and the plan
+keep their shape — the READ moved, not the shape).
+
+Each has a mutant that the case written for it must catch. Measured, with the collateral named:
+
+| mutant | result | failing cases |
+|---|---|---|
+| a hardcoded label in the reader | caught | `328 329 330` — the named case is 328 |
+| a second reader in the screen | caught | `329 331` — the named case is 329 |
+| the row growing a gateway input | caught | `330` — the named case, alone |
+| the log header line moved | caught | `64 331` — the named case is 331 (64 is the pre-existing header check, as expected) |
+
+W1's three mutants re-measured in the same run: `326` never-fires → `326 327`; `327` always-fires →
+`327`; `327` exemption-removed → `327`. In every row the **named** case is among the failures, which is
+what the check asserts; where a second case failed too, it is listed rather than hidden.
+
+### §10.4 — the three-way version proof, raw
+
+Read from the artifact, not from the source, and required to agree three ways — the APK's own embedded
+config, the APK's badging, and `app.json`:
+
+```
+unzip -p dist/personae-0.14.1.apk assets/app.config  ->  version = "0.14.1" | android.versionCode = 18
+aapt2 dump badging dist/personae-0.14.1.apk           ->  versionName='0.14.1' | versionCode='18'
+app.json                                              ->  expo.version = "0.14.1" | android.versionCode = 18
+PASS   version agrees three ways: assets/app.config = app.json = badging = 0.14.1
+PASS   versionCode agrees three ways: assets/app.config = app.json = badging = 18
+```
+
+That embedded `assets/app.config` is exactly what the one reader reads at runtime, so the footer's value
+is the value the APK carries — the row cannot disagree with the installed build.
+
+### The final build
+
+Same lane as W1's, one more time, from the tip: `CI=1 npx expo prebuild -p android --no-install` →
+`scripts/patch-android-signing.sh` → `scripts/patch-android-branding.sh` → the documented container
+`gradlew :app:assembleRelease`. **BUILD SUCCESSFUL in 6m 32s, 605 actionable tasks**, and the log says
+`Personae: release build signed with /signing/personae-release.keystore`; the debug-signed fallback did
+not fire (asserted both ways in the verifier). The verifier additionally requires the APK to be
+**fresher than the W2 commit** — `PASS   the APK is FRESHER than the W2 commit — it was built from this
+tree, not from an earlier one`.
+
+### An APK was built from a tree that was not the tip, discarded, and the gap is now gated
+
+Recorded because it happened, not as an apology. My own manual revert measurement of W1 — taken before
+the verifier's hardened procedure existed — left the tree mid-revert (W1's inverse applied, `tests/run.ts`
+unmerged), and a build was started without re-checking the tree: that APK contained W2 and **not** W1. It
+was **discarded, never shipped**; the tree was restored (`git revert --abort`), proven identical to HEAD
+(`git diff HEAD` empty, W1's and W2's markers both present), and the final build made from it. Also
+learned the same way: `git revert --abort` discards uncommitted tracked changes, so a script edit made
+while a conflicted revert sat in the tree was lost and had to be rewritten (and committed immediately).
+
+Two guards came out of it, both committed: **step 5 now fails an APK older than the W2 commit** (the
+check that would have caught this automatically, and the reason "the artifact exists" is no longer
+mistaken for "the artifact is this tree's"), and the verifier now does its two tip-level revert probes in
+**temporary git worktrees**, so the main tree is never left in a half-reverted state at all. The
+discarded build's log is kept as `logs/gradle-0141-w2-ABORTED-invalid.log`, so the record shows three
+builds in this release (W1's, the discarded one, the final one) rather than two.
+
+### The verifier's own logs: what is tracked and what is not
+
+The per-step logs the verifier writes (`*-suite.log`, `*-typecheck.log`, `red-0.14.1-payload.log`,
+`*-revert*.log`, `mut-0.14.1-*.log`) are **not tracked**: their content is a function of the tree the run
+gates on — when the suite grew from 327 to 331 checks the committed copies went dirty and the run's own
+cleanliness checks failed for a reason that was not a defect. The **transcript** is the committed
+evidence, and the build logs and `logs/wire-0.14.1.txt` record one specific build/run and are tracked.
+`logs/verify-0.14.1-W1.txt` (the W1-only run, 26 PASS / 0 FAIL / 4 MANUAL) is tracked as history: it is
+what gated W1 alone, and the release's transcript supersedes it.
+
+### W2's fences, confirmed
+
+No new dependency, no new RPC, no protocol or wire-format change, no new store or file format. The
+plugin and `~/.hermes/hermes-agent` were not touched (`git status` in the gateway tree shows only the
+five modifications that were already there before this run, none by me). Nothing was migrated: the 48
+mis-filed rows are untouched. The row is not a section: `settingsRows()` and the plan's own types are
+unchanged except for the added footer data.
