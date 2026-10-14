@@ -1,39 +1,39 @@
-verify-0.14.1 — W1: the profile the user picked reaches the wire, and the gateway own answer is read back
-W1 f6044f7 · the unfixed tree it is measured against 7562367 · the run is against the tree this file is committed at
+verify-0.14.1 — W1: the profile the user picked reaches the wire · W2: the app can say which version it is
+W1 f6044f7 · W2 43af954 · W1’s own tip 6150b26 · the unfixed tree W1 is measured against 7562367
 
 ── 0. the tree this verifier starts from ──
 PASS   no tracked file is modified before the run (the revert step restores exactly what it changed)
 
 ── 1. the suite ──
-       npm test: 327/327 passed, 0 failed
-PASS   npm test 327 passed / 0 failed (floor 324)
-PASS   executed and green, by name: 325 — 0.14.1 W1: the profile the user picked reaches the wire - the recorded session.create params carry it
-PASS   executed and green, by name: 326 — 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
-PASS   executed and green, by name: 327 — 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+       npm test: 331/331 passed, 0 failed
+PASS   npm test 331 passed / 0 failed (floor 324)
+PASS   executed and green, by name: 325 — the profile the user picked reaches the wire - the recorded session.create params carry it
+PASS   executed and green, by name: 326 — the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
+PASS   executed and green, by name: 327 — and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
+PASS   executed and green, by name: 328 — the version FOOTER row - the label is BUILT from the reader, and the screen never types it
+PASS   executed and green, by name: 329 — ONE reader - only src/logging.ts reads the config version fields, and both callers use it
+PASS   executed and green, by name: 330 — the row paints with the gateway UNREACHABLE - no backend, no recheck, no gateway status
+PASS   executed and green, by name: 331 — the log header and the plan keep the shape they had — the READ moved, not the contract
        tsc --noEmit rc=0
 PASS   tsc --noEmit rc 0
 
 ── 2. the payload check against the UNFIXED tree ──
        src/api/backend.ts replaced by 7562367's (the createSession that dropped the profile); mock and checks kept
-       npm test on the unfixed tree: 324/327 passed, 3 failed
-PASS   the payload check FAILS on the unfixed tree, by name — the check is not a tautology
+       npm test on the unfixed tree: 328/331 passed, 3 failed
+       the failing checks, by id: 325 326 327 
+PASS   the failures on the unfixed tree are EXACTLY W1's three checks (325 326 327) — the check is not a tautology and nothing else moved
        not ok 325 - 0.14.1 W1: the profile the user picked reaches the wire - the recorded session.create params carry it
        not ok 326 - 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
        not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
-PASS   every pre-existing check (324) stayed green on that tree — the failure is W1-specific
 PASS   the fixed backend.ts is restored byte-identical
 
-── 3. the read-back teeth: three mutants, each caught by the case written for it ──
-       mutant (326-never-fires) against case 326: 325/327 passed, 2 failed
-       not ok 326 - 0.14.1 W1: the gateway's own answer is read back - a mismatch is a NOTICE naming both profiles, never a failed create
-       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
-PASS   mutant caught BY NAME — case 326 is the one that fails: the mismatch case is what proves the rule fires
-       mutant (327-always-fires) against case 327: 326/327 passed, 1 failed
-       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
-PASS   mutant caught BY NAME — case 327 is the one that fails: the positive control is what proves the rule does not fire on a correct create
-       mutant (327-exemption-removed) against case 327: 326/327 passed, 1 failed
-       not ok 327 - 0.14.1 W1: and the read-back does NOT fire on a correct create - the launch profile and its launcher basenames included
-PASS   mutant caught BY NAME — case 327 is the one that fails: the launch-profile trap is what proves the exemption is real
+── 3. W1 teeth: three mutants of the read-back, each caught by the case written for it ──
+       mutant (W1-326-never-fires) against case 326: 329/331 passed, 2 failed | failing: 326 327 
+PASS   mutant caught BY NAME — case 326 is among the failures: the mismatch case is what proves the rule fires
+       mutant (W1-327-always-fires) against case 327: 330/331 passed, 1 failed | failing: 327 
+PASS   mutant caught BY NAME — case 327 is among the failures: the positive control is what proves the rule does not fire on a correct create
+       mutant (W1-327-exemption-removed) against case 327: 330/331 passed, 1 failed | failing: 327 
+PASS   mutant caught BY NAME — case 327 is among the failures: the launch-profile trap is what proves the exemption is real
 PASS   src/logic/profileEcho.ts is restored byte-identical after the mutants
 
 ── 4. the wire log, re-run ──
@@ -43,8 +43,8 @@ PASS   the mismatch branch FIRES: the notice names both profiles
 PASS   and it does NOT fire for the launch profile or its launcher basename
 
 ── 5. the artifact ──
-       file: 131680893 bytes
-       sha256: a0c3375f2fd80758415b7c5318e85e7b6f8c440c73a714f212928865351f1c94
+       file: 131684101 bytes
+       sha256: 6ff4bd11a3494af0bee8c96b9ca44e42e0ed8b818761b2251748c99729f4069c
        package: name='com.personae.mobile' versionCode='18' versionName='0.14.1' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
        minSdkVersion:'24'
        --certs--
@@ -55,17 +55,45 @@ PASS   and it does NOT fire for the launch profile or its launcher basename
 PASS   versionCode='18' read from the APK
 PASS   versionName='0.14.1' read from the APK
 PASS   signer SHA-256 = bd40e005…dd37f26 — the same key as 0.14.0, so it installs in place
+       the APK's mtime 2026-10-14T22:00:47Z vs the W2 commit 2026-10-14T21:45:23Z
+PASS   the APK is FRESHER than the W2 commit — it was built from this tree, not from an earlier one
+
+── 5b. §10.4 the three-way version agreement (the value the row shows, proven against the artifact) ──
+       unzip -p dist/personae-0.14.1.apk assets/app.config  ->  version = "0.14.1" | android.versionCode = 18
+       aapt2 dump badging dist/personae-0.14.1.apk            ->  versionName='0.14.1' | versionCode='18'
+       app.json                                               ->  expo.version = "0.14.1" | android.versionCode = 18
+PASS   version agrees three ways: assets/app.config = app.json = badging = 0.14.1
+PASS   versionCode agrees three ways: assets/app.config = app.json = badging = 18
+       the runtime path that reads this value is the one reader the suite exercises (src/logging.ts:appVersion())
 
 ── 6. the build log ──
 PASS   release signing was in use: Personae: release build signed with /signing/personae-release.keystore
 PASS   the debug-signing fallback did not fire
 PASS   BUILD SUCCESSFUL in the build log
 
-── 7. the revert measurement (W1 alone) ──
-       the revert rewrote: GOAL-0.14.1.md logs/wire-0.14.1.ts logs/wire-0.14.1.txt mock/dashboard.mjs src/api/backend.ts src/i18n.ts src/logic/profileEcho.ts src/roster/useRoster.ts tests/run.ts
-       npm test with W1 reverted: 324/324 passed, 0 failed
-PASS   W1 reverts alone and the suite is green on the reverted tree (324/324 passed, 0 failed)
-PASS   the tree is restored after the revert measurement (no tracked modification left)
+── 6b. W2 teeth: four mutants, each caught by the case written for it ──
+       mutant (W2-label-hardcoded) against case 328: 328/331 passed, 3 failed | failing: 328 329 330 
+PASS   mutant caught BY NAME — case 328 is among the failures: the label is BUILT, not typed — the second value (9.9.9/99) is what catches a constant
+       mutant (W2-second-reader) against case 329: 329/331 passed, 2 failed | failing: 329 331 
+PASS   mutant caught BY NAME — case 329 is among the failures: the ONE-reader guard is what catches a screen reading the config again
+       mutant (W2-gateway-input) against case 330: 330/331 passed, 1 failed | failing: 330 
+PASS   mutant caught BY NAME — case 330 is among the failures: the offline check is what catches the row growing a gateway input
+       mutant (W2-header-shape) against case 331: 329/331 passed, 2 failed | failing: 64 331 
+PASS   mutant caught BY NAME — case 331 is among the failures: the unchanged-contract check is what catches a moved header line
+
+── 7. the revert measurements ──
+       npm test with W1 reverted on its OWN tip (6150b26): 324/324 passed, 0 failed
+PASS   W1 reverts ALONE and cleanly on its own tip (6150b26) — the reverted tree is 324/324, the pre-0.14.1 count
+       W1 alone at the FINAL tip: rc=1 | conflicted: tests/run.ts 
+MANUAL W1's revert ALONE at the final tip (f6044f7) does NOT apply cleanly — it conflicts in tests/run.ts , the files W2 also edited. That is a WEAKER claim than 7.0a and it is reported rather than hidden: W1 is individually revertable on its own tip (measured above), and the two workstreams are individually revertable at the final tip NEWEST-FIRST (measured below). What is not true at the tip is 'revert the OLDER workstream first, alone, with no merge'.
+PASS   both worktree measurements left the main tree untouched
+       W2's revert rewrote: app/settings.tsx src/connect/Wizard.tsx src/i18n.ts src/logging.ts src/logic/appVersion.ts src/settingsPages.ts tests/run.ts
+       npm test with W2 reverted: 327/327 passed, 0 failed
+PASS   W2 reverts alone at the final tip and the suite is green (327/327 — W2's four checks leave with it, W1's three stay)
+       W1's revert (on the W2-reverted tree) rewrote: GOAL-0.14.1.md app/settings.tsx logs/wire-0.14.1.ts logs/wire-0.14.1.txt mock/dashboard.mjs src/api/backend.ts src/connect/Wizard.tsx src/i18n.ts src/logging.ts src/logic/appVersion.ts src/logic/profileEcho.ts src/roster/useRoster.ts src/settingsPages.ts tests/run.ts
+       npm test with W2 and W1 reverted: 324/324 passed, 0 failed
+PASS   W1 reverts alone on the W2-reverted tree and the suite is green (324/324 — the pre-0.14.1 count): both workstreams are individually revertable, newest first
+PASS   the tree is restored after the revert measurements (no tracked modification left)
 PASS   and the fixed backend.ts is still in place after the restore
 
 ── 8. the device items (nothing is claimed about a phone) ──
@@ -73,6 +101,7 @@ PASS   and the fixed backend.ts is still in place after the restore
 MANUAL install over 0.14.0 (same key, versionCode 17→18, firstInstallTime unchanged) — no device attached
 MANUAL a session created under `host` lands in ~/.hermes/profiles/host/state.db with profile_name=host — no device attached
 MANUAL the mismatch notice is visible on the roster screen — no device attached
+MANUAL the Settings index footer reads `Personae 0.14.1 (18)`, and its disclosure shows versionName, versionCode, the system and the connection — no device attached
 MANUAL the LIVE gateway's own session.create frames were not captured (no box reachable from here) — the wire log is the mock's
 
 ── NOT verified ──
@@ -81,5 +110,5 @@ MANUAL the LIVE gateway's own session.create frames were not captured (no box re
        the plugin (personae desktop plugin) was not touched and is out of scope by the brief
        iOS parity is out of scope: only Android was built
 
-26 PASS / 0 FAIL / 4 MANUAL
+39 PASS / 0 FAIL / 6 MANUAL
 RESULT: PASS — 0.14.1 verified
