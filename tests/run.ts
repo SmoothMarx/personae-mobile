@@ -8344,9 +8344,16 @@ async function main(): Promise<void> {
       const resumes = positions.filter((row) => row.call.method === 'session.resume');
       assert.equal(resumes.length, 1, 'TWO cold callers, ONE resume on the wire');
       const resumeAt = resumes[0].index;
+      // The two callers genuinely race, and the mock models the registry honestly: the minting resume
+      // DROPS the stored id from the cold set (`mock/dashboard.mjs` — `coldSessions` is filtered on a
+      // minting resume), so a cold caller whose FIRST send lands after that resume is ACCEPTED under
+      // the stored key and never needs a retry at all. Wire position is therefore NOT a proxy for what
+      // a caller knew. Assert the causal invariants instead — never "every attempt after X names Y".
       const attaches = positions.filter((row) => row.call.method === 'file.attach');
+      const leases = attaches.filter((row) => String(row.call.params.session_id) === lease);
+      const before = attaches.filter((row) => row.index < resumeAt);
       assert.ok(
-        attaches.some((row) => row.index < resumeAt),
+        before.length >= 1,
         'at least one attempt was made BEFORE the resume — the caller really was cold',
       );
       assert.ok(
@@ -8354,12 +8361,23 @@ async function main(): Promise<void> {
         'and BOTH callers continue after it',
       );
       assert.ok(
-        attaches.every((row) =>
-          row.index < resumeAt
-            ? String(row.call.params.session_id) === 'sess-1'
-            : String(row.call.params.session_id) === lease,
-        ),
-        'every attempt before the resume names the stored key, every one after it names the lease',
+        attaches.every((row) => {
+          const id = String(row.call.params.session_id);
+          return id === 'sess-1' || id === lease;
+        }),
+        'every attempt names either the stored key or the minted lease — never a third id',
+      );
+      assert.ok(
+        before.every((row) => String(row.call.params.session_id) === 'sess-1'),
+        'every attempt made before the resume names the stored key',
+      );
+      assert.ok(
+        leases.every((row) => row.index > resumeAt),
+        'the lease is never used before the resume that minted it',
+      );
+      assert.ok(
+        leases.some((row) => row.index > resumeAt),
+        'the retry carries the lease the resume returned, not the id it was called with',
       );
     } finally {
       togetherBackend.dispose();

@@ -195,7 +195,7 @@ kept because "verified" without a record is just a claim.
 
 ```
 npm install
-npm test                 # 324 offline checks against the mock gateway — no key needed
+npm test                 # 331 offline checks against the mock gateway — no key needed
 npm run typecheck        # tsc --noEmit
 bash server/run-tests.sh # 77 pytest checks on the QR / pairing / tailscale / state server helpers
 npm run mock             # mock gateway on 127.0.0.1:8791, key "test-key-123"
@@ -212,10 +212,18 @@ Three rules worth keeping if you fork:
 1. **Run the secret scan before you push.** `bash scripts/verify-secrets.sh`.
 2. **Some checks read the source as text** — a rename can go red without anything being broken. When a
    check about *shape* fails, read it before you "fix" the code it names.
-3. **`0.14.0 W1` (the cold-resume/lease check) is intermittently red.** It is a pre-existing flake in the
-   harness, present before this tree was published, and it is not a build failure. Measured over four
-   runs each: **2 of 4 red on the original, 1 of 4 on this one** — the same check at a comparable rate,
-   which is how you can tell the rewrite did not cause it. Everything else is expected green.
+3. **`0.14.0 W1` (the cold-resume/lease check) is green, and the old red was the assertion's fault.** An
+   earlier version of this check asserted a wire-position mapping — *"every attempt before the resume names
+   the stored key, every one after it names the lease"*. That is not an invariant. The mock drops the stored
+   id from its cold set on a minting resume (`mock/dashboard.mjs`), so a cold caller whose first send lands
+   *after* that resume is accepted under the stored key and never retries — a legal arrival order, not a
+   fencing hole. Measured on **full runs of this tree: 34 of 200 red (17%)**, and an isolated replay of the
+   same check was green **200 of 200** — the race needs the whole suite's timing, which is why it only ever
+   showed up in full runs. The check now asserts what a caller can know (every attempt names the stored key
+   or the minted lease; the lease is never used before the resume that minted it; the retry carries the
+   returned lease) and keeps the deterministic claims strict (*exactly ONE resume*, *the next send names the
+   adopted lease*). Verified: **200 consecutive full runs, 331/331 every time.** If this check is red, you
+   broke something.
 
 `android/` is generated and git-ignored, so rebuilds re-apply the signing patch by script:
 
