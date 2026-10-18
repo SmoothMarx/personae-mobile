@@ -1,0 +1,60 @@
+M1-capability-never-sent: CAUGHT-by-named (1 failing, 6s)
+M2-srq-branch-removed: CAUGHT-by-named (4 failing, 14s)
+M3-answer-carries-a-method: CAUGHT-by-named (2 failing, 8s)
+M4-recommended-not-stripped: CAUGHT-by-named (1 failing, 2s)
+M5-multi-answer-joined: CAUGHT-by-named (1 failing, 2s)
+M6-cancel-all-carries-empty-answers: CAUGHT-by-named (1 failing, 3s)
+M7-settled-can-be-readded: CAUGHT-by-named (1 failing, 3s)
+M8-resume-does-not-replay: CAUGHT-by-named (1 failing, 5s)
+M9-session-allow-invented: CAUGHT-by-named (1 failing, 3s)
+M10-newest-approval-first: CAUGHT-by-named (1 failing, 2s)
+M11-sheet-asks-another-session: CAUGHT-by-named (1 failing, 2s)
+M12-label-claims-liveness: CAUGHT-by-named (1 failing, 2s)
+M13-tail-not-clipped: CAUGHT-by-named (1 failing, 3s)
+M14-steer-names-the-session: CAUGHT-by-named (1 failing, 3s)
+M15-midnight-is-utc: CAUGHT-by-named (1 failing, 3s)
+M16-waiting-not-ranked: CAUGHT-by-named (1 failing, 3s)
+M17-elapsed-goes-negative: CAUGHT-by-named (1 failing, 3s)
+M18-closed-socket-still-schedules: CAUGHT-by-named (1 failing, 3s)
+M19-ladder-missing-a-rung: CAUGHT-by-named (1 failing, 3s)
+M20-clamp-walks-upward: CAUGHT-by-named (1 failing, 3s)
+M21-config-writes-another-key: CAUGHT-by-named (1 failing, 3s)
+M22-subtitle-always-joins: CAUGHT-by-named (1 failing, 3s)
+M23-body-invents-a-step-count: CAUGHT-by-named (1 failing, 3s)
+M29-stop-offered-on-a-finished-run: CAUGHT-by-named (1 failing, 3s)
+M24-settled-notification-rewritten: CAUGHT-by-named (1 failing, 3s)
+M25-any-mime-renders: CAUGHT-by-named (1 failing, 3s)
+M26-no-size-cap: CAUGHT-by-named (1 failing, 3s)
+M27-base64-not-validated: CAUGHT-by-named (1 failing, 2s)
+M28-image-node-drops-alt: CAUGHT-by-named (2 failing, 3s)
+
+===== TABLE =====
+M1-capability-never-sent               CAUGHT-by-named      1  0.16.0 W1: client.capabilities {server_requests:true} is sent ONCE per connection, before any request can arrive:349
+M2-srq-branch-removed                  CAUGHT-by-named      4  0.16.0 W1: an inbound srq- frame reaches onRequest instead of dying in the pending lookup:350; 0.16.0 W1: the answer frame carries the same id, no method, and result.answers:351; 0.16.0 W1: request.cancel removes the card; a settled request is never re-delivered:355; 0.16.0 W1: an approval answer names the request_id (two pending approvals never settle each other):358
+M3-answer-carries-a-method             CAUGHT-by-named      2  0.16.0 W1: the answer frame carries the same id, no method, and result.answers:351; 0.16.0 W1: an approval answer names the request_id (two pending approvals never settle each other):358
+M4-recommended-not-stripped            CAUGHT-by-named      1  0.16.0 W1: (Recommended) is stripped for display and never appears in the answer:352
+M5-multi-answer-joined                 CAUGHT-by-named      1  0.16.0 W1: a multi-select answer is a JSON array string; a single-select answer is the plain label:353
+M6-cancel-all-carries-empty-answers    CAUGHT-by-named      1  0.16.0 W1: skip sends null for that question; cancel-all sends a result with no answers:354
+M7-settled-can-be-readded              CAUGHT-by-named      1  0.16.0 W1: request.cancel removes the card; a settled request is never re-delivered:355
+M8-resume-does-not-replay              CAUGHT-by-named      1  0.16.0 W1: open_requests on session.resume re-renders the still-open question:356
+M9-session-allow-invented              CAUGHT-by-named      1  0.16.0 W1: an approval card shows the command and description, and offers session-allow only when allow_session:357
+M10-newest-approval-first              CAUGHT-by-named      1  0.16.0 W1: an approval answer names the request_id (two pending approvals never settle each other):358
+M11-sheet-asks-another-session         CAUGHT-by-named      1  0.16.0 W2: the sheet asks subagent.list for the OPEN session only, and stops polling on close:359
+M12-label-claims-liveness              CAUGHT-by-named      1  0.16.0 W2: a row's label never claims liveness from last_tool:360
+M13-tail-not-clipped                   CAUGHT-by-named      1  0.16.0 W2: a tail is clipped to 16 KiB and painted as text, never markdown:361
+M14-steer-names-the-session            CAUGHT-by-named      1  0.16.0 W2: steer names the child, and interrupt confirms before it fires:362
+M15-midnight-is-utc                    CAUGHT-by-named      1  0.16.0 W3: grouping happens at the device's LOCAL midnight:363
+M16-waiting-not-ranked                 CAUGHT-by-named      1  0.16.0 W3: a waiting session outranks a working one:364
+M17-elapsed-goes-negative              CAUGHT-by-named      1  0.16.0 W3: elapsed never goes negative:365
+M18-closed-socket-still-schedules      CAUGHT-by-named      1  0.16.0 W3: no subagent.list for an inactive session; a closed socket schedules nothing:366
+M19-ladder-missing-a-rung              CAUGHT-by-named      1  0.16.0 W4: the ladder is exactly those 8 names in that order:367
+M20-clamp-walks-upward                 CAUGHT-by-named      1  0.16.0 W4: a level the model does not declare is clamped to the nearest weaker level, never the strongest:368
+M21-config-writes-another-key          CAUGHT-by-named      1  0.16.0 W4: config.set is called with the same key the settings page reads:369
+M22-subtitle-always-joins              CAUGHT-by-named      1  0.16.0 W4: the subtitle falls back to the model alone when effort is unset:370
+M23-body-invents-a-step-count          CAUGHT-by-named      1  0.16.0 W5: the body never includes a step count or an ETA the wire lacks:371
+M29-stop-offered-on-a-finished-run     CAUGHT-by-named      1  0.16.0 W5: Stop is present only while the run is live:372
+M24-settled-notification-rewritten     CAUGHT-by-named      1  0.16.0 W5: a notification for a settled turn is dismissed rather than rewritten:373
+M25-any-mime-renders                   CAUGHT-by-named      1  0.16.0 W6: a valid data URL renders; an https URL still renders alt text:374
+M26-no-size-cap                        CAUGHT-by-named      1  0.16.0 W6: 4 MiB+ decodes to alt text:375
+M27-base64-not-validated               CAUGHT-by-named      1  0.16.0 W6: a truncated base64 payload does not throw:376
+M28-image-node-drops-alt               CAUGHT-by-named      2  0.12.0 T1: nested marks compose, and an unknown node degrades to its text:300; 0.16.0 W6: markdown parsing is unchanged for all other nodes:377

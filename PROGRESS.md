@@ -3824,3 +3824,271 @@ and **all seven have mtime `2026-10-14T05:05:53Z`** — sixteen hours before thi
 them is mine (this run only *read* files there). Nothing was migrated: the 48
 mis-filed rows are untouched. The row is not a section: `settingsRows()` and the plan's own types are
 unchanged except for the added footer data.
+
+## 0.16.0 — the agent can ask you, and you can see what it's doing (2026-10-18)
+
+Brief: `GOAL-0.16.0.md`, approved by Pedro the same day ("try to fit this all in the new build. You
+can go ahead and build it"). Baseline `fe90a3e` (0.15.2 checkpoint, 348/348).
+
+### Why the release existed
+
+The phone could not answer the agent. A `clarify` issued from the desktop never arrived, and
+`~/.hermes/logs/gui.log` said exactly why:
+
+```
+tui_gateway.server_requests: server request clarify for <sid> not sent:
+  the attached client predates server→client requests (update the Hermes app)
+```
+
+Two halves were missing in `src/api/dashboard.ts`: the connection never sent
+`client.capabilities {server_requests:true}`, and the frame dispatcher had no branch for an inbound
+`{id:"srq-…", method:"clarify"}` — such a frame reached `pending.get(...)`, found nothing and
+returned, which looks identical to a server that never sent it.
+
+### W1 — interactive requests (clarify + approval)
+
+One change, not two: advertisement, inbound branch, answer path and card are shared.
+
+| piece | where | what |
+|---|---|---|
+| capability | `dashboard.ts connect()` | `client.capabilities {server_requests:true}`, ONCE per connection, right after `ready`; a failure is one log line, never a thrown thread |
+| inbound | `dispatchOne` | `srq-…` branch BEFORE the `pending` lookup; `request.cancel` routed to `onCancel` |
+| answer | `socket.respond(id, result)` | `{jsonrpc,id,result}` with **no method** — the shape `is_response_frame`/`resolve_response` accept |
+| encode | `src/logic/requests.ts` | `(Recommended)` stripped + badge as data; multi-select = JSON array string; single = plain label; skip = `null`; cancel-all = a result with **no `answers` key** |
+| replay | `backend.ts` | `open_requests` re-delivered from `session.activate` / `session.resume` / `session.events.since` through the SAME normaliser |
+| store | `backend.ts` module-level | the thread's socket and the roster's dot are different `Backend` objects — one truth, like `draftSessions` |
+| card | `src/RequestCard.tsx` | one renderer for both kinds, pinned above the composer inside the lifted container |
+| dot | `logic/lights.ts` + `rosterFeed` + `useRoster` | a live request makes its session amber with NO poll (empty 0.16.0 subscription) |
+
+**Live transcript** (`logs/clarify-harness-0.16.0.txt`, run once against the real dashboard on
+:9119, token never printed):
+
+```
+client.capabilities -> [approval, clarify, display.install.sudo, preview.act, preview.read, secret,
+  setup_beat, sudo, terminal.read, theme.apply, theme.pick, tour, vault.code, vault.save_login,
+  vault.unlock_prompt, window.read] declines_not_shown=true
+session.create: runtime=ed362896 stored=20261018_211123_5e8018
+prompt.submit: sent (236 chars)
+inbound server request: id=srq-f7dbc8f83205 method=clarify session=ed362896
+clarify frame: 1 question(s)
+  q0 qid=q0 multi=false choices=[Lisbon (Recommended) | Porto]
+answer sent: id=srq-f7dbc8f83205 (no method, result.answers) answers={"q0":"Lisbon"}
+turn resumed: message.complete observed after the answer
+PASS  the real gateway asked this client, and this client answered (request srq-f7dbc8f83205)
+```
+
+That is the only proof that the REAL gateway sends to this client, and it also shows the badge rule
+end to end: the wire offered `Lisbon (Recommended)`, the answer carried `Lisbon`.
+
+### W2 — the Agents panel
+
+`src/AgentsSheet.tsx` + `src/logic/agents.ts`. `subagent.list` for the OPEN session only, every 4 s,
+timer cleared on close; rows say `last: <tool>` because `last_tool` is the last STARTED tool, not a
+live indicator; `subagent.tail` is clipped to the wire's own 16 KiB and painted monospace — a
+transcript is not markdown; Steer names the CHILD and reports `queued` (which is not `delivered`);
+Interrupt confirms with a destructive button first. `delegations` is always `[]` on this wire, so no
+section is rendered for it.
+
+### W3 — Activity
+
+`src/ActivitySheet.tsx` + `src/logic/activity.ts`, opened from a new header button (a sheet over the
+roster, not a new root route). Groups the rows the roster ALREADY polls: `RUNNING` (a waiting
+session first — a human is the blocker) then `EARLIER TODAY` at the device's LOCAL midnight. One
+`subagent.list` per RUNNING session per tick, tick ≥ 5 s, backoff on failures, and
+`nextTick(false) === null` — a closed socket schedules nothing. A completed row's duration comes
+from `started_at → last_active`, never from the elapsed-since.
+
+### W4 — model & reasoning
+
+`src/ModelSheet.tsx` + `src/logic/models.ts`. The ladder is exactly `none, minimal, low, medium,
+high, xhigh, max, ultra`; `ultra` is FLAGGED Hermes-internal rather than hidden; a level the model
+does not declare is clamped to the nearest WEAKER level (never silently to the strongest);
+`config.set` writes the same keys `config.get` serves (`model`, `reasoning`) and the sheet shows the
+SERVER's answer instead of an optimistic tick; the free-text "Other / custom" row survives; there is
+no fast-mode toggle because no wire was found. The thread header's subtitle is `model · effort` from
+the server, the model alone when effort is unset. The settings page opens the same sheet for the
+GLOBAL defaults; the thread's subtitle opens it session-scoped.
+
+### W5 — notification progress (and NO inline approvals)
+
+`src/logic/notificationProgress.ts` + `src/notifications.ts` + `app/_layout.tsx`. The body is the
+last tool (a name plus ONE short argument) and the MEASURED elapsed — no step count, no ETA, no
+percentage, because no payload carries one. Stop exists only while the run is live, interrupts the
+session on its runtime lease and dismisses the notification. A settled turn's notification is
+DISMISSED, not rewritten. There is deliberately NO inline Approve/Deny: an approval fired from a
+backgrounded app is a new state path, and it ships only with a device test.
+
+### W6 — images, the only policy allowed
+
+`src/logic/imageData.ts` + `MessageBody.tsx` (+ `logic/markdown.ts`, whose image node now carries its
+source). `data:image/<png|jpeg|webp>;base64,…` under **4 MiB decoded** renders with a fixed 240 dp
+cap and `resizeMode="contain"`; everything else — `http(s)`, relative, `file:`, `data:` non-image —
+keeps drawing its alt text exactly as before; a malformed or oversized payload logs one line and
+degrades, never throws. No network fetch was added.
+
+### The suite: 348 → 377
+
+29 new checks, named `0.16.0 W<n>: …`, numbers 349-377:
+
+| # | check |
+|---|---|
+| 349 | client.capabilities {server_requests:true} is sent ONCE per connection |
+| 350 | an inbound srq- frame reaches onRequest instead of dying in the pending lookup |
+| 351 | the answer frame carries the same id, no method, and result.answers |
+| 352 | (Recommended) is stripped for display and never appears in the answer |
+| 353 | multi-select answer is a JSON array string; single is the plain label |
+| 354 | skip sends null; cancel-all sends a result with no answers |
+| 355 | request.cancel removes the card; a settled request is never re-delivered |
+| 356 | open_requests on session.resume re-renders the still-open question |
+| 357 | an approval card shows command/description, session-allow only when allow_session |
+| 358 | an approval answer names the request_id (two pendings never settle each other) |
+| 359 | subagent.list for the OPEN session only; polling stops on close |
+| 360 | a row's label never claims liveness from last_tool |
+| 361 | a tail is clipped to 16 KiB and painted as text, never markdown |
+| 362 | steer names the child; interrupt confirms before it fires |
+| 363 | grouping happens at the device's LOCAL midnight (+ completed duration from carried stamps) |
+| 364 | a waiting session outranks a working one |
+| 365 | elapsed never goes negative |
+| 366 | no subagent.list for an inactive session; a closed socket schedules nothing |
+| 367 | the ladder is exactly those 8 names in that order |
+| 368 | an undeclared level clamps to the nearest weaker level |
+| 369 | config.set is called with the same key the settings page reads |
+| 370 | the subtitle falls back to the model alone when effort is unset |
+| 371 | the body never includes a step count or ETA the wire lacks |
+| 372 | Stop is present only while the run is live |
+| 373 | a settled notification is dismissed rather than rewritten |
+| 374 | a valid data URL renders; an https URL still renders alt text |
+| 375 | 4 MiB+ decodes to alt text |
+| 376 | a truncated base64 payload does not throw |
+| 377 | markdown parsing is unchanged for all other nodes |
+
+**Mutants.** `logs/mutants-0.16.0.txt` records 29 mutants — one per check — each applied to the
+shipped source, run, and reverted; every one reddened the check it names (M1 capability never sent
+→ 349; M2 the srq- branch disabled → 350/351/355/358; M3 an answer frame that carries a method →
+351/358; M4 the badge not stripped → 352; M5 a joined multi answer → 353; M6 cancel-all with
+`answers:{}` → 354; M7 a settled id re-addable → 355; M8 the resume not replaying → 356;
+M9 session-allow invented → 357; M10 newest-first ordering → 358; M11 the sheet asking another
+session → 359; M12 `now:` label → 360; M13 unclipped tail → 361; M14 steer naming the session →
+362; M15 UTC midnight → 363; M16 no waiting rank → 364; M17 negative elapsed → 365; M18 a closed
+socket still scheduling → 366; M19 a missing rung → 367; M20 clamping upward → 368; M21 another
+config key → 369; M22 always-joined subtitle → 370; M23 an invented step count → 371; M29 Stop on a
+finished run → 372; M24 a settled notification rewritten → 373; M25 any mime rendering → 374;
+M26 no size cap → 375; M27 base64 unvalidated → 376; M28 the image node dropping its src → 377).
+Two mutants first MISSED and were strengthened: the resume replay (the mock also replayed on
+`activate`, so a new mock switch `openRequestsOnActivate` makes the resume the only door) and the
+local midnight (invisible on a UTC host, so check 363 also asserts the LOCAL getters are what
+compute it).
+
+### What was verified, and how
+
+- suite `npx tsx tests/run.ts` → **377/377 passed, 0 failed**; `npx tsc --noEmit` → exit 0.
+- the live clarify transcript above (a real gateway, a real clarify tool call, a real answer).
+- the version three ways, below.
+- The 348 pre-existing checks keep their names and are green. Two kinds of body were adjusted, both
+  named in the diff: the connection-level `client.capabilities` frame is filtered out of order
+  assertions (`turnCalls`) rather than loosening them to "contains", and the one markdown node whose
+  shape changed (image) is asserted with its new src and with the alt-text rule stated.
+
+### What could NOT be verified (device work)
+
+- **Gestures and the keyboard.** The request card sits above the composer inside the lifted
+  container; whether it clears the IME on the Pixel 8 is a device measurement, not a unit check.
+- **The notification.** The Stop action, its category and the dismissal were exercised as pure
+  plans + source wiring only. No notification was delivered to a phone in this run.
+- **The sheets.** Agents, Activity and Model were not driven on a device; their data rules are
+  tested, their layout is not.
+- **Image rendering** of a real generated PNG (the policy and the fallback are tested; the pixels are
+  not).
+
+### Deviations from the brief, named
+
+1. **Approval buttons.** Approve is drawn only when the payload's `choices` contains `once`; there is
+   no "Always allow" control (the brief listed Approve/Deny/session-allow), and Deny is the verb when
+   `deny` is offered. A choice the payload did not offer is never invented.
+2. **Early locks.** `clarify.lock` is sent on a SINGLE-select tap (editable until the last lock), and
+   not on multi-select taps: a lock is one JSON array, so locking per tap would report a partial set
+   as an answer. Multi questions settle through the footer's whole-set answer.
+3. **Two scopes, one sheet.** The settings page's Model & reasoning sheet writes the GLOBAL defaults
+   (`config.set` with no session); the thread's subtitle opens the same sheet session-scoped. That is
+   `_set_model`/`_set_reasoning`'s own distinction, not a new one.
+4. **One markdown node changed shape.** `InlineNode` gained `{t:'image', src, alt}` (0.12.0 emitted
+   plain alt text). The PAINT for every non-data URL is unchanged; the node had to carry the source
+   to make the one allowed case possible.
+5. **The Activity screen is a sheet**, opened from a new header button on the roster — not a tab
+   strip and not a root route. The brief asked for "a tab in the roster sheet"; the roster's sheet
+   pattern in this codebase is a modal, and this reuses it.
+6. **Notification progress is fed by the thread's live frames.** With no thread mounted there is no
+   socket to route tools from, so a background run does not get a progress line; the existing
+   checkpoint watcher (which polls session rows) still announces waiting/finished.
+7. **`ultra` is shown and flagged**, not hidden — it is in the canonical ladder, and hiding it would
+   make this list disagree with `/reasoning`.
+8. **No approval countdown, no step totals, no ETAs** — none of those fields exist on the wire. The
+   reference screenshot's `02:00` is not reproducible: `ApprovalRequestParams` has no deadline.
+
+### Out of scope, and why (recorded verbatim from the brief)
+
+- **Live voice / call mode.** `voice.tts` speaks on the *backend's* speaker and returns only
+  `{"status":"speaking"}`; `api_server` declares `audio_api: False, realtime_voice: False`
+  (`gateway/platforms/api_server.py:75`). A call UI needs transcribe-upload-audio and
+  TTS-returns-audio upstream. Upstream ask, not this release.
+- **In-chat voice beyond today's voice note.** Recording → `.m4a` attachment already works
+  (`src/logic/voice.ts`); polishing its bar is welcome, inventing a transcript path is not.
+- **Fast mode.** No wire found.
+- **Approval countdown, step totals, ETAs.** Not in the payloads.
+
+### The artifact, and the build that had to be discarded
+
+Lane: `CI=1 npx expo prebuild -p android --no-install` (rc 0; `android/app/build.gradle` then reads
+`versionCode 27 / versionName "0.16.0"`) → `scripts/patch-android-signing.sh` (rc 0) →
+`scripts/patch-android-branding.sh` (rc 0) → the container
+(`docker run --rm --env-file ~/.personae-android/build.env -v "$PWD":/work -v "$HOME/.personae-android":/signing
+-w /work/android personae-android:1 bash -lc './gradlew :app:assembleRelease --no-daemon --console=plain'`).
+
+Three builds happened, and the record shows all three:
+
+1. **Discarded — debug-signed.** `logs/gradle-0160.log` (`BUILD SUCCESSFUL in 14m 9s`) was built
+   WITHOUT the `-v ~/.personae-android:/signing` mount, so the script said
+   `Personae WARNING: PERSONAE_STORE_FILE missing or unreadable — this build is DEBUG-signed` and
+   `apksigner` reported `CN=Android Debug`. It was **discarded, never shipped**: an APK signed with a
+   different key cannot upgrade the installed 0.15.2.
+2. **Discarded — the foreground run that timed out** at 420 s while it was still compiling C++; its
+   log was overwritten by build 1 and produced no artifact.
+3. **Shipped —** `logs/gradle-0160-signed.log`: `Personae: release build signed with
+   /signing/personae-release.keystore`, **BUILD SUCCESSFUL in 10m 24s**, copied to
+   `dist/personae-0.16.0.apk` (131,782,465 B, sha256
+   `0295031424eadd7902a7cda8a5629572b04ed4cc7b31571d2aa192534babc5e4`).
+
+The prebuild itself first FAILED (`EACCES` on `android/app/build/tmp/...`) because an earlier
+container build had left root-owned files in the tree — the exact trap the APK skill names. The tree
+was chowned (`docker run … chown -R $(id -u):$(id -g) /work/android`) and the build re-run; this run's
+artifacts are owned by the host user.
+
+**Version, three ways, all agreeing:**
+
+```
+unzip -p dist/personae-0.16.0.apk assets/app.config  ->  version='0.16.0'  versionCode=27
+aapt2 dump badging dist/personae-0.16.0.apk          ->  versionName='0.16.0'  versionCode='27'
+app.json                                             ->  version='0.16.0'  versionCode=27
+```
+
+**Signer:** `CN=Personae Mobile, OU=Mobile, O=Personae, L=Lisboa, C=PT`, SHA-256
+`bd40e00544d6249c90419ac05736c5b988221ab43b2eecf093978ccf6dd37f26` — **the same key as 0.15.2**, so
+it installs straight over it (`adb install -r dist/personae-0.16.0.apk`) with no uninstall and no data
+loss.
+
+**The bundle carries this release's copy.** `assets/index.android.bundle` is Hermes bytecode
+(magic `c61fbc03`), 3,727,472 B; searched in BOTH encodings (the skill's UTF-16LE trap), these strings
+are present: `A Hermes pergunta`, `Hermes asks`, `Approval needed`, `Aprovar`, `request-other-` — one
+hit each in UTF-8, zero misses. So the artifact is 0.16.0's code, not a stale rebuild.
+
+### Commits
+
+| sha | what |
+|---|---|
+| `79a67b5` | 0.16.0 W1 — the protocol, the card, the mock, 10 checks |
+| `f060751` | 0.16.0 W2-W6 — the visibility half, 19 more checks, the mutant log |
+| `d22a68f` | 0.16.0 — version 0.16.0 / versionCode 27, the live transcript, Stop wired |
+| (this record) | PROGRESS + the evidence logs |
+
+The APK was built from the tree at `d22a68f`; this record commit adds no app code (PROGRESS and
+`logs/` only), which is why the artifact still corresponds to the shipped source.

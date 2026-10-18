@@ -1,0 +1,13 @@
+base: http://localhost:9119
+token: [REDACTED]
+socket: open (one ticket, one connection)
+client.capabilities -> [approval, clarify, display.install.sudo, preview.act, preview.read, secret, setup_beat, sudo, terminal.read, theme.apply, theme.pick, tour, vault.code, vault.save_login, vault.unlock_prompt, window.read] declines_not_shown=true
+session.create: runtime=ed362896 stored=20261018_211123_5e8018
+prompt.submit: sent (236 chars)
+inbound server request: id=srq-f7dbc8f83205 method=clarify session=ed362896
+clarify frame: 1 question(s)
+  q0 qid=q0 multi=false choices=[Lisbon (Recommended) | Porto]
+answer sent: id=srq-f7dbc8f83205 (no method, result.answers) answers={"q0":"Lisbon"}
+turn resumed: message.complete observed after the answer
+PASS  the real gateway asked this client, and this client answered (request srq-f7dbc8f83205)
+socket closed: 1005
