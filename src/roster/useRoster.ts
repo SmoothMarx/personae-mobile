@@ -18,6 +18,9 @@ import { AppState } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import type { MessageHit, ProfileInfo } from '../api/backend';
+// 0.16.0 W1 — the live requests drive the amber dot; a subscription (not a poll) repaints the roster
+// the moment one arrives or settles.
+import { liveRequestSessions, subscribeLiveRequests } from '../api/backend';
 import { normalizeError, type ApiError } from '../api/errors';
 import { useConnectivity } from '../ConnectivityContext';
 import { log } from '../logging';
@@ -119,6 +122,15 @@ export function useRoster() {
   const [runs, setRuns] = useState<FeedSession[]>([]);
   const [loaded, setLoaded] = useState<Record<string, FeedSession[]>>({});
   const [lastSeen, setLastSeen] = useState<Record<string, number>>({});
+  /**
+   * 0.16.0 W1 — the sessions holding an open server→client request. Held as STATE so a request
+   * arriving (or being answered) repaints the dot; the store is the only writer, this is the reader.
+   */
+  const [liveIds, setLiveIds] = useState<Set<string>>(() => liveRequestSessions());
+  useEffect(() => {
+    setLiveIds(liveRequestSessions());
+    return subscribeLiveRequests(() => setLiveIds(liveRequestSessions()));
+  }, []);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<ApiError | null>(null);
@@ -365,8 +377,9 @@ export function useRoster() {
         loaded,
         perProfile: 10,
         sessionTypes,
+        live: liveIds,
       }),
-    [contacts, lastSeen, loaded, prefs, recents, runs, search, sessionTypes],
+    [contacts, lastSeen, liveIds, loaded, prefs, recents, runs, search, sessionTypes],
   );
 
   const allSessions = useMemo(() => [...recents, ...runs, ...Object.values(loaded).flat()], [recents, runs, loaded]);
@@ -796,6 +809,11 @@ export function useRoster() {
     fromServer: contactsResult.fromServer,
     model,
     listRows,
+    /**
+     * 0.16.0 W3 — every session row the roster already holds (recents + runs + lazily loaded pages).
+     * The Activity sheet groups THESE; it does not fetch sessions of its own.
+     */
+    allSessions,
     /** 0.8.0 D — the two Session-types checkboxes, and whether both are off. */
     sessionTypes,
     typesAllOff,

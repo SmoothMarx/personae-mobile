@@ -69,6 +69,17 @@ import { MessageBody } from '../../src/MessageBody';
 import { useAudioPlayer, useAudioPlayerStatus, useAudioRecorder } from 'expo-audio';
 import { AudioModule, RecordingPresets } from 'expo-audio';
 import { ActionSheet } from '../../src/roster/components';
+// 0.16.0 W1 — the server→client request card, and its store binding.
+import { RequestCard } from '../../src/RequestCard';
+import { usePendingRequest } from '../../src/usePendingRequest';
+import { cancelAllResult, type PendingRequest } from '../../src/logic/requests';
+// 0.16.0 W2/W4 — the two sheets the thread header opens.
+import { AgentsSheet } from '../../src/AgentsSheet';
+import { ModelSheet } from '../../src/ModelSheet';
+import { subtitleOf } from '../../src/logic/models';
+// 0.16.0 W5 — the live-run notification (progress line + Stop; NO inline approvals).
+import { dismissProgress, presentProgress } from '../../src/notifications';
+import { doingFromTool } from '../../src/logic/notificationProgress';
 import {
   IDLE_RECORDING,
   VOICE_MIME,
@@ -237,6 +248,8 @@ export default function ThreadScreen() {
   /** 0.11.0 R7 — the live subscription, dropped on blur. */
   const watchRef = useRef<{ close(): void } | null>(null);
 
+  /** 0.16.0 W5 — when the turn being notified about started (epoch ms), for the measured elapsed. */
+  const startedAt = useRef(0);
   const handleRef = useRef<StreamHandle | null>(null);
   const liveTextRef = useRef('');
   const pendingRef = useRef('');
@@ -265,6 +278,47 @@ export default function ThreadScreen() {
   }, []);
 
   const header = threadTitle({ param: paramTitle, loaded: loadedTitle, id: sessionId });
+
+  /**
+   * 0.16.0 W1 — the open question, if any. Rendered as a card pinned above the composer, and the
+   * same store entry is what makes the roster's dot amber: one truth, two readers.
+   */
+  const pendingRequest = usePendingRequest(backend, sessionId);
+  /** The same value as a REF, for the subscription's callbacks (they are attached once and would
+   *  otherwise capture the request that was open at attach time). */
+  const requestRef = useRef<PendingRequest | null>(null);
+  requestRef.current = pendingRequest;
+  /** 0.16.0 W2 — the agents sheet's own visibility. Polling lives INSIDE it (only while open). */
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  /** 0.16.0 W4 — the model sheet, opened from the header's subtitle. */
+  const [modelOpen, setModelOpen] = useState(false);
+  /** The subtitle's two halves, read from the server (`model.options` / `config.get reasoning`). */
+  const [liveInfo, setLiveInfo] = useState<{ model: string; effort: string }>({ model: '', effort: '' });
+
+  /**
+   * 0.16.0 W4 — the header's `model · effort`, read ONCE per open and again after a save.
+   *
+   * `model.options` answers the model in force (it is layered over the session's live provider when a
+   * session id is given) and `config.get reasoning` answers the level. Both are the SERVER's values;
+   * neither is written from a pick, so a pick that the server refused cannot show up as a success.
+   */
+  const readLiveInfo = useCallback(async () => {
+    try {
+      const [inventory, effort] = await Promise.all([
+        backend.modelOptions(sessionId, profile),
+        backend.currentEffort(sessionId),
+      ]);
+      setLiveInfo({ model: inventory.model, effort });
+    } catch {
+      // A subtitle is decoration: an unreachable gateway leaves it blank, never a broken header.
+    }
+  }, [backend, profile, sessionId]);
+
+  useEffect(() => {
+    if (!ready || !sessionId) return undefined;
+    void readLiveInfo();
+    return undefined;
+  }, [ready, readLiveInfo, sessionId]);
 
   const toggle = useCallback((key: string) => {
     setExpanded((prev) => {
@@ -343,6 +397,13 @@ export default function ThreadScreen() {
       setLive(null);
       liveTextRef.current = '';
       setLiveTools([]);
+      /**
+       * 0.16.0 W5 — a SETTLED turn's notification is DISMISSED, never rewritten. Rewriting it is how a
+       * phone ends up showing "Running command: …" for a turn that finished — `progressPlan` decides
+       * this, and this call is the only one that ever asks for `live: false`.
+       */
+      if (settings.notifications.enabled) void dismissProgress(sessionId);
+      startedAt.current = 0;
 
       if (error) {
         setNotice(error.message);
@@ -366,7 +427,7 @@ export default function ThreadScreen() {
       // Success: re-read the canonical rows so what is on screen is what the server stored.
       await loadThread({ silent: true });
     },
-    [loadThread],
+    [loadThread, sessionId, settings.notifications.enabled],
   );
 
   /**
@@ -426,6 +487,24 @@ export default function ThreadScreen() {
                 }
                 return [...prev, tool];
               });
+              /**
+               * 0.16.0 W5 — the progress line, built from the frame already routed here.
+               *
+               * The body is `doingFromTool(name, args)` + elapsed: a tool NAME and a short argument,
+               * never a step count or an estimate (no payload carries either). `startedAt.current` is
+               * the turn's own start, so the elapsed is measured, not guessed.
+               */
+              if (settings.notifications.enabled && tool.phase === 'start') {
+                if (!startedAt.current) startedAt.current = Date.now();
+                void presentProgress({
+                  sessionId,
+                  title: header.title,
+                  doing: doingFromTool(tool.name, tool.args, language),
+                  elapsedSeconds: Math.max(0, Math.round((Date.now() - startedAt.current) / 1000)),
+                  live: true,
+                  needsApproval: requestRef.current?.kind === 'approval',
+                });
+              }
             },
             onError: (error) => {
               errorRef.current = error;
@@ -1174,7 +1253,38 @@ export default function ThreadScreen() {
       keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
     >
       {/* F4: title -> id, never a raw id while a title exists. */}
-      <Stack.Screen options={{ title: header.title }} />
+      <Stack.Screen
+        options={{
+          title: header.title,
+          /**
+           * 0.16.0 W4 — the subtitle is `model · effort`, read from the SERVER (`model.options` and
+           * `config.get reasoning`) and never from local state alone. Tapping it opens the picker;
+           * the model ALONE when no effort is set (never `model · `).
+           */
+          headerTitle: () => (
+            <Pressable onPress={() => setModelOpen(true)} accessibilityRole="button" accessibilityLabel={t.models.title}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {header.title}
+              </Text>
+              <Text style={styles.headerSubtitle} numberOfLines={1}>
+                {subtitleOf(liveInfo.model, liveInfo.effort)}
+              </Text>
+            </Pressable>
+          ),
+          /* 0.16.0 W2 — the Agents panel's door. */
+          headerRight: () => (
+            <Pressable
+              onPress={() => setAgentsOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t.agents.open}
+              hitSlop={8}
+              style={{ paddingHorizontal: space.sm }}
+            >
+              <Ionicons name="git-network-outline" size={20} color={colors.muted} />
+            </Pressable>
+          ),
+        }}
+      />
 
       {notice ? (
         <Pressable onPress={() => setNotice(null)} style={styles.noticeCard}>
@@ -1318,6 +1428,23 @@ export default function ThreadScreen() {
           command menu that stays behind the keyboard is worse than no menu at all. The lift itself is
           the composer row's own `paddingBottom` below. */}
       <View>
+        {/* 0.16.0 W1 — the request card, pinned ABOVE the composer inside the same lifted container:
+            it must never cover the field the user is typing into, and it moves with the keyboard. */}
+        {pendingRequest ? (
+          <RequestCard
+            request={pendingRequest}
+            onAnswer={(id, result) => {
+              void backend.answerRequest(id, result);
+            }}
+            onLockQuestion={(id, qid, answer) => {
+              void backend.lockQuestion(id, qid, answer);
+            }}
+            onCancelAll={(id) => {
+              // Cancel-all is a result with NO `answers` key (`server_requests.py:265-290`).
+              void backend.answerRequest(id, cancelAllResult());
+            }}
+          />
+        ) : null}
         {/* 0.11.0 R5 — the `/` menu: a PLAIN view in the flow, directly above the composer row, never a
             `Modal` (so it has no keyboard math of its own). The rows are the SERVER's list; no new
             dependency and no new socket (§10.10). */}
@@ -1523,6 +1650,29 @@ export default function ThreadScreen() {
           <Ionicons name="arrow-down" size={20} color={colors.accentText} />
         </Pressable>
       ) : null}
+
+      {/* 0.16.0 W2 — the Agents panel. It polls only while VISIBLE (its own timer, 4 s). */}
+      <AgentsSheet
+        visible={agentsOpen}
+        sessionId={sessionId}
+        profile={profile}
+        backend={backend}
+        onClose={() => setAgentsOpen(false)}
+      />
+
+      {/* 0.16.0 W4 — the model & reasoning picker. A save only repaints the subtitle from the
+          server's ANSWER (`readLiveInfo`), never from the tap. */}
+      <ModelSheet
+        visible={modelOpen}
+        sessionId={sessionId}
+        profile={profile}
+        backend={backend}
+        onClose={() => {
+          setModelOpen(false);
+          void readLiveInfo();
+        }}
+        onSaved={() => void readLiveInfo()}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1531,6 +1681,9 @@ const mono = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'mon
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  /** 0.16.0 W4 — the header's two lines: the session's title, then `model · effort`. */
+  headerTitle: { color: colors.text, fontSize: font.title, fontWeight: '600' },
+  headerSubtitle: { color: colors.muted, fontSize: font.small },
   listContent: { padding: space.md, gap: space.sm },
   bubbleRow: { flexDirection: 'row' },
   bubbleRowMine: { justifyContent: 'flex-end' },

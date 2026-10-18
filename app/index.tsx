@@ -28,6 +28,8 @@ import * as Clipboard from 'expo-clipboard';
 
 import { ConnectivityBanner } from '../src/ConnectivityBanner';
 import type { Diagnostic } from '../src/ConnectivityContext';
+// 0.16.0 W3 — the Activity sheet. It reads rows the roster already polls.
+import { ActivitySheet } from '../src/ActivitySheet';
 import { normalizeError } from '../src/api/errors';
 import {
   LOGIN_STEP,
@@ -129,6 +131,8 @@ export default function RosterScreen() {
   /** 0.9.0 C — the session being filed into a group (the picker is this sheet's own child). */
   const [filingSession, setFilingSession] = useState<{ profile: string; id: string; title: string } | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState(false);
+  /** 0.16.0 W3 — the Activity sheet's own visibility. */
+  const [activityOpen, setActivityOpen] = useState(false);
   const [prompt, setPrompt] = useState<PromptMode>('none');
   /**
    * 0.8.0 E: the swipe's own state lives ONE level up from the rows, which is what makes "exactly
@@ -562,6 +566,20 @@ export default function RosterScreen() {
           ]}
         >
           <Ionicons name="add" size={H.add} color={colors.text} />
+        </Pressable>
+        {/* 0.16.0 W3 — what is running right now, from data this screen already holds. */}
+        <Pressable
+          onPress={() => setActivityOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={t.activity.open}
+          hitSlop={H.hitSlop}
+          style={({ pressed }) => [
+            styles.headerIcon,
+            { width: H.boxWidth, height: H.boxHeight },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="pulse-outline" size={H.add} color={colors.text} />
         </Pressable>
         {/* 0.9.0 F (item 8) — "Remove the Expand/collapse all button from the top bar."
             REMOVED: the middle of the three glyphs, the only control with two states. The ABILITY is
@@ -1216,6 +1234,19 @@ export default function RosterScreen() {
           setPrompt('none');
           pendingSection.current = null;
           pendingSessionGroup.current = null;
+        }}
+      />
+
+      {/* 0.16.0 W3 — the Activity sheet. One `subagent.list` per RUNNING session per tick, and the
+          tick is scheduled through `nextTick(backend.connected)` — a closed socket schedules nothing. */}
+      <ActivitySheet
+        visible={activityOpen}
+        backend={backend}
+        sessions={roster.allSessions}
+        onClose={() => setActivityOpen(false)}
+        onOpen={(sessionId, profile) => {
+          setActivityOpen(false);
+          roster.openSession(profile || 'default', sessionId);
         }}
       />
     </View>

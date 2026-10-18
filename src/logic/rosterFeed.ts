@@ -522,6 +522,11 @@ export function buildRoster(input: {
   sort?: Record<string, SortMode>;
   search?: SearchResult | null;
   lastSeen?: Record<string, number>;
+  /**
+   * 0.16.0 W1 — the sessions holding an OPEN server→client request (a clarify question or an
+   * approval). Their dot is amber without waiting for the row's `waiting` flag or a poll.
+   */
+  live?: ReadonlySet<string> | null;
   now?: number;
   /** How many sessions of a profile are drawn before the rest are left to the lazy page. */
   perProfile?: number;
@@ -622,7 +627,7 @@ export function buildRoster(input: {
       hidden: isHidden,
       preview: latest ? firstLine(String(latest.preview ?? latest.title ?? '')) : '',
       age: latest ? formatAge(toMillis(latest.last_active ?? latest.started_at), now) : '',
-      dot: profileRollup(shown, input.lastSeen?.[name] ?? 0),
+      dot: profileRollup(shown, input.lastSeen?.[name] ?? 0, input.live ?? null),
       lastActiveMs: latest ? toMillis(latest.last_active ?? latest.started_at) : null,
       sessions: searching ? rowSessions : rowsForProfile.length ? rowSessions : [],
       automatic: (runsByProfile[name] ?? [])
@@ -655,6 +660,7 @@ export function sessionRowModels(
   sessions: FeedSession[],
   colours: ColourModel | null | undefined,
   now = Date.now(),
+  live?: ReadonlySet<string> | null,
 ): SessionRowModel[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   return hits.map((hit) => {
@@ -676,7 +682,7 @@ export function sessionRowModels(
     return {
       ...base,
       profile: hit.profile,
-      state: dotStateFor(session ?? null),
+      state: dotStateFor(session ?? null, live),
       color: coloursFor(colours, hit.profile, hit.sessionId),
     };
   });

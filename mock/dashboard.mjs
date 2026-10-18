@@ -116,6 +116,24 @@ const DEFAULTS = {
    * which is the one case the app must surface instead of swallowing.
    */
   createProfileEcho: null,
+  /**
+   * 0.16.0 W1 — the server→client request surface.
+   *
+   * `serverRequests: false` models a gateway whose transport never advertises the capability: any
+   * request pushed is still DELIVERED by this mock (the client side is what is under test), it is
+   * simply not conditional on the advertisement. The suite proves the advertisement separately.
+   */
+  serverRequests: true,
+  /** Requests already open when a session is activated/resumed: `open_requests` on that answer. */
+  openRequests: [],
+  /** 0.16.0 W2 — `subagent.list` rows per session id (`{session_id: [snapshot]}`). */
+  subagents: null,
+  /** 0.16.0 W2 — `subagent.tail` answers per child id. */
+  tails: null,
+  /** 0.16.0 W4 — `model.options`. */
+  modelOptions: null,
+  /** 0.16.0 W4 — `config.get` answers per key, and the last `config.set` per key. */
+  config: null,
 };
 
 /** 0.9.0 G — every `image.attach_bytes` the app sent (bytes counted, never the payload). */
@@ -293,6 +311,22 @@ export function createMockDashboard(options = {}) {
    * resolve and no check could see it: the mock had no stored id to be wrong about.
    */
   const mintedRows = new Map(); // stored key -> { runtime, persisted }
+  /**
+   * 0.16.0 W1 — the server→client request ledger.
+   *
+   * `capabilityCalls` records `client.capabilities` frames WITH the connection they arrived on, so a
+   * check can prove "once per connection" rather than "once in total". `requestMethods` maps each
+   * `srq-…` id this mock minted to its method, which is what lets a response frame be attributed to a
+   * clarify or an approval in `approvalAnswers`.
+   */
+  const capabilityCalls = [];
+  const responses = [];
+  const clarifyLocks = [];
+  const approvalAnswers = [];
+  const requestMethods = new Map();
+  let requestSeq = 0;
+  let connectionSeq = 0;
+  const connectionIds = new WeakMap();
   /** 0.14.0 W1 — how many runtime leases `session.resume` has minted. */
   let resumeSeq = 0;
   const events = []; // what the fake dispatch emitted, for assertions
@@ -325,9 +359,130 @@ export function createMockDashboard(options = {}) {
     const id = frame?.id ?? null;
     const method = String(frame?.method ?? '');
     const params = frame?.params && typeof frame.params === 'object' ? frame.params : {};
+    /**
+     * 0.16.0 W1 — a RESPONSE frame: `id` + `result`/`error` and NO `method`
+     * (`server_requests.py:371-377`). It is not a call, so it must not be answered; it is the answer.
+     */
+    if (frame && typeof frame === 'object' && frame.method === undefined && 'id' in frame && ('result' in frame || 'error' in frame)) {
+      const answeredMethod = requestMethods.get(String(frame.id)) ?? '';
+      responses.push({ id: String(frame.id), method: answeredMethod, result: frame.result ?? null, error: frame.error ?? null });
+      if (answeredMethod === 'approval') {
+        approvalAnswers.push({ id: String(frame.id), result: frame.result ?? null });
+      }
+      requestMethods.delete(String(frame.id));
+      return;
+    }
     calls.push({ kind: 'rpc', method, params });
     // 0.11.0 R5/R6/R7 — the same records, reachable as `dashboard.rpcCalls`.
     rpcCalls.push({ method, params });
+    /**
+     * 0.16.0 W1 — `client.capabilities` (`methods_voice.py:443-450`). The advertisement is recorded
+     * per CONNECTION (a WeakMap keyed by the accepted socket), because "sent once per connection" is
+     * the contract — a client that sent it twice on one socket would still pass a naive count.
+     */
+    if (method === 'client.capabilities') {
+      if (!connectionIds.has(socket)) {
+        connectionSeq += 1;
+        connectionIds.set(socket, connectionSeq);
+      }
+      capabilityCalls.push({
+        connection: connectionIds.get(socket),
+        advertised: params.server_requests === true,
+        serverRequests: config.serverRequests,
+      });
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              server_requests: config.serverRequests ? ['approval', 'clarify', 'secret', 'setup_choose', 'sudo'] : [],
+              declines_not_shown: true,
+            },
+          })}\n`,
+        ),
+      );
+      return;
+    }
+    /** 0.16.0 W1 — `clarify.lock` (`methods_prompt.py:1195-1220`): answer one question. */
+    if (method === 'clarify.lock') {
+      const requestId = String(params.request_id ?? '');
+      const questionId = String(params.question_id ?? '');
+      clarifyLocks.push({ request_id: requestId, question_id: questionId, answer: params.answer ?? null });
+      const locked = config.openRequests.find((entry) => entry.id === requestId);
+      if (!locked) {
+        socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { status: 'expired' } })}\n`));
+        return;
+      }
+      const qids = (locked.params?.questions ?? []).map((question) => question.qid);
+      const answered = new Set(clarifyLocks.filter((lock) => lock.request_id === requestId).map((lock) => lock.question_id));
+      const remaining = qids.filter((qid) => !answered.has(qid));
+      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { status: 'ok', remaining } })}\n`));
+      return;
+    }
+    /** 0.16.0 W1 — `approval.respond` (`contracts/prompt_voice.py:320-330`). */
+    if (method === 'approval.respond') {
+      approvalAnswers.push({ rpc: true, request_id: String(params.request_id ?? ''), choice: String(params.choice ?? '') });
+      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { resolved: 1 } })}\n`));
+      return;
+    }
+    /** 0.16.0 W2 — `subagent.*`. `last_tool` is the last STARTED tool, exactly as the real wire. */
+    if (method === 'subagent.list') {
+      const sessionId = String(params.session_id ?? '');
+      const rows = (config.subagents?.[sessionId] ?? []);
+      socket.write(
+        encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { subagents: rows, delegations: [] } })}\n`),
+      );
+      return;
+    }
+    if (method === 'subagent.tail') {
+      const childId = String(params.subagent_id ?? '');
+      const tail = config.tails?.[childId] ?? { available: false, text: '', truncated: false };
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({ jsonrpc: '2.0', id, result: { subagent_id: childId, available: tail.available === true, text: String(tail.text ?? ''), truncated: tail.truncated === true } })}\n`,
+        ),
+      );
+      return;
+    }
+    if (method === 'subagent.steer') {
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({ jsonrpc: '2.0', id, result: { status: 'queued', subagent_id: String(params.subagent_id ?? ''), text: String(params.text ?? '') } })}\n`,
+        ),
+      );
+      return;
+    }
+    if (method === 'subagent.interrupt') {
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({ jsonrpc: '2.0', id, result: { found: true, subagent_id: String(params.subagent_id ?? '') } })}\n`,
+        ),
+      );
+      return;
+    }
+    /** 0.16.0 W4 — `model.options` / `config.get` / `config.set`. */
+    if (method === 'model.options') {
+      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: config.modelOptions ?? { providers: [], model: '', provider: '' } })}\n`));
+      return;
+    }
+    if (method === 'config.get') {
+      const key = String(params.key ?? '');
+      const value = config.config?.[key];
+      if (value === undefined) {
+        socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code: 4002, message: `unknown config key: ${key}` } })}\n`));
+        return;
+      }
+      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: value })}\n`));
+      return;
+    }
+    if (method === 'config.set') {
+      const key = String(params.key ?? '');
+      // The server answers `{key, value}`; the mock echoes what it stored, which is what the app must
+      // render instead of its own optimistic guess.
+      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { key, value: params.value ?? '' } })}\n`));
+      return;
+    }
     /**
      * 0.14.0 W1 — the REGISTRY gate, before every handler: `_sess_nowait` resolves a session-scoped RPC
      * out of the in-memory map and a miss is `4001 session not found`. `session.resume` is deliberately
@@ -539,7 +694,20 @@ export function createMockDashboard(options = {}) {
         );
         return;
       }
-      socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, result: { session_id: params.session_id, messages: [] } })}\n`));
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              session_id: params.session_id,
+              messages: [],
+              // 0.16.0 W1 — the replay door (`server_requests.py:15-16`).
+              open_requests: config.openRequests ?? [],
+            },
+          })}\n`,
+        ),
+      );
       return;
     }
     if (method === 'session.resume') {
@@ -564,7 +732,7 @@ export function createMockDashboard(options = {}) {
             `${JSON.stringify({
               jsonrpc: '2.0',
               id,
-              result: { session_id: lease, resumed: stored, session_key: stored, messages: [] },
+              result: { session_id: lease, resumed: stored, session_key: stored, messages: [], open_requests: config.openRequests ?? [] },
             })}\n`,
           ),
         );
@@ -954,6 +1122,41 @@ export function createMockDashboard(options = {}) {
     push(type, payload, sessionId) {
       for (const socket of sockets) emit(socket, type, payload, sessionId);
     },
+    /**
+     * 0.16.0 W1 — push one server→client REQUEST frame to every open socket and return its id.
+     *
+     * The real server mints `srq-<12hex>` (`ServerRequest.__init__`, `server_requests.py:69`) and its
+     * frames are `{jsonrpc,id,method,params}` — no `type`, no `payload`. Delivering it here is the
+     * whole point of the mock extension: the client branch that handles it can be driven offline.
+     *
+     * The request is ALSO recorded in `config.openRequests`, so a later activate/resume replays it the
+     * way the real gateway does.
+     */
+    pushRequest(method, params = {}) {
+      requestSeq += 1;
+      const id = `srq-${String(requestSeq).padStart(12, '0')}`;
+      requestMethods.set(id, method);
+      const entry = { id, method, params };
+      config.openRequests = [...(config.openRequests ?? []), entry];
+      for (const socket of sockets) {
+        socket.write(encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`));
+      }
+      return id;
+    },
+    /** 0.16.0 W1 — withdraw a request: the `request.cancel` EVENT (`server_requests.py:369-375`). */
+    pushCancel(id, method = 'clarify', reason = 'interrupted') {
+      config.openRequests = (config.openRequests ?? []).filter((entry) => entry.id !== id);
+      requestMethods.delete(id);
+      for (const socket of sockets) emit(socket, 'request.cancel', { id, method, reason }, undefined);
+    },
+    /** Every `client.capabilities` frame: `{connection, advertised}`. */
+    capabilityCalls,
+    /** Every RESPONSE frame the client sent: `{id, method, result, error}`. */
+    responses,
+    /** Every `clarify.lock` the client sent. */
+    clarifyLocks,
+    /** Every approval decision: response frames and `approval.respond` RPCs. */
+    approvalAnswers,
     searchCalls,
     /** 0.9.0 G — `{session_id, filename, bytes}` per attach the app made. */
     attachCalls,

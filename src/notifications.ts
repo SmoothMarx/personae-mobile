@@ -16,9 +16,20 @@ import { Platform } from 'react-native';
 
 import { t } from './i18n';
 import { notificationFor, type CheckpointEvent, type PermissionState } from './logic/checkpoints';
+import { progressPlan, progressId, type RunProgress } from './logic/notificationProgress';
 
 /** The Android channel every checkpoint notification lands in. */
 export const CHANNEL_ID = 'checkpoints';
+
+/**
+ * 0.16.0 W5 — the run-progress category and its ONE action.
+ *
+ * The action is "Stop" and it rides the notification the app already owns; there is deliberately NO
+ * inline Approve/Deny. An approval fired from a background app is a state path nobody has device-
+ * tested, so the approval notification says "needs approval" and opens the card instead.
+ */
+export const PROGRESS_CATEGORY = 'personae.run';
+export const STOP_ACTION = 'personae.run.stop';
 
 /** Behaviour WHILE THE APP IS OPEN: show it, do not make a sound about it. */
 export function installHandler(): void {
@@ -111,6 +122,89 @@ export function onResponse(open: (sessionId: string, profile: string) => void): 
     const sessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
     const profile = typeof data.profile === 'string' ? data.profile : '';
     if (sessionId) open(sessionId, profile);
+  });
+  return () => {
+    try {
+      subscription.remove();
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+// ──────────────────────────────────────── 0.16.0 W5: run progress ──
+
+/**
+ * Register the category that carries the Stop action. Idempotent and cheap; called with the channel.
+ *
+ * `opensAppToForeground: false` on Stop is deliberate: stopping a run is the whole action, and yanking
+ * the user into the app would contradict the gesture.
+ */
+export async function ensureProgressCategory(): Promise<void> {
+  try {
+    await Notifications.setNotificationCategoryAsync(PROGRESS_CATEGORY, [
+      {
+        identifier: STOP_ACTION,
+        buttonTitle: t.notify.stop,
+        options: { opensAppToForeground: false, isDestructive: true },
+      },
+    ]);
+  } catch {
+    /* a missing category only costs the action button */
+  }
+}
+
+/**
+ * Show, update or DISMISS the run's notification.
+ *
+ * The identifier is the session's (`progressId`), so an update replaces the same row instead of
+ * stacking one per tool call — and a settled turn is DISMISSED rather than rewritten into a stale
+ * "running" line (`progressPlan` owns that rule and its check).
+ */
+export async function presentProgress(progress: RunProgress): Promise<void> {
+  const plan = progressPlan(progress);
+  try {
+    if (plan.kind === 'dismiss') {
+      await Notifications.dismissNotificationAsync(plan.id);
+      return;
+    }
+    await Notifications.scheduleNotificationAsync({
+      identifier: plan.id,
+      content: {
+        title: plan.title,
+        body: plan.body,
+        data: plan.data,
+        // The Stop action exists ONLY while the run is live: `progressPlan` never emits a present for
+        // a settled turn, so a finished notification cannot offer Stop.
+        categoryIdentifier: PROGRESS_CATEGORY,
+      },
+      trigger: null,
+    });
+  } catch {
+    /* a notification is a courtesy; a failure here must never break a turn */
+  }
+}
+
+/** Dismiss a session's progress notification (a settled turn, or the thread closing it). */
+export async function dismissProgress(sessionId: string): Promise<void> {
+  try {
+    await Notifications.dismissNotificationAsync(progressId(sessionId));
+  } catch {
+    /* nothing was showing */
+  }
+}
+
+/**
+ * The Stop action. A response whose action is `STOP_ACTION` calls `onStop` with the session id and
+ * does NOT open the thread — the same rule the category declares.
+ */
+export function onProgressAction(onStop: (sessionId: string) => void): () => void {
+  const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+    const action = String(response?.actionIdentifier ?? '');
+    if (action !== STOP_ACTION) return;
+    const data = response?.notification?.request?.content?.data ?? {};
+    const sessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
+    if (sessionId) onStop(sessionId);
   });
   return () => {
     try {

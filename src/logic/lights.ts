@@ -26,6 +26,8 @@ export type DotState = 'needs-input' | 'unread' | 'idle';
 
 /** The subset of a session row the dot needs. Structural on purpose: extra fields are ignored. */
 export type DotInput = {
+  /** 0.16.0 W1 — needed to match a LIVE request's `session_id` against this row. */
+  id?: string;
   last_active?: number | null;
   started_at?: number | null;
   last_read_at?: number | null;
@@ -47,9 +49,19 @@ export type Rollup = {
 
 export const IDLE_ROLLUP: Rollup = { state: 'idle', count: 0, counts: { 'needs-input': 0, unread: 0, idle: 0 }, fresh: 0 };
 
-/** Is this session blocked on the user? Tolerates the field being absent (then it is not). */
-export function isWaiting(session: DotInput | null | undefined): boolean {
+/**
+ * Is this session blocked on the user? Tolerates the field being absent (then it is not).
+ *
+ * 0.16.0 W1 — `live` (the sessions holding an OPEN server→client request) makes the dot amber while
+ * the thread is open, with no polling: a clarify question or an approval IS "blocked on you" even
+ * before the session row's `waiting` flag catches up.
+ */
+export function isWaiting(
+  session: DotInput | null | undefined,
+  live?: ReadonlySet<string> | null,
+): boolean {
   if (!session) return false;
+  if (live && session.id && live.has(session.id)) return true;
   return Boolean(session.waiting ?? session.needs_input ?? session.needsInput ?? false);
 }
 
@@ -70,20 +82,27 @@ export function isUnread(session: DotInput | null | undefined): boolean {
 }
 
 /** The loudest state one session holds. `working` is not a state here — only the three above. */
-export function dotStateFor(session: DotInput | null | undefined): DotState {
-  if (isWaiting(session)) return 'needs-input';
+export function dotStateFor(session: DotInput | null | undefined, live?: ReadonlySet<string> | null): DotState {
+  if (isWaiting(session, live)) return 'needs-input';
   return isUnread(session) ? 'unread' : 'idle';
 }
 
 /**
  * The aggregate a profile row paints: loudest state, the awaiting count, the per-state split, and
  * how many sessions moved since `lastSeenMs` (the app's "new since my last visit" watermark).
+ *
+ * 0.16.0 W1 — `live` is the set of session ids holding an OPEN server→client request. It is a SET,
+ * not a predicate, so this module stays pure and a reader can pass the same truth the card renders.
  */
-export function profileRollup(sessions: (DotInput | null | undefined)[], lastSeenMs = 0): Rollup {
+export function profileRollup(
+  sessions: (DotInput | null | undefined)[],
+  lastSeenMs = 0,
+  live?: ReadonlySet<string> | null,
+): Rollup {
   const counts: Record<DotState, number> = { 'needs-input': 0, unread: 0, idle: 0 };
   let fresh = 0;
   for (const session of sessions) {
-    counts[dotStateFor(session)] += 1;
+    counts[dotStateFor(session, live)] += 1;
     const active = toMs(session?.last_active ?? session?.started_at ?? null);
     if (active !== null && lastSeenMs > 0 && active > lastSeenMs) fresh += 1;
   }

@@ -26,6 +26,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Linking from 'expo-linking';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -37,8 +38,13 @@ import {
 } from 'react-native';
 
 import { t } from './i18n';
+import { log } from './logging';
 import { parseBlocks, type BlockNode, type InlineNode } from './logic/markdown';
+import { imageFallbackNote, planImage } from './logic/imageData';
 import { colors, font, radius, space } from './theme';
+
+/** The tallest an inline image may be — fixed, so a tall picture cannot push the composer away. */
+const IMAGE_MAX_HEIGHT = 240;
 
 /** Menlo on iOS, the platform monospace on Android. */
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace' });
@@ -135,6 +141,15 @@ function renderInline(nodes: InlineNode[], keyPrefix: string, selectable?: boole
             {renderInline(node.c, key, selectable)}
           </Text>
         );
+      case 'image':
+        /**
+         * 0.16.0 W6 — inline images keep drawing their ALT TEXT.
+         *
+         * A `View`/`Image` cannot be nested inside a `Text` on Android (the file's own rule), so the
+         * renderable case is handled at BLOCK level by `renderBlock`'s paragraph branch; anything that
+         * reaches this switch is text inside a sentence, and alt text is the honest thing to draw.
+         */
+        return node.alt ? <Text key={key}>{node.alt}</Text> : null;
       default:
         return null;
     }
@@ -165,8 +180,27 @@ function renderBlock(
   selectable?: boolean,
 ): React.ReactElement {
   switch (block.t) {
-    case 'p':
+    case 'p': {
+      /**
+       * 0.16.0 W6 — a paragraph that is ONLY images is where an image may actually be painted.
+       *
+       * The policy is `src/logic/imageData.ts`: a `data:image/<png|jpeg|webp>;base64,…` URL under 4 MiB
+       * decoded renders; everything else — `http(s)`, relative, `file:` — degrades to its alt text
+       * exactly as before, and a malformed payload logs one line instead of throwing.
+       */
+      const onlyImages = block.c.length > 0 && block.c.every((node) => node.t === 'image' || node.t === 'break');
+      if (onlyImages) {
+        const images = block.c.filter((node): node is { t: 'image'; src: string; alt: string } => node.t === 'image');
+        return (
+          <View key={key} style={styles.imageRow}>
+            {images.map((node, index) => (
+              <ImageBlock key={`${key}-${index}`} src={node.src} alt={node.alt} />
+            ))}
+          </View>
+        );
+      }
       return inlineLeaf(block.c, key, style, styles.paragraph, selectable);
+    }
 
     case 'h':
       return inlineLeaf(block.c, key, style, [styles.heading, { fontSize: HEADING_SIZE[block.depth] }], selectable);
@@ -291,6 +325,34 @@ function TableView(props: {
   );
 }
 
+// ── 0.16.0 W6: the ONE renderable image ─────────────────────────────────────────────────────────
+
+/**
+ * One `![alt](src)` as a picture or as its alt text.
+ *
+ * `planImage` decides; this component only paints. The log line is the whole failure surface: a
+ * malformed or oversized data URL must never throw into the message list — it degrades to text, once,
+ * with one line saying why.
+ */
+function ImageBlock(props: { src: string; alt: string }): React.ReactElement {
+  const plan = useMemo(() => planImage(props.src, props.alt), [props.alt, props.src]);
+  useEffect(() => {
+    if (!plan.ok) log.warn('ui', imageFallbackNote(props.alt, plan));
+  }, [plan, props.alt]);
+  if (plan.ok) {
+    return (
+      <Image
+        source={{ uri: plan.uri }}
+        style={styles.image}
+        resizeMode="contain"
+        accessibilityLabel={props.alt || undefined}
+        accessibilityIgnoresInvertColors
+      />
+    );
+  }
+  return <Text style={styles.imageAlt}>{props.alt}</Text>;
+}
+
 // ── styles ──────────────────────────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
@@ -366,4 +428,15 @@ const styles = StyleSheet.create({
     borderRightColor: colors.border,
   },
   th: { fontWeight: '700' },
+
+  /** 0.16.0 W6 — the image policy's own two paints. */
+  imageRow: { marginTop: space.xs, gap: space.xs },
+  image: {
+    width: '100%',
+    maxWidth: 320,
+    height: IMAGE_MAX_HEIGHT,
+    borderRadius: radius.sm,
+    backgroundColor: colors.bg,
+  },
+  imageAlt: { color: colors.muted, fontStyle: 'italic' },
 });

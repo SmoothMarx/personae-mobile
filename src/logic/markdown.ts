@@ -36,6 +36,15 @@ export type InlineNode =
   | { t: 'strike'; c: InlineNode[] }
   | { t: 'code'; v: string }
   | { t: 'link'; href: string; c: InlineNode[] }
+  /**
+   * 0.16.0 W6 — `![alt](src)`, carried WITH its source for the first time.
+   *
+   * Until this release the source was dropped here and only the alt text survived, which was right
+   * while the app had no image policy. The one case that needs it is a generated image returned as a
+   * `data:` URL; `src/logic/imageData.ts` decides whether that is renderable, and every other scheme
+   * still paints its alt text (`MessageBody.renderInline`).
+   */
+  | { t: 'image'; src: string; alt: string }
   | { t: 'break' }; // a hard break, and (see §2 above) a soft break in prose
 
 export type BlockNode =
@@ -117,9 +126,15 @@ function mdInline(nodes: MdNode[] | undefined): InlineNode[] {
         break;
       case 'image':
       case 'imageReference':
-        // §10.2.5: no remote-image policy exists in this app, so an image is its alt text — never a
-        // download the user did not ask for, and never a blank.
-        out.push({ t: 'text', v: String(node.alt ?? '') });
+        /**
+         * §10.2.5 (0.12.0) — no remote-image policy: an image is its alt text, never a download the
+         * user did not ask for.
+         *
+         * 0.16.0 W6 keeps that rule and ADDS the source to the plan, because ONE case must be painted:
+         * `data:image/…;base64,…` (a generated image, `image.generate`). The decision stays in the
+         * renderer (`src/logic/imageData.ts`), so parsing still downloads nothing.
+         */
+        out.push({ t: 'image', src: String(node.url ?? ''), alt: String(node.alt ?? '') });
         break;
       case 'html':
         // §4.2: RN has no DOM, so raw HTML is painted as its LITERAL SOURCE. A stated parity gap

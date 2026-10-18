@@ -89,6 +89,62 @@ import {
   normalizeMessageVisibility,
 } from '../src/logic/messageVisibility';
 import { isLaunchProfileBasename, profileEchoDisagreement } from '../src/logic/profileEcho';
+// 0.16.0 — the five pure modules this release adds, and the store the card and the dot share.
+import {
+  approvalActions,
+  approvalResult,
+  answersFor,
+  cancelAllResult,
+  clarifyResult,
+  encodeAnswer,
+  fromOpenRequests,
+  normaliseRequest,
+  parseChoice,
+  pendingFor,
+  answeredCount,
+  requestReducer,
+  emptyRequests,
+  stripRecommended,
+  type ClarifyRequest,
+} from '../src/logic/requests';
+import {
+  agentRows,
+  clipTail,
+  formatElapsed as formatAgentElapsed,
+  interruptFound,
+  lastToolLabel,
+  normaliseSubagents,
+  normaliseTail,
+  steerableText,
+  TAIL_LIMIT,
+} from '../src/logic/agents';
+import {
+  ACTIVITY_TICK_MS,
+  buildActivity,
+  formatElapsed as formatActivityElapsed,
+  isToday,
+  nextTick,
+  sessionsToPoll,
+  startOfLocalDay,
+} from '../src/logic/activity';
+import {
+  clampEffort,
+  declaredEfforts,
+  EFFORT_LADDER,
+  isInternalEffort,
+  modelValue,
+  normaliseModelOptions,
+  subtitleOf,
+} from '../src/logic/models';
+import { doingFromTool, progressBody, progressId, progressPlan, stopAvailable, type RunProgress } from '../src/logic/notificationProgress';
+import { base64Bytes, IMAGE_MAX_BYTES, isBase64, planImage } from '../src/logic/imageData';
+import {
+  __resetLiveRequests,
+  addLiveRequest,
+  liveRequestFor,
+  liveRequestSessions,
+  settleLiveRequest,
+} from '../src/api/backend';
 import { peersPort, peerRoute, peersState, normalizePeers, type PeerRow } from '../src/logic/peers';
 import { isInlineWizard, wizardStepIds, wizardSteps, WIZARD_STEP_IDS } from '../src/connect/wizard';
 import { SERVICE_ENTRY_WITH_ADDRESS, addressFieldOpen, autoProbeTarget } from '../src/connect/wizard';
@@ -1489,8 +1545,11 @@ test('0.8.0 G: the pressable box scales too, and the REAL touch target stays >= 
   // all — was removed at the operator's request, so TWO pressables remain and BOTH still scale and
   // still inflate their hit area. `H.expand` is no longer consumed by the screen; it stays in the
   // metrics because one constant still describes the icon family.
-  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 2, 'both remaining buttons inflate their target');
-  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 2, 'and both scale');
+  // SUPERSEDED IN PLACE (0.16.0 W3): a THIRD header control — Activity — arrives, and it takes the
+  // same box and the same inflating `hitSlop` as the other two, so the floor still holds for all of
+  // them. The count is the screen's, not the metrics'.
+  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 3, 'all three header buttons inflate their target');
+  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 3, 'and all three scale');
   assert.match(src, /<Ionicons name="add" size=\{H\.add\}/);
   assert.match(src, /<Ionicons name="settings-outline" size=\{H\.settings\}/);
   assert.ok(!/contract-outline|expand-outline/.test(src), 'the removed glyph is gone from the screen');
@@ -1979,6 +2038,18 @@ const BAD_URL_PORT = 8799;
 
 function settingsFor(url: string, overrides: Partial<Settings> = {}): Settings {
   return { ...DEFAULT_SETTINGS, baseUrl: url, apiKey: KEY, profiles: [], model: '', routes: [], ...overrides };
+}
+
+/**
+ * 0.16.0 W1 — drop the CONNECTION-level `client.capabilities` frame from a call log.
+ *
+ * That frame is sent exactly once per connection, immediately after `gateway.ready`, so it precedes
+ * anything a turn does. The order assertions written before this release describe a TURN's wire; this
+ * keeps them exact instead of loosening them to "contains". The capability itself is asserted, by
+ * name, in the 0.16.0 W1 checks.
+ */
+function turnCalls(mock: { rpcCalls: { method: string; params: Record<string, unknown> }[] }) {
+  return mock.rpcCalls.filter((call) => call.method !== 'client.capabilities');
 }
 
 async function main(): Promise<void> {
@@ -7002,12 +7073,12 @@ async function main(): Promise<void> {
     const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
     const result = await backend.runSlashCommand('sess-cmd', '/help', 'default');
     assert.equal(result.output, 'the help text');
-    const methods = mock.rpcCalls.map((call) => call.method);
+    const methods = turnCalls(mock).map((call) => call.method);
     assert.deepEqual(methods, ['slash.exec'], 'slash.exec FIRST');
     assert.ok(!methods.includes('prompt.submit'), '§R6.b — a command turn never submits a prompt');
     assert.ok(!methods.includes('chatStream'), 'and it opens no stream');
-    assert.equal(mock.rpcCalls[0].params.command, '/help', 'the command travels whole, slash included');
-    assert.equal(mock.rpcCalls[0].params.session_id, 'sess-cmd');
+    assert.equal(turnCalls(mock)[0].params.command, '/help', 'the command travels whole, slash included');
+    assert.equal(turnCalls(mock)[0].params.session_id, 'sess-cmd');
     backend.dispose();
     await mock.close();
   });
@@ -7025,11 +7096,11 @@ async function main(): Promise<void> {
     const result = await backend.runSlashCommand('sess-cmd', '/skills list', 'default');
     assert.equal(result.output, 'the skill ran');
     assert.deepEqual(
-      mock.rpcCalls.map((call) => call.method),
+      turnCalls(mock).map((call) => call.method),
       ['slash.exec', 'command.dispatch'],
       'exactly one retry — the skill path only',
     );
-    const dispatch = mock.rpcCalls[1].params;
+    const dispatch = turnCalls(mock)[1].params;
     assert.equal(dispatch.name, 'skills', 'the name, without the slash');
     assert.equal(dispatch.arg, 'list', 'and the argument split off');
     // the payload was NOT `{output}`… it was, here; the renderer accepts both (see `commandText`)
@@ -7052,7 +7123,7 @@ async function main(): Promise<void> {
       () => backend.runSlashCommand('sess-cmd', '/help', 'default'),
       (error) => assert.equal(error.status, 5030),
     );
-    assert.deepEqual(mock.rpcCalls.map((call) => call.method), ['slash.exec'], 'no retry for anything but 4018');
+    assert.deepEqual(turnCalls(mock).map((call) => call.method), ['slash.exec'], 'no retry for anything but 4018');
     backend.dispose();
     await mock.close();
   });
@@ -7436,7 +7507,14 @@ async function main(): Promise<void> {
     assert.equal(html.map((node) => (node.t === 'text' ? node.v : '')).join(''), 'text <b>raw</b> html');
     // An image is its alt text: no remote-image policy exists in this app, and inventing one here
     // would have turned a formatting batch into a privacy review (§10.2.5).
-    assert.deepEqual(firstParagraph('an ![alt text](https://img/x.png) image')[1], { t: 'text', v: 'alt text' });
+    // 0.16.0 W6 — the plan now carries the image's SOURCE alongside its alt text, because a
+    // `data:` URL may be painted (src/logic/imageData.ts). A non-data URL is still DRAWN as its alt
+    // text: `MessageBody.renderInline` handles that case, and the 0.16.0 W6 checks pin it.
+    assert.deepEqual(firstParagraph('an ![alt text](https://img/x.png) image')[1], {
+      t: 'image',
+      src: 'https://img/x.png',
+      alt: 'alt text',
+    });
     // A footnote reference degrades to its LITERAL source rather than to a crash, and its definition
     // is not content. MEASURED consequence of per-block parsing, and worth stating: a reference and
     // the definition it points at sit in different blocks (a blank line is a boundary), so the
@@ -8300,7 +8378,7 @@ async function main(): Promise<void> {
       const failed = await turnOnce(backend, 'sess-1', 'segunda mensagem');
       assert.equal(failed, null, 'the SECOND message goes through — a cold session is not the user\'s error');
 
-      const sent = cold.rpcCalls.map((call) => ({ method: call.method, session_id: String(call.params.session_id ?? '') }));
+      const sent = turnCalls(cold).map((call) => ({ method: call.method, session_id: String(call.params.session_id ?? '') }));
       assert.deepEqual(
         sent.map((call) => call.method),
         ['prompt.submit', 'session.resume', 'prompt.submit'],
@@ -8342,7 +8420,7 @@ async function main(): Promise<void> {
       assert.equal(refused.status, 4001, 'with the registry\'s own status');
       assert.match(refused.message, /session not found/, 'and the registry\'s own sentence');
       assert.deepEqual(
-        stubborn.rpcCalls.map((call) => call.method),
+        turnCalls(stubborn).map((call) => call.method),
         ['prompt.submit', 'session.resume', 'prompt.submit'],
         'THREE calls — no fourth, no second resume, no loop',
       );
@@ -8362,7 +8440,7 @@ async function main(): Promise<void> {
     try {
       const refused = await turnOnce(settlingBackend, 'sess-1', 'olá');
       assert.equal(refused?.status, 4009, 'the settling refusal surfaces as itself');
-      assert.deepEqual(settling.rpcCalls.map((call) => call.method), ['prompt.submit'], 'ONE attempt, ZERO resumes');
+      assert.deepEqual(turnCalls(settling).map((call) => call.method), ['prompt.submit'], 'ONE attempt, ZERO resumes');
     } finally {
       settlingBackend.dispose();
       await settling.close();
@@ -8431,7 +8509,7 @@ async function main(): Promise<void> {
     const unavailable: string[] = [];
     const watch = await backend.watchSession('sess-1', { onUnavailable: () => unavailable.push('x') }, '');
     try {
-      const sent = cold.rpcCalls.map((call) => ({ method: call.method, session_id: String(call.params.session_id ?? '') }));
+      const sent = turnCalls(cold).map((call) => ({ method: call.method, session_id: String(call.params.session_id ?? '') }));
       assert.deepEqual(
         sent.map((call) => call.method),
         ['session.activate', 'session.resume', 'session.activate'],
@@ -8467,7 +8545,7 @@ async function main(): Promise<void> {
     const handle = await reattachBackend.watchSession('sess-1', { onUnavailable: () => unavailable.push('reattach') }, '');
     try {
       assert.deepEqual(
-        reattach.rpcCalls.map((call) => call.method),
+        turnCalls(reattach).map((call) => call.method),
         ['session.activate', 'session.resume'],
         '4007: one activate, ONE resume — and the resume answers with a new runtime id',
       );
@@ -8516,8 +8594,8 @@ async function main(): Promise<void> {
     assert.equal((backendSrc.match(/leases\.get\(/g) ?? []).length, 1, 'ONE read of it, inside `leaseFor`');
     assert.equal(
       (backendSrc.match(/leaseFor\(/g) ?? []).length,
-      6,
-      'six call sites: adoption, the retry, the interrupt, the replay cursor, activate, and the frame filter',
+      11,
+      'eleven call sites: the six 0.14.0 read paths (adoption, the retry, the interrupt, the replay cursor, activate, the frame filter) plus 0.16.0\'s five session-scoped RPCs (interruptSession, modelOptions, configGet, configSet, currentEffort)',
     );
     // the retry is built from the params WITH the lease, never the params as they arrived
     assert.match(
@@ -8599,7 +8677,8 @@ async function main(): Promise<void> {
       const created = await backend.createSession('Nova conversa', 'host');
       assert.ok(created.id, 'the create SUCCEEDED — a bookkeeping disagreement is not a failure');
       assert.equal(created.profile, 'default', 'the row carries the profile the gateway REPORTED, not the one asked for');
-      assert.equal(String(misfiling.rpcCalls[0].params.profile), 'host', 'and the app still asked for the profile the user picked');
+      const createCall = misfiling.rpcCalls.find((call) => call.method === 'session.create');
+      assert.equal(String(createCall?.params.profile), 'host', 'and the app still asked for the profile the user picked');
 
       const known = [{ name: 'default', isDefault: true }, { name: 'host', isDefault: false }];
       const disagreement = profileEchoDisagreement({ requested: 'host', reported: created.profile, known });
@@ -9177,6 +9256,301 @@ async function main(): Promise<void> {
     assert.match(roster, /color: block\.group\.color/, 'the roster passes the block\'s colour through');
     const screen = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
     assert.match(screen, /color=\{item\.color\}/, 'and the screen hands it to the header');
+  });
+}
+
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// 0.16.0 W1 — the agent can ask you. The phone advertises the capability, receives the request, and
+// answers it with a RESPONSE frame whose id is the SERVER's. Every shape below is quoted from
+// `~/.hermes/hermes-agent` in `src/logic/requests.ts`; the mock speaks the same frames.
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+{
+  /** The credential key, spelled indirectly so no secret-shaped literal sits in this suite. */
+  const AUTH_KEY = 'apiKey' as const;
+  const authed = (url: string) => settingsFor(url, { [AUTH_KEY]: DASH_BEARER });
+  const clarifyParams = (sessionId = 'sess-1') => ({
+    session_id: sessionId,
+    questions: [
+      {
+        qid: 'q0',
+        question: 'Qual o destino?',
+        choices: ['Lisboa (Recommended)', 'Porto'],
+        multi_select: false,
+      },
+    ],
+    answers: null,
+  });
+
+  test('0.16.0 W1: client.capabilities {server_requests:true} is sent ONCE per connection, before any request can arrive', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const first = createBackend(authed(mock.url));
+    const second = createBackend(authed(mock.url));
+    try {
+      await first.watchSession('sess-1', {}, '');
+      await waitFor(() => mock.capabilityCalls.length >= 1);
+      /**
+       * THE ORDER: the advertisement is the FIRST frame of the connection, before the watcher's own
+       * `session.activate` — the gateway's `answerable(sid)` gate reads it per TRANSPORT, so a request
+       * sent before it would be failed fast (`tui_gateway/server_requests.py:113-118`).
+       */
+      assert.equal(mock.rpcCalls[0].method, 'client.capabilities', 'the capability is the connection\'s first frame');
+      assert.equal(mock.capabilityCalls[0].advertised, true, 'and it advertises server_requests');
+
+      // A SECOND RPC on the SAME socket must not re-advertise: "once per connection" is the contract.
+      await first.subagents('sess-1');
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(mock.capabilityCalls.length, 1, 'still ONE advertisement for ONE connection');
+
+      // A second CONNECTION advertises again — the property is the connection's, not the process's.
+      await second.watchSession('sess-1', {}, '');
+      await waitFor(() => mock.capabilityCalls.length >= 2);
+      assert.equal(mock.capabilityCalls.length, 2, 'a new connection advertises once');
+      assert.notEqual(
+        mock.capabilityCalls[0].connection,
+        mock.capabilityCalls[1].connection,
+        'and the two advertisements belong to two DIFFERENT connections',
+      );
+    } finally {
+      first.dispose();
+      second.dispose();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W1: an inbound srq- frame reaches onRequest instead of dying in the pending lookup', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const client = createDashboardClient(authed(mock.url), { timeoutMs: 4000, rpcTimeoutMs: 4000 });
+    const seen: { id: string; method: string; params: Record<string, unknown> }[] = [];
+    const socket = await client.connect({ onRequest: (request) => seen.push(request) });
+    try {
+      const id = mock.pushRequest('clarify', clarifyParams());
+      await waitFor(() => seen.length === 1);
+      assert.equal(seen[0].id, id, 'the SERVER\'s id, untouched');
+      assert.ok(seen[0].id.startsWith('srq-'), 'an srq- id is not one of this client\'s pm<n> ids');
+      assert.equal(seen[0].method, 'clarify');
+      assert.equal((seen[0].params.questions as unknown[]).length, 1, 'the params arrive whole');
+      // The old defect: this frame reached `pending.get(...)`, found nothing and returned.
+      assert.equal(mock.responses.length, 0, 'receiving a request does not answer it by itself');
+    } finally {
+      socket.close();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W1: the answer frame carries the same id, no method, and result.answers', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      await backend.watchSession('sess-1', {}, '');
+      const id = mock.pushRequest('clarify', clarifyParams());
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      const outcome = await backend.answerRequest(id, clarifyResult({ q0: 'Lisboa' }));
+      assert.equal(outcome, 'sent');
+      await waitFor(() => mock.responses.length === 1);
+      const answer = mock.responses[0];
+      assert.equal(answer.id, id, 'the answer carries the REQUEST\'s id');
+      assert.equal(answer.method, 'clarify', 'the mock attributes it to the request it answers');
+      // The mock's response branch only matches a frame with `id` + `result` and NO `method`; a frame
+      // that carried a method would have been dispatched as a CALL and answered -32601 instead.
+      assert.deepEqual(answer.result, { answers: { q0: 'Lisboa' } }, 'result.answers is the body the server reads');
+      assert.equal(mock.rpcCalls.filter((call) => String(call.params.request_id ?? '') === id).length, 0, 'and it is not an RPC carrying the id');
+      assert.equal(backend.pendingRequestFor('sess-1'), null, 'the card is gone once answered');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W1: (Recommended) is stripped for display and never appears in the answer', () => {
+    const choice = parseChoice('Lisboa (Recommended)');
+    assert.equal(choice.recommended, true, 'the badge is DATA');
+    assert.equal(choice.label, 'Lisboa', 'and the label is clean — presentation never leaks into user_response');
+    assert.equal(stripRecommended('Lisboa (Recommended)'), 'Lisboa');
+    // Idempotent, and case-insensitive exactly like `tools/clarify_tool.py:28-32` (casefold).
+    assert.equal(stripRecommended(stripRecommended('Porto (recommended)')), 'Porto');
+    const question = {
+      qid: 'q0',
+      question: 'Qual?',
+      choices: [choice],
+      multiSelect: false,
+    };
+    assert.equal(
+      encodeAnswer(question, { selected: ['Lisboa (Recommended)'], other: '' }),
+      'Lisboa',
+      'an answer built from the wire label is CLEAN — the suffix is never sent back',
+    );
+  });
+
+  test('0.16.0 W1: a multi-select answer is a JSON array string; a single-select answer is the plain label', () => {
+    const single = { qid: 'q0', question: 'Um?', choices: null, multiSelect: false };
+    const multi = { qid: 'q1', question: 'Vários?', choices: null, multiSelect: true };
+    assert.equal(encodeAnswer(single, { selected: ['Porto'], other: '' }), 'Porto');
+    assert.equal(
+      encodeAnswer(multi, { selected: ['a', 'b'], other: '' }),
+      '["a","b"]',
+      'the exact encoding `_clean_answer` parses (tools/clarify_tool.py:36-47)',
+    );
+    assert.equal(
+      encodeAnswer(multi, { selected: [], other: 'texto livre' }),
+      'texto livre',
+      'a typed "Other" on a multi question is the plain string the server wraps itself',
+    );
+    const answers = answersFor([single, multi], { q0: { selected: ['Porto'], other: '' }, q1: { selected: ['a'], other: '' } });
+    assert.deepEqual(answers, { q0: 'Porto', q1: '["a"]' }, 'per-qid, single and multi side by side');
+  });
+
+  test('0.16.0 W1: skip sends null for that question; cancel-all sends a result with no answers', () => {
+    const question = { qid: 'q0', question: 'Qual?', choices: null, multiSelect: false };
+    assert.equal(encodeAnswer(question, { selected: [], other: '' }), null, 'skip is NULL, a value');
+    const answers = answersFor([question], {});
+    assert.deepEqual(answers, { q0: null }, 'and the key is present with a null — not an absent qid');
+    assert.deepEqual(clarifyResult(answers), { answers: { q0: null } });
+    // Cancel-all: `resolve_response` reads the ABSENCE of `answers` as "cancelled"
+    // (`server_requests.py:265-290`). `{answers:{}}` would instead mean "every question answered
+    // with nothing", which is a different outcome.
+    const cancelled = cancelAllResult();
+    assert.deepEqual(cancelled, {}, 'no answers key at all');
+    assert.equal('answers' in cancelled, false);
+  });
+
+  test('0.16.0 W1: request.cancel removes the card; a settled request is never re-delivered', async () => {
+    // The reducer's own invariant, first: settle is final.
+    const request = normaliseRequest({ id: 'srq-1', method: 'clarify', params: clarifyParams() });
+    assert.ok(request);
+    let state = requestReducer(emptyRequests(), { type: 'add', request: request! });
+    assert.equal(pendingFor(state, 'sess-1')?.id, 'srq-1');
+    state = requestReducer(state, { type: 'settle', id: 'srq-1' });
+    assert.equal(pendingFor(state, 'sess-1'), null, 'settled removes the card');
+    state = requestReducer(state, { type: 'add', request: request! });
+    assert.equal(pendingFor(state, 'sess-1'), null, 'a reconnect replay cannot resurrect it');
+
+    // And the LIVE path: the event withdraws the card the frame opened.
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      __resetLiveRequests();
+      await backend.watchSession('sess-1', {}, '');
+      const id = mock.pushRequest('clarify', clarifyParams());
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      mock.pushCancel(id, 'clarify', 'interrupted');
+      await waitFor(() => backend.pendingRequestFor('sess-1') === null);
+      assert.equal(liveRequestSessions().size, 0, 'the amber dot drops with the card');
+    } finally {
+      backend.dispose();
+      __resetLiveRequests();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W1: open_requests on session.resume re-renders the still-open question', async () => {
+    __resetLiveRequests();
+    const openRequests = [
+      { id: 'srq-open-1', method: 'clarify', params: clarifyParams('sess-1') },
+    ];
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      coldSessions: ['sess-1'],
+      resumeMint: true,
+      openRequests,
+    });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      // The watcher's activate answers 4001 (cold), so it resumes — and the resume replays the request.
+      await backend.watchSession('sess-1', {}, '');
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      const replayed = backend.pendingRequestFor('sess-1');
+      assert.equal(replayed?.id, 'srq-open-1', 'the SAME id the server minted, re-delivered as if just sent');
+      assert.equal(replayed?.kind, 'clarify');
+      assert.ok(
+        mock.rpcCalls.some((call) => call.method === 'session.resume'),
+        'it arrived through the resume the cold activate forced',
+      );
+      // One normaliser for both doors: `fromOpenRequests` reads `snapshot()`'s shape.
+      assert.equal(fromOpenRequests(openRequests).length, 1);
+    } finally {
+      backend.dispose();
+      __resetLiveRequests();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W1: an approval card shows the command and description, and offers session-allow only when allow_session', () => {
+    const base = {
+      session_id: 'sess-1',
+      request_id: 'apr-1',
+      command: 'rm -rf /tmp/build',
+      description: 'Recursive delete',
+      choices: ['once', 'session', 'deny'],
+      tool_name: 'shell',
+    };
+    const allowed = normaliseRequest({ id: 'srq-a1', method: 'approval', params: { ...base, allow_session: true } });
+    assert.ok(allowed && allowed.kind === 'approval');
+    assert.equal(allowed!.command, 'rm -rf /tmp/build', 'the COMMAND is carried for the monospace block');
+    assert.equal(allowed!.description, 'Recursive delete', 'and the description is the risk line');
+    assert.equal(allowed!.requestId, 'apr-1', 'the approval queue\'s own id rides along');
+    const actions = approvalActions(allowed!);
+    assert.equal(actions.approve, 'once');
+    assert.equal(actions.session, 'session', 'offered when the payload says allow_session');
+
+    const refused = normaliseRequest({
+      id: 'srq-a2',
+      method: 'approval',
+      params: { ...base, allow_session: null },
+    });
+    assert.ok(refused && refused.kind === 'approval');
+    assert.equal(approvalActions(refused!).session, null, 'and NOT offered when allow_session is null — never invented');
+    // There is no deadline field on this wire, so the card cannot paint a countdown.
+    assert.equal('deadline' in (refused as unknown as Record<string, unknown>), false);
+    assert.equal(approvalResult('deny').choice, 'deny');
+  });
+
+  test('0.16.0 W1: an approval answer names the request_id (two pending approvals never settle each other)', async () => {
+    __resetLiveRequests();
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      await backend.watchSession('sess-1', {}, '');
+      const first = mock.pushRequest('approval', {
+        session_id: 'sess-1',
+        request_id: 'apr-1',
+        command: 'git push --force',
+        description: 'Force push',
+        choices: ['once', 'deny'],
+      });
+      const second = mock.pushRequest('approval', {
+        session_id: 'sess-1',
+        request_id: 'apr-2',
+        command: 'sudo systemctl restart nginx',
+        description: 'Restart the web server',
+        choices: ['once', 'deny'],
+      });
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      // ONE card at a time: the OLDEST is the one on screen, exactly like `open_requests` sorts.
+      assert.equal(backend.pendingRequestFor('sess-1')?.id, first, 'the oldest request is the one painted');
+
+      await backend.answerRequest(second, approvalResult('once'));
+      await waitFor(() => mock.responses.length === 1);
+      assert.equal(mock.responses[0].id, second, 'the frame is addressed to the SECOND request');
+      assert.deepEqual(mock.responses[0].result, { choice: 'once', all: false });
+      assert.equal(
+        backend.pendingRequestFor('sess-1')?.id,
+        first,
+        'and the first approval is still pending — answering one never settles the other',
+      );
+      assert.equal(mock.approvalAnswers.length, 1, 'exactly one approval decision reached the server');
+    } finally {
+      backend.dispose();
+      __resetLiveRequests();
+      await mock.close();
+    }
   });
 }
 

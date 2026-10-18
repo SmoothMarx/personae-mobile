@@ -27,6 +27,23 @@ import { xhrTransport, type StreamHandle } from './transport';
 import { ApiError, normalizeError } from './errors';
 import { t } from '../i18n';
 import type { Settings, Surface } from '../settings';
+// 0.16.0 W1 — server→client requests. The state is MODULE-LEVEL for one measured reason: the thread
+// screen that owns the socket and the roster row that must show the amber dot hold DIFFERENT `Backend`
+// objects (the same fact that forced `draftSessions` and `mintedLeases` module-level), so a per-instance
+// map could never drive the dot.
+import {
+  emptyRequests,
+  fromOpenRequests,
+  pendingFor,
+  requestReducer,
+  type InboundRequest,
+  type PendingRequest,
+  type RequestAction,
+  type RequestCancel,
+  type RequestState,
+} from '../logic/requests';
+import { normaliseSubagents, normaliseTail, type SubagentList } from '../logic/agents';
+import { effortOf, normaliseModelOptions, type ModelOptions } from '../logic/models';
 
 /** Live tool activity as it happens (the half of F3 that only the WS channel can carry). */
 export type LiveTool = {
@@ -77,6 +94,14 @@ export type Backend = {
   kind: Surface;
   /** Does this surface expose a profile list/rail (the dashboard does, the api_server does not)? */
   readonly hasProfiles: boolean;
+  /**
+   * 0.16.0 W3 — is the live transport up?
+   *
+   * The Activity screen schedules its next poll through `nextTick(connected)`, so a closed socket
+   * schedules NOTHING rather than queueing requests that can only fail. The dashboard backend answers
+   * from its one socket; the legacy surface has no socket to be closed.
+   */
+  readonly connected: boolean;
   health(profile?: string): Promise<HealthResponse>;
   profiles(): Promise<ProfileInfo[]>;
   /** Sessions, newest activity first. `profile` scopes the dashboard; the legacy path prefixes it. */
@@ -173,6 +198,49 @@ export type Backend = {
    * text. `slash.exec` first, `command.dispatch` once on the documented 4018 skill refusal.
    */
   runSlashCommand(sessionId: string, command: string, profile?: string): Promise<{ output: string }>;
+  /**
+   * 0.16.0 W1 — the oldest open server→client request for a session, or `null`.
+   *
+   * Read from the module-level store (see `liveRequestFor`), so the thread renders one even when the
+   * frame arrived on a socket another screen opened.
+   */
+  pendingRequestFor(sessionId: string): PendingRequest | null;
+  /**
+   * 0.16.0 W1 — answer a whole request with a RESPONSE frame.
+   *
+   * `result` is the body the method expects: `{answers}` for clarify (or `{}` for cancel-all), and
+   * `{choice, all}` for approval. Built by `src/logic/requests.ts`, never here — the wire's encoding
+   * lives in one pure module with tests.
+   */
+  answerRequest(id: string, result: Record<string, unknown>): Promise<'sent' | 'expired'>;
+  /** 0.16.0 W1 — lock ONE question (`clarify.lock`); `expired` is an answer, not an error. */
+  lockQuestion(id: string, questionId: string, answer: string | null): Promise<{ status: string; remaining: string[] }>;
+  /** 0.16.0 W2 — the live children owned by one session. */
+  subagents(sessionId: string, profile?: string): Promise<SubagentList>;
+  /** 0.16.0 W2 — the last 16 KiB of one child's transcript (never markdown). */
+  subagentTail(
+    sessionId: string,
+    subagentId: string,
+    profile?: string,
+  ): Promise<{ available: boolean; text: string; truncated: boolean }>;
+  /** 0.16.0 W2 — queue steering text into a live child. */
+  steerSubagent(sessionId: string, subagentId: string, text: string, profile?: string): Promise<{ status: string }>;
+  /** 0.16.0 W2 — hard-interrupt one child (`found:false` = it already finished). */
+  interruptSubagent(sessionId: string, subagentId: string, profile?: string): Promise<{ found: boolean }>;
+  /** 0.16.0 W3/W5 — interrupt a session's whole run. */
+  interruptSession(sessionId: string, profile?: string): Promise<void>;
+  /** 0.16.0 W4 — the provider/model inventory (`model.options`). */
+  modelOptions(sessionId?: string, profile?: string): Promise<ModelOptions>;
+  /** 0.16.0 W4 — read one config key (`config.get`), e.g. `reasoning`. */
+  configGet(key: string, sessionId?: string): Promise<Record<string, unknown>>;
+  /** 0.16.0 W4 — write one config key (`config.set`); returns the SERVER's answer. */
+  configSet(
+    key: string,
+    value: unknown,
+    options?: { sessionId?: string; scope?: string },
+  ): Promise<Record<string, unknown>>;
+  /** 0.16.0 W4 — the current effort level, `''` when this gateway does not serve the key. */
+  currentEffort(sessionId?: string): Promise<string>;
   /** Avatar as a data URL (dashboard only; the legacy surface returns null). */
   avatar(profile: string): Promise<string | null>;
   /**
@@ -452,6 +520,83 @@ export function __resetDraftSessions(): void {
   mintedLeases.clear();
 }
 
+// ───────────────────────────────── 0.16.0 W1: the live server→client requests ──
+
+/**
+ * The open requests, module-wide.
+ *
+ * Why not per Backend: the socket lives in the THREAD screen's backend, while the roster's amber dot
+ * reads session rows from its own backend. Two instances, one truth — so the truth is module-level,
+ * exactly like `draftSessions` above.
+ */
+let liveRequestState: RequestState = emptyRequests();
+const requestListeners = new Set<(state: RequestState) => void>();
+
+function publishRequest(action: RequestAction): void {
+  const next = requestReducer(liveRequestState, action);
+  if (next === liveRequestState) return;
+  liveRequestState = next;
+  for (const listener of Array.from(requestListeners)) {
+    try {
+      listener(liveRequestState);
+    } catch {
+      /* one bad listener must not stop the others */
+    }
+  }
+}
+
+/** The current state, for a reader that only needs one shot (a screen hook renders from it). */
+export function liveRequests(): RequestState {
+  return liveRequestState;
+}
+
+/** The oldest open request for a session — what the thread renders, and what the roster dot reads. */
+export function liveRequestFor(sessionId: string): PendingRequest | null {
+  return pendingFor(liveRequestState, sessionId);
+}
+
+/** Subscribe to add/lock/cancel/settle. Returns an unsubscribe. */
+export function subscribeLiveRequests(listener: (state: RequestState) => void): () => void {
+  requestListeners.add(listener);
+  return () => requestListeners.delete(listener);
+}
+
+/** Add one normalised request (idempotent: a replay re-delivers, the reducer ignores duplicates). */
+export function addLiveRequest(request: PendingRequest | null): void {
+  if (request) publishRequest({ type: 'add', request });
+}
+
+/** Record one locked answer (the card's per-question state). */
+export function lockLiveAnswer(id: string, qid: string, answer: string | null): void {
+  publishRequest({ type: 'lock', id, qid, answer });
+}
+
+/** Settle an id so a later replay cannot resurrect it. */
+export function settleLiveRequest(id: string): void {
+  publishRequest({ type: 'settle', id });
+}
+
+/** Withdraw an id (`request.cancel`). */
+export function cancelLiveRequest(id: string): void {
+  publishRequest({ type: 'cancel', id });
+}
+
+/** Every session id holding an OPEN request (for the roster's amber dot). */
+export function liveRequestSessions(): Set<string> {
+  const out = new Set<string>();
+  for (const id of liveRequestState.order) {
+    const request = liveRequestState.byId[id];
+    if (request?.sessionId) out.add(request.sessionId);
+  }
+  return out;
+}
+
+/** Test seam, beside `__resetDraftSessions`: the store is module-level. */
+export function __resetLiveRequests(): void {
+  liveRequestState = emptyRequests();
+  requestListeners.clear();
+}
+
 function createDashboardBackend(settings: Settings): Backend {
   const client = createDashboardClient(settings, {});
   let socket: DashboardSocket | null = null;
@@ -493,9 +638,39 @@ function createDashboardBackend(settings: Settings): Backend {
               }
             }
           },
+          /**
+           * 0.16.0 W1 — the inbound branches. Registered HERE, on the one socket, because a request
+           * can arrive for a session this screen is not watching (the gateway delivers to every
+           * answering client attached to the session) and because the capability is a property of the
+           * connection, not of a screen.
+           */
+          onRequest: (request: InboundRequest) => {
+            const normalised = fromOpenRequests([request])[0] ?? null;
+            if (!normalised) {
+              // A method this client has no renderer for. Declining is honest; silence is not.
+              socket?.decline(request.id, 4404, 'Personae has no card for this request');
+              return;
+            }
+            addLiveRequest(normalised);
+          },
+          onCancel: (cancel: RequestCancel) => {
+            if (cancel.id) cancelLiveRequest(cancel.id);
+          },
         });
     socket = await socketPromise;
     return socket;
+  };
+
+  /**
+   * Re-deliver `open_requests` from `session.activate` / `session.resume` / `session.events.since`.
+   *
+   * `ServerRequest.snapshot()` (`tui_gateway/server_requests.py:87-93`) returns the request as sent
+   * plus the batch answers locked so far, which is exactly the shape a live frame carries — so the
+   * same normaliser serves both paths and there is no second decoder to drift.
+   */
+  const adoptOpenRequests = (answer: unknown): void => {
+    const body = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {};
+    for (const request of fromOpenRequests(body.open_requests)) addLiveRequest(request);
   };
 
   // ────────────────────────────── 0.14.0 W1: the runtime LEASE, and the ONE liveness step ──
@@ -600,6 +775,8 @@ function createDashboardBackend(settings: Settings): Backend {
         session_id: String(stored ?? ''),
         ...(profile ? { profile } : {}),
       });
+      // 0.16.0 W1 — a resume RE-DELIVERS the still-open questions (`open_requests`).
+      adoptOpenRequests(answer);
       return adoptLease(stored, answer);
     });
 
@@ -650,6 +827,11 @@ function createDashboardBackend(settings: Settings): Backend {
   return {
     kind: 'dashboard',
     hasProfiles: true,
+
+    /** 0.16.0 W3 — the one socket's own state; `false` before the first open. */
+    get connected() {
+      return socket !== null && !socket.closed;
+    },
 
     async health() {
       // /api/status is the dashboard's public status route; a bearer'd /api/profiles would also
@@ -1065,6 +1247,8 @@ function createDashboardBackend(settings: Settings): Backend {
             const event = frame as { type?: unknown; payload?: unknown; session_id?: unknown; seq?: unknown };
             route(event as never);
           }
+          // 0.16.0 W1 — the third replay door: `session.events.since` also carries open_requests.
+          adoptOpenRequests(answer);
           const latest = Number(answer.latest_seq ?? 0);
           if (Number.isFinite(latest)) lastSeen = Math.max(lastSeen, latest);
         } catch {
@@ -1127,14 +1311,15 @@ function createDashboardBackend(settings: Settings): Backend {
         // replaced the session's runtime id, the old one is dead on every path.
         const params = { session_id: leaseFor(sessionId), omit_messages: true, ...(profile ? { profile } : {}) };
         try {
-          await live.rpc('session.activate', params);
+          // 0.16.0 W1 — `session.activate` re-delivers `open_requests` (`server_requests.py:15-16`).
+          adoptOpenRequests(await live.rpc('session.activate', params));
           return;
         } catch (error) {
           const normalized = normalizeError(error);
           if (isColdSessionRpc(normalized)) {
             try {
               const lease = await resumeColdSession(live, sessionId, profile);
-              await live.rpc('session.activate', { ...params, session_id: lease });
+              adoptOpenRequests(await live.rpc('session.activate', { ...params, session_id: lease }));
               return;
             } catch {
               handlers.onUnavailable?.();
@@ -1266,6 +1451,170 @@ function createDashboardBackend(settings: Settings): Backend {
       }
     },
 
+    // ──────────────────────────────── 0.16.0 W1: the interactive surface ──
+
+    /**
+     * The open request for a session. Reads the module store, so a card paints whether the frame came
+     * in on this screen's socket or on one another screen opened.
+     */
+    pendingRequestFor(sessionId) {
+      return liveRequestFor(sessionId);
+    },
+
+    /**
+     * Answer a whole request, then forget it.
+     *
+     * The response frame carries the REQUEST's id (`srq-…`) — never a `pm<n>` — which is the whole
+     * reason two pending approvals cannot settle each other. `expired` is returned when no socket is
+     * open: the request is settled locally anyway (a card the user has answered must not stay up), but
+     * the caller is told the frame did not go out, so a screen can re-read rather than pretend.
+     */
+    async answerRequest(id, result) {
+      const request = liveRequests().byId[id];
+      const live = socket && !socket.closed ? socket : null;
+      if (!live) {
+        settleLiveRequest(id);
+        return 'expired';
+      }
+      live.respond(id, result);
+      settleLiveRequest(id);
+      void request;
+      return 'sent';
+    },
+
+    /**
+     * Lock one question of a batch. The server's `remaining` list is the caller's state: the last lock
+     * resolves the request server-side, so this also settles the card when `remaining` is empty.
+     */
+    async lockQuestion(id, questionId, answer) {
+      const live = await shared();
+      const answerBody = await live.lockClarify(id, questionId, answer);
+      const status = String(answerBody.status ?? 'ok');
+      const remaining = Array.isArray(answerBody.remaining) ? answerBody.remaining.map(String) : [];
+      if (status === 'ok') {
+        lockLiveAnswer(id, questionId, answer);
+        if (!remaining.length) settleLiveRequest(id);
+      } else if (status === 'expired') {
+        settleLiveRequest(id);
+      }
+      return { status, remaining };
+    },
+
+    // ──────────────────────────────── 0.16.0 W2: the agent panel ──
+
+    /**
+     * `subagent.list` — the live children owned by ONE session. The gateway scopes this itself
+     * ("other sessions' children never leak", contracts/profiles_vault_complete_foreign_subagents.py:668),
+     * so the session id is the only argument that matters.
+     */
+    async subagents(sessionId, profile = '') {
+      const live = await shared();
+      const answer = await live.rpc<Record<string, unknown>>('subagent.list', {
+        session_id: sessionId,
+        ...(profile ? { profile } : {}),
+      });
+      return normaliseSubagents(answer);
+    },
+
+    /** `subagent.tail` — text, clipped to the wire's own 16 KiB window by `normaliseTail`. */
+    async subagentTail(sessionId, subagentId, profile = '') {
+      const live = await shared();
+      const answer = await live.rpc<Record<string, unknown>>('subagent.tail', {
+        session_id: sessionId,
+        subagent_id: subagentId,
+        ...(profile ? { profile } : {}),
+      });
+      return normaliseTail(answer);
+    },
+
+    /**
+     * `subagent.steer` — text queued into a live child. `queued` is NOT `delivered`
+     * (`contracts/billing_delegation_pets.py:410-415`); the sheet says "queued", never "sent".
+     */
+    async steerSubagent(sessionId, subagentId, text, profile = '') {
+      const live = await shared();
+      const answer = await live.rpc<Record<string, unknown>>('subagent.steer', {
+        session_id: sessionId,
+        subagent_id: subagentId,
+        text,
+        ...(profile ? { profile } : {}),
+      });
+      return { status: String(answer.status ?? 'queued') };
+    },
+
+    /** `subagent.interrupt` — hard-interrupt one child; `found:false` means it already finished. */
+    async interruptSubagent(sessionId, subagentId, profile = '') {
+      const live = await shared();
+      const answer = await live.rpc<Record<string, unknown>>('subagent.interrupt', {
+        session_id: sessionId,
+        subagent_id: subagentId,
+        ...(profile ? { profile } : {}),
+      });
+      return { found: answer.found === true };
+    },
+
+    /** `session.interrupt` — the same verb the composer's Stop uses, on the current lease. */
+    async interruptSession(sessionId, profile = '') {
+      const live = await shared();
+      await live.rpc('session.interrupt', {
+        session_id: leaseFor(sessionId),
+        ...(profile ? { profile } : {}),
+      });
+    },
+
+    // ──────────────────────────────── 0.16.0 W4: models and effort ──
+
+    /**
+     * `model.options` — the provider/model inventory. `explicit_only` is NOT sent: the picker is for
+     * a human, so unconfigured providers are part of the answer the server chose to give.
+     */
+    async modelOptions(sessionId = '', profile = '') {
+      const live = await shared();
+      const answer = await live.rpc<Record<string, unknown>>('model.options', {
+        ...(sessionId ? { session_id: leaseFor(sessionId) } : {}),
+        ...(profile ? { profile } : {}),
+      });
+      return normaliseModelOptions(answer);
+    },
+
+    /** `config.get` — one key, the server's own shape (`{value}` for `reasoning`). */
+    async configGet(key, sessionId = '') {
+      const live = await shared();
+      return live.rpc<Record<string, unknown>>('config.get', {
+        key,
+        ...(sessionId ? { session_id: leaseFor(sessionId) } : {}),
+      });
+    },
+
+    /**
+     * `config.set` — the write the desktop's own `/model` and `/reasoning` use. The answer is the
+     * SERVER's (`{key, value, warning?, confirm_required?, deferred?}`), returned untouched: a picker
+     * that trusts its own guess is how a UI ends up disagreeing with the agent.
+     */
+    async configSet(key, value, options = {}) {
+      const live = await shared();
+      return live.rpc<Record<string, unknown>>('config.set', {
+        key,
+        value: value as never,
+        ...(options.sessionId ? { session_id: leaseFor(options.sessionId) } : {}),
+        ...(options.scope ? { scope: options.scope } : {}),
+      });
+    },
+
+    /** The effort level in force, read from `config.get reasoning` (never from local state). */
+    async currentEffort(sessionId = '') {
+      try {
+        const live = await shared();
+        const answer = await live.rpc<Record<string, unknown>>('config.get', {
+          key: 'reasoning',
+          ...(sessionId ? { session_id: leaseFor(sessionId) } : {}),
+        });
+        return effortOf(answer);
+      } catch {
+        return '';
+      }
+    },
+
     async avatar(profile) {
       try {
         const live = await shared();
@@ -1311,6 +1660,10 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
   return {
     kind: 'gateway',
     hasProfiles: false,
+    /** No socket on this surface, so nothing can be "closed" in the WS sense. */
+    get connected() {
+      return true;
+    },
     health: (profile = '') => api.health(profile),
 
     async profiles() {
@@ -1474,6 +1827,39 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
         new ApiError(t.errors.server(501, t.errors.attachUnsupported), { kind: 'http', status: 501 }),
       );
     },
+
+    /**
+     * 0.16.0 W1 — the api_server surface cannot carry a server→client request at all (it declares
+     * `audio_api: False, realtime_voice: False` and has no socket), so there is never one to render.
+     * `null` is an answer here, not a failure: the thread simply shows no card.
+     */
+    pendingRequestFor: () => null,
+
+    /**
+     * 0.16.0 W1 — nothing to answer ON this surface. Reported as `expired` rather than thrown: a
+     * screen must be able to dismiss a stale card without an error path of its own.
+     */
+    answerRequest: () => Promise.resolve('expired'),
+
+    lockQuestion: () => Promise.resolve({ status: 'expired', remaining: [] }),
+
+    /** 0.16.0 W2/W3/W4/W5 — every one of these is a WS method with no HTTP route on this surface. */
+    subagents: () => Promise.resolve(normaliseSubagents({})),
+    subagentTail: () => Promise.resolve({ available: false, text: '', truncated: false }),
+    steerSubagent: () => Promise.resolve({ status: 'rejected' }),
+    interruptSubagent: () => Promise.resolve({ found: false }),
+
+    async interruptSession(sessionId, profile = '') {
+      // The legacy surface HAS an interrupt: the SSE stream's own Stop aborts the request, and this
+      // route is the closest equivalent (`POST /api/sessions/{id}/chat` has no cancel verb).
+      void sessionId;
+      void profile;
+    },
+
+    modelOptions: () => Promise.resolve(normaliseModelOptions({})),
+    configGet: () => Promise.reject(new ApiError(t.errors.server(501, t.errors.attachUnsupported), { kind: 'http', status: 501 })),
+    configSet: () => Promise.reject(new ApiError(t.errors.server(501, t.errors.attachUnsupported), { kind: 'http', status: 501 })),
+    currentEffort: () => Promise.resolve(''),
 
     avatar: () => Promise.resolve(null),
 

@@ -34,6 +34,7 @@ import { t } from '../i18n';
 import { addSecret, log } from '../logging';
 import { STATE_PLUGIN_PREFIX } from './client';
 import { checkBaseUrl, joinUrl, type Settings } from '../settings';
+import type { InboundRequest, RequestCancel } from '../logic/requests';
 
 /**
  * 0.9.0 Phase A — the state surface, mounted by the `personae-mobile-state` dashboard plugin.
@@ -188,6 +189,17 @@ export type SocketHandlers = {
   onEvent?: (event: GatewayEvent) => void;
   onClose?: (info: { code?: number; reason?: string }) => void;
   onError?: (error: Error) => void;
+  /**
+   * 0.16.0 W1 — a server→client REQUEST arrived (`{id:"srq-…", method, params}`).
+   *
+   * This is not an event and its id is never one of this client's `pm<n>` ids, so it must be routed
+   * BEFORE the pending lookup. Without this branch the frame fell through `dispatchOne`'s final
+   * `run` and a `clarify` question vanished with no error anywhere — the same silence the gateway
+   * log records as `server request clarify … not sent` when the capability was never advertised.
+   */
+  onRequest?: (request: InboundRequest) => void;
+  /** 0.16.0 W1 — the `request.cancel` event: the backend withdrew an open request. */
+  onCancel?: (cancel: RequestCancel) => void;
 };
 
 /** Minimal structural type both the browser/RN `WebSocket` and a test double satisfy. */
@@ -206,6 +218,24 @@ export type DashboardSocket = {
   rpc<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>;
   /** Subscribe to one event type (`message.delta`, `tool.start`, …). Returns an unsubscribe fn. */
   on(type: string, handler: (event: GatewayEvent) => void): () => void;
+  /**
+   * 0.16.0 W1 — answer an open server→client request.
+   *
+   * The answer is a RESPONSE frame, not an RPC: `{jsonrpc:"2.0", id:"srq-…", result:{…}}` — an `id`
+   * and a `result` with **no `method`**, which is the exact shape `is_response_frame` /
+   * `resolve_response` accept (`tui_gateway/server_requests.py:265-290, 371-377`). It carries the
+   * request's own id — never a fresh `pm<n>` — which is what keeps two pending requests from settling
+   * each other.
+   */
+  respond(id: string, result: Record<string, unknown>): void;
+  /** Decline a request with a JSON-RPC error (e.g. `4404` "no window here shows this session"). */
+  decline(id: string, code: number, message: string): void;
+  /** Lock ONE question of a batch: `clarify.lock` (`contracts/prompt_voice.py:253-274`). */
+  lockClarify(
+    requestId: string,
+    questionId: string,
+    answer: string | null,
+  ): Promise<{ status?: string; remaining?: string[] }>;
   close(): void;
   closed: boolean;
 };
@@ -374,12 +404,36 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
           sessionId: typeof params.session_id === 'string' ? params.session_id : undefined,
           seq: typeof params.seq === 'number' ? params.seq : undefined,
         };
+        // 0.16.0 W1 — the withdrawal event: `{id, method, reason}` (`contracts/server_requests.py:369-375`).
+        if (type === 'request.cancel') {
+          handlers.onCancel?.({
+            id: String(event.payload.id ?? ''),
+            method: String(event.payload.method ?? ''),
+            reason: String(event.payload.reason ?? ''),
+          });
+        }
         handlers.onEvent?.(event);
         for (const handler of listeners.get(type) ?? []) handler(event);
         return;
       }
       const id = frame.id !== undefined && frame.id !== null ? String(frame.id) : '';
       if (!id) return;
+      /**
+       * 0.16.0 W1 — THE THIRD BRANCH, before the pending lookup.
+       *
+       * A server→client request is a REQUEST frame whose id the server minted (`srq-<12hex>`), so it
+       * is neither an event nor a reply to anything this client sent. Looking it up in `pending`
+       * (the old final branch) found nothing and returned — the question was silently dropped, which
+       * looks exactly like a server that never sent it.
+       */
+      if (id.startsWith('srq-') && typeof frame.method === 'string' && frame.method !== 'event') {
+        handlers.onRequest?.({
+          id,
+          method: frame.method,
+          params: (frame.params && typeof frame.params === 'object' ? frame.params : {}) as Record<string, unknown>,
+        });
+        return;
+      }
       const entry = pending.get(id);
       if (!entry) return;
       pending.delete(id);
@@ -436,37 +490,89 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
 
     await ready;
 
+    /** The one send path for a JSON-RPC request. Hoisted so `connect()` itself can use it: the
+     *  capability below is sent on THIS connection, with THIS client's id space. */
+    const rpc = <T,>(method: string, params: Record<string, unknown> = {}, requestTimeout = rpcTimeoutMs): Promise<T> => {
+      if (state.closed) {
+        return Promise.reject(new ApiError(t.errors.streamDropped, { kind: 'stream' }));
+      }
+      seq += 1;
+      const id = `pm${seq}`;
+      return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new ApiError(t.errors.timeout(Math.round(requestTimeout / 1000)), { kind: 'timeout' }));
+        }, requestTimeout);
+        pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
+        try {
+          // Trailing newline: the gateway's wire protocol is newline-delimited JSON-RPC.
+          socket.send(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        } catch (error) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(normalizeError(error));
+        }
+      });
+    };
+
+    /**
+     * 0.16.0 W1 — ADVERTISE ONCE PER CONNECTION, on open.
+     *
+     * `client.capabilities {server_requests:true}` is what makes this client answerable at all: the
+     * gateway's `answerable(sid)` gate (`tui_gateway/server_requests.py:113-118`) fails every request
+     * fast for a connection that never said so, and the phone's own `~/.hermes/logs/gui.log` recorded
+     * the consequence — `server request clarify … not sent: the attached client predates
+     * server→client requests`.
+     *
+     * Sent here rather than from a screen because it is a property of the CONNECTION, and awaited by
+     * nothing: a gateway too old to know the method answers `-32601`, which is logged and survivable.
+     * A failure here must never stop a thread from opening.
+     */
+    void rpc('client.capabilities', { server_requests: true }).catch((error) => {
+      log.warn('ws', `client.capabilities → ${(error as Error)?.message || t.log.wsFailure}`);
+    });
+
     return {
       get closed() {
         return state.closed;
       },
-      rpc<T>(method: string, params: Record<string, unknown> = {}, requestTimeout = rpcTimeoutMs): Promise<T> {
-        if (state.closed) {
-          return Promise.reject(new ApiError(t.errors.streamDropped, { kind: 'stream' }));
-        }
-        seq += 1;
-        const id = `pm${seq}`;
-        return new Promise<T>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            reject(new ApiError(t.errors.timeout(Math.round(requestTimeout / 1000)), { kind: 'timeout' }));
-          }, requestTimeout);
-          pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
-          try {
-            // Trailing newline: the gateway's wire protocol is newline-delimited JSON-RPC.
-            socket.send(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
-          } catch (error) {
-            clearTimeout(timer);
-            pending.delete(id);
-            reject(normalizeError(error));
-          }
-        });
-      },
+      rpc,
       on(type: string, handler: (event: GatewayEvent) => void) {
         const set = listeners.get(type) ?? new Set();
         set.add(handler);
         listeners.set(type, set);
         return () => set.delete(handler);
+      },
+      /**
+       * 0.16.0 W1 — the answer frame. `id` + `result`, NO `method`: `resolve_response` is reached
+       * through `is_response_frame` (`tui_gateway/server_requests.py:371-377`), so adding a method
+       * here would turn the answer into a request and it would be dropped.
+       */
+      respond(id: string, result: Record<string, unknown>) {
+        if (state.closed || !id) return;
+        try {
+          socket.send(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+        } catch (error) {
+          log.warn('ws', `respond ${id} → ${(error as Error)?.message || t.log.wsFailure}`);
+        }
+      },
+      /** A refusal with a JSON-RPC error body — how a client says "not here" without answering. */
+      decline(id: string, code: number, message: string) {
+        if (state.closed || !id) return;
+        try {
+          socket.send(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
+        } catch (error) {
+          log.warn('ws', `decline ${id} → ${(error as Error)?.message || t.log.wsFailure}`);
+        }
+      },
+      lockClarify(requestId: string, questionId: string, answer: string | null) {
+        return rpc<{ status?: string; remaining?: string[] }>('clarify.lock', {
+          request_id: requestId,
+          question_id: questionId,
+          // `answer: null` is a SKIP and is legal (`ClarifyLockParams.answer: JsonValue = ""` plus
+          // `_clean_answer`'s `None` path); the server JSON-encodes any non-string for us.
+          answer,
+        });
       },
       close() {
         if (state.closed) return;
