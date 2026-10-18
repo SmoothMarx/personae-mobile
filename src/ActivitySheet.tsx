@@ -105,7 +105,7 @@ export function ActivitySheet(props: ActivitySheetProps): React.ReactElement {
     };
   }, [clear, tick, visible]);
 
-  const model = useMemo(() => buildActivity(sessions as never, (id) => workers[id] ?? [], now), [sessions, workers, now]);
+  const model = useMemo(() => buildActivity(sessions, (id) => workers[id] ?? [], now), [sessions, workers, now]);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={props.onClose} statusBarTranslucent navigationBarTranslucent>
@@ -130,7 +130,7 @@ export function ActivitySheet(props: ActivitySheetProps): React.ReactElement {
             </View>
             {model.running.length ? (
               model.running.map((row) => (
-                <ActivityLine key={row.id} row={row} onPress={() => props.onOpen(row.id, profile)} expandable>
+                <ActivityLine key={row.id} row={row} onPress={() => props.onOpen(row.id, profile)}>
                   {row.workers.length
                     ? row.workers.map((worker) => (
                         <View key={worker.id} style={styles.worker}>
@@ -174,7 +174,6 @@ export function ActivitySheet(props: ActivitySheetProps): React.ReactElement {
 function ActivityLine(props: {
   row: { id: string; title: string; doing: string; elapsedSeconds: number | null; workers: unknown[] };
   onPress: () => void;
-  expandable?: boolean;
   children?: React.ReactNode;
 }): React.ReactElement {
   const { row } = props;
