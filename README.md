@@ -4,7 +4,9 @@
 
 # Personae Mobile — Hermes Agent client for Android & iOS
 
-**Your profiles as contacts. Their sessions as threads. Replies streaming token by token.**
+**Sorted by who, not when.**
+
+*Your profiles as contacts. Their sessions as threads. Replies streaming token by token.*
 
 Personae Mobile is a native client — React Native + Expo, TypeScript, `expo-router` — for the HTTP API a
 **Hermes Agent** gateway already serves. It reads the same endpoint family the bundled web UI reads and
@@ -195,12 +197,33 @@ kept because "verified" without a record is just a claim.
 
 ```
 npm install
-npm test                 # 331 offline checks against the mock gateway — no key needed
+npm test                 # 337 offline checks against the mock gateway — no key needed
 npm run typecheck        # tsc --noEmit
 bash server/run-tests.sh # 77 pytest checks on the QR / pairing / tailscale / state server helpers
 npm run mock             # mock gateway on 127.0.0.1:8791, key "test-key-123"
 npx expo start           # Expo Go, or `npx expo run:android`
 ```
+
+**The live end-to-end, on a real phone** — the offline suite cannot see a tap, a keyboard resize or a
+version skew, so this drives the actual app and reads the answer back from `state.db`:
+
+```
+adb connect <phone-ip>:<port>              # wireless debugging on the phone; key authorised once
+tests/run-e2e-mobile.sh                    # create → send → reply → send → rename → archive → search
+tests/run-e2e-mobile.sh --install-if-behind  # install dist/personae-<version>.apk when the phone is older
+tests/run-e2e-mobile.sh --keep             # leave the session archived-but-inspectable
+tests/run-e2e-voice.sh                     # voice note → reply → second voice note
+```
+
+The voice run is its own script because a voice note takes a different road than text: the recorder
+writes a file, `file.attach` stages the bytes, the **ref rides the message text**, and only then does
+the turn run — so it asserts `@file:` refs in the stored user turns, not just that a turn happened.
+
+It refuses to run when the installed build is not the tree's build (`app.json` version **and**
+versionCode), because a pass against last release proves nothing about this one. Costs **two real model
+turns** on `personae-e2e` (`PERSONAE_TEST_PROFILE` / `PERSONAE_TURN_TIMEOUT` override). Every assertion is
+sqlite; the UI is read for what it paints. It found `0.14.2 W1` — `session.create` answers two ids and
+the app kept the runtime one, so a brand-new chat 404'd on its own first read.
 
 Tested on **Node 22**. Written in strict TypeScript; `npm run typecheck` is expected to be silent.
 

@@ -49,3 +49,21 @@ export function isPinned(input: { contentHeight: number; offsetY: number; layout
 export function scrollIntentFor(state: { pinned: boolean; appended: boolean }): ScrollIntent {
   return state.pinned && state.appended ? 'end' : 'none';
 }
+
+// ───────────────────────────────────────── 0.14.3: the scroll-down button ──
+
+/**
+ * How far from the end the reader must be before the button appears.
+ *
+ * Deliberately larger than `PIN_THRESHOLD_PX`: the pin is a hair-trigger ("am I following the turn?"),
+ * the button is an affordance. At 48 px it would flicker on every glyph of a growing answer; at 200 px
+ * it appears only once the reader has genuinely scrolled away, and it disappears the moment they are
+ * back at the end — which is the whole spec: *"only shows up when the user is not at the complete
+ * bottom"*.
+ */
+export const SCROLL_BUTTON_PX = 200;
+
+/** Should the scroll-to-end button paint, given the reader's distance from the end? */
+export function showsScrollButton(distance: number): boolean {
+  return Number.isFinite(distance) && distance > SCROLL_BUTTON_PX;
+}

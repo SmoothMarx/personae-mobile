@@ -78,6 +78,7 @@ import {
   type RouteProblem,
 } from '../src/routes';
 import { useSettings } from '../src/SettingsContext';
+import { DEFAULT_MESSAGE_VISIBILITY, VISIBILITY_SECTIONS, type MessageVisibility } from '../src/logic/messageVisibility';
 import { colors, font, radius, space } from '../src/theme';
 
 type TestResult = { label: string; probe: Probe; ms: number | null; detail: string };
@@ -269,6 +270,20 @@ export default function SettingsScreen() {
       update({ sessionTypes: next });
     },
     [form.sessionTypes, update],
+  );
+
+  /**
+   * 0.14.3 — one switch, saved at once (the app's rule for single-field settings: no Save button).
+   * The page is device-local, so `update` writes it into this phone's settings blob only.
+   */
+  const setVisibility = useCallback(
+    (kind: keyof MessageVisibility, value: boolean) => {
+      const current = form.messageVisibility ?? DEFAULT_MESSAGE_VISIBILITY;
+      const next = { ...current, [kind]: value };
+      setForm((prev) => ({ ...prev, messageVisibility: next }));
+      update({ messageVisibility: next });
+    },
+    [form.messageVisibility, update],
   );
 
   const tri = useCallback(
@@ -1185,6 +1200,43 @@ export default function SettingsScreen() {
       ) : null}
 
       {/* ── 0.9.0 B: NOTIFICATIONS — a SIBLING row of Agent Preferences, not a sixth top-bar icon ── */}
+      {page === 'messages' ? (
+        <>
+      {/* ── 0.14.3 — Messages. Pedro, 2026-10-18: *"let's create a page in the settings menu where the
+          user can choose which messages are shown in the app, a section for each side (thinking, tool
+          calls on one side, compaction messages, etc. on the other)"*. TWO sections, exactly that
+          split; one switch per kind; every switch saves at once.
+
+          THE CAVEAT IS PART OF THE FEATURE, not an apology: roster previews are computed by the
+          gateway and arrive as bare text, so the app cannot filter them — and Pedro's own instruction
+          (2026-10-18) was to say so here rather than change the core. */}
+      {VISIBILITY_SECTIONS.map((section) => (
+        <View key={section.id} style={styles.field}>
+          <Text style={styles.label}>
+            {section.id === 'process' ? t.settings.messages.sectionProcess : t.settings.messages.sectionContext}
+          </Text>
+          <Text style={styles.help}>
+            {section.id === 'process' ? t.settings.messages.sectionProcessHelp : t.settings.messages.sectionContextHelp}
+          </Text>
+          {section.kinds.map((kind) => (
+            <View key={kind} style={styles.rowBetween}>
+              <View style={styles.pageRowText}>
+                <Text style={styles.label}>{t.settings.messages[kind]}</Text>
+                <Text style={styles.help}>{t.settings.messages[`${kind}Help` as const]}</Text>
+              </View>
+              <Switch
+                value={Boolean((form.messageVisibility ?? DEFAULT_MESSAGE_VISIBILITY)[kind])}
+                onValueChange={(value) => setVisibility(kind, value)}
+                accessibilityLabel={t.settings.messages[kind]}
+              />
+            </View>
+          ))}
+        </View>
+      ))}
+      <Text style={styles.warning}>{t.settings.messages.caveat}</Text>
+        </>
+      ) : null}
+
       {page === 'notifications' ? (
         <>
       {/* ── Notifications (0.8.0 H) ─────────────────────────────────────────

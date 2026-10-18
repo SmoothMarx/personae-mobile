@@ -320,7 +320,19 @@ const styles = StyleSheet.create({
   list: { marginTop: space.xs },
   listRow: { flexDirection: 'row' },
   marker: { width: MARKER_WIDTH, color: colors.muted },
-  listBody: { flex: 1, minWidth: 0 },
+  /**
+   * 0.14.3 — `flexShrink`, NOT `flex: 1`.
+   *
+   * `flex: 1` is shorthand for `flex-grow: 1, flex-shrink: 1, flex-basis: 0%`, and a 0% basis inside a
+   * bubble whose width is CONTENT-driven (`maxWidth: '86%'`, no width) means the text contributes no
+   * intrinsic width at all: the row's width collapses to the marker's own 22 dp, and the paragraph wraps
+   * one character per line. Measured on the Pixel 8, 2026-10-18 — a user message that happened to be a
+   * markdown list (`• I feel like we've been here before`) painted as a vertical ribbon one letter wide.
+   *
+   * `flexShrink: 1` keeps the text's intrinsic width in the computation and still shrinks it when the
+   * bubble reaches its cap — which is what the hang-indent marker column was always meant to do.
+   */
+  listBody: { flexShrink: 1, minWidth: 0 },
 
   codeBlock: {
     marginTop: space.sm,

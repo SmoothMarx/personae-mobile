@@ -85,7 +85,7 @@ import {
 import { buildItems, type ThreadItem } from '../../src/logic/thread';
 import { horizontalInset } from '../../src/insets';
 import { threadTitle } from '../../src/logic/roster';
-import { isPinned, scrollIntentFor } from '../../src/logic/scrollPin';
+import { distanceFromEnd, isPinned, scrollIntentFor, showsScrollButton } from '../../src/logic/scrollPin';
 import { useBackend } from '../../src/useBackend';
 import { useSettings } from '../../src/SettingsContext';
 import { colors, font, radius, space } from '../../src/theme';
@@ -242,6 +242,8 @@ export default function ThreadScreen() {
   const pendingRef = useRef('');
   const errorRef = useRef<ApiError | null>(null);
   const listRef = useRef<FlatList<ThreadItem>>(null);
+  /** 0.14.3 — is the reader away from the end? Drives the scroll-to-end button, and nothing else. */
+  const [awayFromEnd, setAwayFromEnd] = useState(false);
 
   /**
    * 0.14.0 W3 — where the reader IS, and whether this screen just APPENDED a turn.
@@ -483,13 +485,26 @@ export default function ThreadScreen() {
   }, []);
 
   /**
-   * The lift APPLIED to the composer row, floored at the safe-area inset so the composer can never be
-   * left floating or below the gesture bar. On hide it resets to the inset. The Android keyboard's
-   * reported height already INCLUDES the navigation bar, so the inset is not added on top of it — that
-   * is the classic double-gap. iOS is untouched: its `KeyboardAvoidingView` still does the padding.
+   * The lift APPLIED to the composer row.
+   *
+   * 0.14.6 — ADD the inset while the keyboard is up. This comment used to say the Android keyboard's
+   * reported height already INCLUDES the navigation bar, "so the inset is not added on top of it — that
+   * is the classic double-gap". Measured on the Pixel 8 (2026-10-18), with `mInputShown=true`:
+   *
+   *   keyboard top      1443 px
+   *   composer bottom   1473 px   ← 30 px of the composer sat UNDER the keyboard: the cropping
+   *   lift reported     832 px (317 dp)   vs the real keyboard's 957 px (364 dp)
+   *
+   * The 47 dp shortfall is the navigation bar, so on this RN/Expo build the reported height EXCLUDES it
+   * and the "double-gap" reasoning was the bug. Overshooting by a few dp is empty space; undershooting
+   * hides the row the user is typing into.
    */
   const composerLift =
-    Platform.OS === 'android' ? (keyboardLift > 0 ? Math.max(keyboardLift, insets.bottom) : insets.bottom) : 0;
+    Platform.OS === 'android'
+      ? keyboardLift > 0
+        ? keyboardLift + Math.max(0, insets.bottom)
+        : insets.bottom
+      : 0;
 
   /** The recording bar's clock: one tick a second, and only while a recording exists. */
   useEffect(() => {
@@ -935,7 +950,33 @@ export default function ThreadScreen() {
     handleRef.current?.close();
   }, []);
 
-  const items = useMemo(() => buildItems(messages), [messages]);
+  // 0.14.3 — the Messages switches, device-local. `buildItems` is the ONE place a stored row becomes
+  // something on screen, so the filter lives there and this screen only supplies the preference.
+  const items = useMemo(
+    () => buildItems(messages, settings.messageVisibility),
+    [messages, settings.messageVisibility],
+  );
+
+  /**
+   * 0.15.0 — SEEN HERE, READ EVERYWHERE.
+   *
+   * Opening a conversation (or having new content land in it while it is the focused screen) stamps the
+   * session's read watermark. That is the whole mechanism: the core writes `last_read_at` across the
+   * compression lineage (`SessionDB.set_session_read`), so the desktop's emerald dot reads the same
+   * watermark this screen just moved. Nothing rides the options document — read state is session state,
+   * and carrying it in a layout file would make two writers race over one truth.
+   *
+   * Gated on `!live` so a streaming turn stamps once at the end instead of once per delta. A failure is
+   * swallowed on purpose: a session that has not been persisted yet answers 404, and the mint stamps it
+   * on the first prompt.
+   */
+  useFocusEffect(
+    useCallback(() => {
+      if (!ready || !sessionId || live) return undefined;
+      void backend.markRead(sessionId, profile).catch(() => undefined);
+      return undefined;
+    }, [backend, live, messages.length, profile, ready, sessionId]),
+  );
 
   const renderCall = (call: { id: string; name: string; args: string; result: string | null; ok: boolean }) => (
     <View key={call.id} style={styles.call}>
@@ -1180,14 +1221,15 @@ export default function ThreadScreen() {
         }}
         onScroll={(event) => {
           const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-          scrollState.current = {
-            ...scrollState.current,
-            pinned: isPinned({
-              offsetY: contentOffset.y,
-              contentHeight: contentSize.height,
-              layoutHeight: layoutMeasurement.height,
-            }),
+          const metrics = {
+            offsetY: contentOffset.y,
+            contentHeight: contentSize.height,
+            layoutHeight: layoutMeasurement.height,
           };
+          scrollState.current = { ...scrollState.current, pinned: isPinned(metrics) };
+          // The button's own rule, pure (`showsScrollButton`), measured from the same event: one
+          // measurement, two consumers — the pin decides auto-scroll, the distance decides the button.
+          setAwayFromEnd(showsScrollButton(distanceFromEnd(metrics)));
         }}
         scrollEventThrottle={16}
         ListEmptyComponent={
@@ -1457,6 +1499,30 @@ export default function ThreadScreen() {
           </CameraView>
         </View>
       </Modal>
+
+      {/* 0.14.3 — scroll to the end. Pedro, 2026-10-18: *"a button that floats on the bottom right
+          corner, and only shows up when the user is not at the complete bottom"*. The rule is
+          `showsScrollButton(distanceFromEnd(...))`, measured in the list's own onScroll, so it cannot
+          disagree with the pin that decides auto-scroll. It sits above the composer AND above the
+          keyboard (`composerLift`), because a phone's keyboard is exactly where "the bottom" is. */}
+      {awayFromEnd ? (
+        <Pressable
+          onPress={() => {
+            listRef.current?.scrollToEnd({ animated: true });
+            setAwayFromEnd(false);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={t.thread.scrollToEnd}
+          hitSlop={12}
+          style={({ pressed }) => [
+            styles.scrollButton,
+            { bottom: composerLift + 76 },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="arrow-down" size={20} color={colors.accentText} />
+        </Pressable>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -1684,5 +1750,21 @@ const styles = StyleSheet.create({
   slashRowLabel: { color: colors.text, fontSize: font.small, fontWeight: '600' },
   slashMeta: { color: colors.faint, fontSize: 10 },
   slashGroup: { color: colors.accent, fontSize: 10, fontWeight: '700' },
+  /** 0.14.3 — the floating scroll-to-end button: round, above the composer, above the keyboard. */
+  scrollButton: {
+    position: 'absolute',
+    right: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+  },
   pressed: { opacity: 0.8 },
 });

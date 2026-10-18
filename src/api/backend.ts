@@ -96,6 +96,15 @@ export type Backend = {
   setHidden(id: string, hidden: boolean, profile?: string): Promise<void>;
   /** 0.9.0 D — `Session ▸ Mark as unread` (the read watermark, not a flag on a message). */
   markUnread(id: string, profile?: string): Promise<void>;
+  /**
+   * 0.15.0 — stamp the read watermark (unread = false).
+   *
+   * This is what makes "seen here → read everywhere" true: the core writes `last_read_at` across the
+   * session's compression lineage (`SessionDB.set_session_read`, `web_routers/sessions.py:888`), so the
+   * desktop's emerald dot reads the same watermark the phone just moved. Nothing is carried in the
+   * options document — this is session state, not layout.
+   */
+  markRead(id: string, profile?: string): Promise<void>;
   /** 0.9.0 D — `Session ▸ Branch`: a new session that continues this transcript. */
   branch(id: string, profile?: string): Promise<HermesSession | null>;
   /**
@@ -409,9 +418,38 @@ export function clearDraftSession(id: string): void {
   draftSessions.delete(String(id ?? ''));
 }
 
+/**
+ * 0.14.2 W1 — the MINT registry: stored key → the runtime session id `session.create` also returned.
+ *
+ * Why it has to exist. `session.create` answers TWO identities (`tui_gateway/methods_session.py:477`):
+ * `session_id` (runtime, what every session-scoped RPC is keyed by) and `stored_session_id` (the key
+ * the roster lists and every REST route resolves). They are not interchangeable, and only the STORED
+ * one survives a page: `GET /api/sessions/{runtime_id}` answers `404 Session not found` for the life
+ * of the process — which is exactly what the thread screen did with the id it had just minted, so a
+ * brand-new chat opened onto an error card and a finished turn never painted.
+ *
+ * The thread screen holds a DIFFERENT `Backend` object than the roster that minted the id
+ * (`useBackend()` is memoised per component), so a per-instance lease map can never carry this. It is
+ * module-level for the same reason `draftSessions` is, and it lives beside it for the same reason:
+ * placement follows the mint.
+ *
+ * Lifecycle: written once per create, read by `leaseFor`, never cleared — a stored key names one
+ * session forever, and the runtime id either stays valid or is replaced by a resume, which adopts into
+ * the per-instance `leases` map (the one writer) and wins from then on.
+ */
+const mintedLeases = new Map<string, string>();
+
+/** Remember the runtime id the gateway minted alongside a stored key. */
+export function rememberMintedLease(stored: string, runtime: string): void {
+  const key = String(stored ?? '');
+  const live = String(runtime ?? '');
+  if (key && live) mintedLeases.set(key, live);
+}
+
 /** Test seam: the registry is module-level, so a test needs a clean slate. */
 export function __resetDraftSessions(): void {
   draftSessions.clear();
+  mintedLeases.clear();
 }
 
 function createDashboardBackend(settings: Settings): Backend {
@@ -489,10 +527,12 @@ function createDashboardBackend(settings: Settings): Backend {
   /** Stored key → the resume in flight. See `singleFlightResume`: a hazard to serialise. */
   const inFlightResumes = new Map<string, Promise<string>>();
 
-  /** The id every session-scoped RPC sends: the adopted lease when there is one, else the stored key. */
+  /** The id every session-scoped RPC sends: the adopted lease when there is one, the runtime id this
+   *  app's own mint answered next (0.14.2 W1 — a stored key's first turn has no resident runtime to
+   *  resume yet), else the stored key. */
   const leaseFor = (stored: string): string => {
     const key = String(stored ?? '');
-    return leases.get(key) ?? key;
+    return leases.get(key) ?? mintedLeases.get(key) ?? key;
   };
 
   /**
@@ -510,7 +550,10 @@ function createDashboardBackend(settings: Settings): Backend {
     const seen = String(eventSessionId ?? '');
     if (!seen) return true;
     const key = String(stored ?? '');
-    return seen === key || seen === leases.get(key);
+    // `leaseFor`, not `leases.get`: a freshly minted session's frames arrive under the runtime id this
+    // app was answered (0.14.2 W1) before any resume has adopted a lease — filtering on the stored key
+    // alone would drop every frame of the very turn that was just typed.
+    return seen === key || seen === leaseFor(key);
   };
 
   /**
@@ -713,6 +756,11 @@ function createDashboardBackend(settings: Settings): Backend {
       await client.patchFlags(id, { unread: true }, profile);
     },
 
+    /** 0.15.0 — mark read: the core stamps `last_read_at = now` for the whole lineage. */
+    async markRead(id, profile = '') {
+      await client.patchFlags(id, { unread: false }, profile);
+    },
+
     /**
      * 0.9.0 G — `image.attach_bytes` over the WS channel the app already speaks. Reply is
      * `{attached, path, count, bytes, …}` (`tui_gateway/methods_prompt.py:849-877`).
@@ -847,8 +895,27 @@ function createDashboardBackend(settings: Settings): Backend {
       if (title.trim()) params.title = title.trim();
       if (asked) params.profile = asked;
       const result = await live.rpc<Record<string, unknown>>('session.create', params);
-      const id = String(result.session_id ?? result.id ?? '');
+      /**
+       * 0.14.2 W1 — the STORED key is the id, not the runtime one.
+       *
+       * The gateway answers both. `session_id` is the runtime session every session-scoped RPC is
+       * keyed by; `stored_session_id` is the key the roster lists and the only id the REST transcript
+       * route can resolve. Opening the thread on the runtime id guaranteed a `404 Session not found`
+       * on the first read — a new chat that could not show its own first answer.
+       *
+       * The runtime id is not discarded: it is the LEASE, remembered module-wide (see
+       * `rememberMintedLease`) so the thread's own Backend instance — a different object, and the one
+       * that sends `prompt.submit` — names it on the wire. Without it the first turn would be submitted
+       * against a stored key the gateway has no runtime for, and the row does not exist yet to resume.
+       *
+       * An older gateway answers only `session_id`: that is what gets used, and the draft mark below
+       * still covers the window in which the row is not yet written.
+       */
+      const runtime = String(result.session_id ?? result.id ?? '');
+      const stored = typeof result.stored_session_id === 'string' ? result.stored_session_id.trim() : '';
+      const id = stored || runtime;
       if (!id) throw new ApiError(t.errors.server(500, t.errors.sessionNoId), { kind: 'http', status: 500 });
+      if (stored && runtime) rememberMintedLease(stored, runtime);
       // 0.13.0 W3 — the id is REAL to this app and not yet real to the gateway. Mark it a draft, so a
       // 404 on the first read renders an empty thread instead of an error card. Cleared by the thread
       // screen on the first successful read or submit.
@@ -1310,6 +1377,13 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
     },
 
     markUnread() {
+      return Promise.reject(
+        new ApiError(t.errors.server(501, t.errors.flagsUnsupported), { kind: 'http', status: 501 }),
+      );
+    },
+
+    /** 0.15.0 — same surface, same 501: the RPC gateway has no flag write. */
+    markRead() {
       return Promise.reject(
         new ApiError(t.errors.server(501, t.errors.flagsUnsupported), { kind: 'http', status: 501 }),
       );

@@ -14,6 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import type { MessageHit, ProfileInfo } from '../api/backend';
@@ -65,6 +66,7 @@ import {
   sessionGroupBlocks,
   toggleGroupCollapsed,
 } from '../logic/sessionGroups';
+import { linksFor, markFor } from '../logic/aproposMarks';
 import { profileSlug } from './plusMenu';
 import { profileEchoDisagreement } from '../logic/profileEcho';
 import { loadLastSeen, saveLastSeen } from '../settingsStore';
@@ -90,12 +92,12 @@ import { useSettings } from '../SettingsContext';
 export type RosterListRow =
   | { kind: 'section'; key: string; id: string; name: string; count: number; collapsed: boolean; implicit: boolean }
   | { kind: 'profile'; key: string; row: RosterProfileRow }
-  | { kind: 'session'; key: string; model: SessionRowModel; automatic: boolean }
+  | { kind: 'session'; key: string; model: SessionRowModel; automatic: boolean; mark: '' | '◆' | '↳' }
   /**
    * 0.9.0 C — a user-authored SESSION group heading inside an expanded profile. A different noun
    * from `section` (which holds profiles), and the two are never collapsed into one.
    */
-  | { kind: 'session-group'; key: string; profile: string; id: string; name: string; count: number; collapsed: boolean }
+  | { kind: 'session-group'; key: string; profile: string; id: string; name: string; count: number; collapsed: boolean; color: string | null }
   | { kind: 'empty'; key: string; id: string; name: string };
 
 const SEARCH_DEBOUNCE_MS = 320;
@@ -165,6 +167,21 @@ export function useRoster() {
         return next;
       }),
   });
+
+  /**
+   * 0.15.1 — RE-READ ON FOREGROUND.
+   *
+   * The sync had no read-back path at all: an edit made at the desk (a group renamed, coloured or
+   * created) reached the phone only on a cold start, so "I made a group and it is not on the phone"
+   * was the expected behaviour of an app that was already running. Coming back to the foreground is
+   * the moment he is about to look at it.
+   */
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void sync.current?.refresh().catch(() => undefined);
+    });
+    return () => subscription.remove();
+  }, [sync]);
 
   /**
    * 0.9.0 I — the PORTABLE half of the settings, through the document Phase A built (goal §5's
@@ -411,6 +428,8 @@ export function useRoster() {
          */
         const byId = new Map(sessions.map((session) => [session.id, session]));
         const blocks = sessionGroupBlocks(sessions.map((session) => session.id), prefs.sessionGroups, row.name);
+        /** 0.15.0 — the adopted Apropos document, for this profile only. */
+        const links = linksFor(prefs.apropos, row.name);
         for (const block of blocks) {
           if (block.group) {
             out.push({
@@ -421,24 +440,38 @@ export function useRoster() {
               name: block.name,
               count: block.sessionIds.length,
               collapsed: block.collapsed,
+              color: block.group.color,
             });
             if (block.collapsed) continue;
           }
           for (const sessionId of block.sessionIds) {
             const session = byId.get(sessionId);
             if (!session) continue;
-            out.push({ kind: 'session', key: `session:${session.profile}:${session.id}`, model: session, automatic: false });
+            out.push({
+              kind: 'session',
+              key: `session:${session.profile}:${session.id}`,
+              model: session,
+              automatic: false,
+              // Derived from the block's own group + the adopted links, never from a stored flag: a
+              // session the pane dragged into an Apropos group earns its diamond with nothing to set.
+              mark: markFor({
+                sessionId: session.id,
+                groupId: block.group ? block.group.id : '',
+                aproposGroup: block.group ? block.group.apropos === true : false,
+                links,
+              }),
+            });
           }
         }
         if (!searching && row.automatic.length) {
           for (const run of sessionRowModels(row.automatic, allSessions, prefs.colours)) {
-            out.push({ kind: 'session', key: `run:${run.profile}:${run.id}`, model: run, automatic: true });
+            out.push({ kind: 'session', key: `run:${run.profile}:${run.id}`, model: run, automatic: true, mark: '' });
           }
         }
       }
     }
     return out;
-  }, [allSessions, groups, prefs.colours, prefs.sections, prefs.sessionGroups, query, typesAllOff]);
+  }, [allSessions, groups, prefs.apropos, prefs.colours, prefs.sections, prefs.sessionGroups, query, typesAllOff]);
 
   // ── actions ─────────────────────────────────────────────────────────────────
   const openSession = useCallback(

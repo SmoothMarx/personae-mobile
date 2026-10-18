@@ -12,6 +12,7 @@
  */
 
 import { t } from './i18n';
+import { DEFAULT_MESSAGE_VISIBILITY, type MessageVisibility } from './logic/messageVisibility';
 import type { RouteCandidate } from './routes';
 
 /**
@@ -159,6 +160,16 @@ export type Settings = {
   // ── checkpoint notifications (0.8.0 H) ──────────────────────────────────────
   notifications: NotifySettings;
 
+  // ── which message kinds the thread paints (0.14.3) ─────────────────────────
+  /**
+   * Pedro, 2026-10-18: a Settings page choosing which messages are shown — thinking and tool calls on
+   * one side, compaction and status rows on the other. Device-local (his call: *"Per phone — each
+   * device decides"*), so it never rides the preference document to another device.
+   *
+   * The rule and its defaults live in `logic/messageVisibility.ts`; this field only carries them.
+   */
+  messageVisibility: MessageVisibility;
+
   // ── the microphone's gesture (0.11.0 R3) ────────────────────────────────────
   /** How the mic button works on this phone: tap to start/stop, or hold to record. Device-local. */
   micMode: MicMode;
@@ -206,6 +217,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sessionTypes: DEFAULT_SESSION_TYPES,
   // 0.8.0 H: off until the user asks — nothing polls and no permission is requested until then.
   notifications: DEFAULT_NOTIFY,
+  // 0.14.3: exactly what the app paints today — scaffolding has always been dropped.
+  messageVisibility: DEFAULT_MESSAGE_VISIBILITY,
   // 0.11.0 R3: the behaviour the user asked for is the default (a tap in 'hold' mode is a refusal).
   micMode: DEFAULT_MIC_MODE,
   everReachedGateway: false,

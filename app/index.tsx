@@ -425,6 +425,7 @@ export default function RosterScreen() {
           <SessionGroupHeader
             name={item.name}
             count={item.count}
+            color={item.color}
             collapsed={item.collapsed}
             onToggle={() => roster.sessionGroupActions.toggle(item.profile, item.id)}
             onMenu={() =>
@@ -462,6 +463,7 @@ export default function RosterScreen() {
         <SessionRow
           model={item.model}
           automatic={item.automatic}
+          mark={item.mark}
           surface={settings.surface}
           open={isOpen(swipe, rowKey)}
           armed={isArmed(swipe, rowKey)}
@@ -1182,7 +1184,11 @@ export default function RosterScreen() {
             ? t.roster.groups.create
             : prompt === 'new-profile'
               ? t.plus.create
-              : t.roster.menu.rename
+              : /* 0.14.2 W1 — a CREATE is not a rename: this sheet's button said "Rename…" for every
+                 *  new session it opened. */
+                prompt === 'new-session'
+                ? t.roster.menu.newSession
+                : t.roster.menu.rename
         }
         onClose={() => {
           setPrompt('none');

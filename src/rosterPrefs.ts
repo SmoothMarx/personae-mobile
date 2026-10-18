@@ -25,11 +25,14 @@ import {
 } from './logic/sessionGroups';
 import { storeGet, storeSet } from './storage';
 import type { ColourModel } from './logic/rosterFeed';
+import { normalizeApropos, type AproposModel } from './logic/aproposMarks';
 
 export const EXPANDED_STORE_KEY = 'personae.expanded.v1';
 export const HIDDEN_STORE_KEY = 'personae.hidden.v1';
 export const COLOURS_STORE_KEY = 'personae.colours.v1';
 export const LABELS_STORE_KEY = 'personae.labels.v1';
+/** Adopted from the desktop's `apropos-v1`; cached so the marks survive a cold start offline. */
+export const APROPOS_STORE_KEY = 'personae.apropos.v1';
 
 /**
  * The palette. A fixed set (never a free colour picker): the plugin validates against its own
@@ -52,6 +55,13 @@ export type RosterPrefs = {
   /** Only OPEN profiles are stored: closed is the default (plugin.js:301-316). */
   expanded: Record<string, true>;
   hidden: string[];
+  /**
+   * Apropos LINKS, adopted from the desktop through `apropos-v1` and never written back.
+   *
+   * The phone cannot create a link (no `apropos.*` RPC), so this is a read model: it exists so a row
+   * can draw ◆ (member of an Apropos group) or ↳ (generated child) the way the pane does.
+   */
+  apropos: AproposModel;
   colours: ColourModel;
   /**
    * A phone-local display name per profile.
@@ -79,6 +89,7 @@ export const EMPTY_PREFS: RosterPrefs = {
   colours: { profiles: {}, sessions: {}, groups: {} },
   labels: {},
   sessionGroups: {},
+  apropos: {},
 };
 
 /**
@@ -159,13 +170,14 @@ export function normalizeLabels(value: unknown): Record<string, string> {
 
 /** One read of every key. A corrupt blob degrades to the default rather than crashing the roster. */
 export async function loadRosterPrefs(): Promise<RosterPrefs> {
-  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw] = await Promise.all([
+  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw, aproposRaw] = await Promise.all([
     storeGet(SECTIONS_STORE_KEY),
     storeGet(EXPANDED_STORE_KEY),
     storeGet(HIDDEN_STORE_KEY),
     storeGet(COLOURS_STORE_KEY),
     storeGet(LABELS_STORE_KEY),
     storeGet(SESSION_GROUPS_STORE_KEY),
+    storeGet(APROPOS_STORE_KEY),
   ]);
   return {
     sections: parse(sectionsRaw, EMPTY_PREFS.sections, normalizeSections),
@@ -175,6 +187,8 @@ export async function loadRosterPrefs(): Promise<RosterPrefs> {
     labels: parse(labelsRaw, {}, normalizeLabels),
     // A 0.8.0 install has no such key at all and loads as "no groups", which renders the flat list.
     sessionGroups: parse(groupsRaw, {}, normalizeSessionGroups),
+    // Adopted, never authored: a 0.14.x install has no links and loads as "none", which marks nothing.
+    apropos: parse(aproposRaw, {}, normalizeApropos),
   };
 }
 
@@ -187,6 +201,7 @@ export async function saveRosterPrefs(prefs: RosterPrefs): Promise<void> {
     storeSet(COLOURS_STORE_KEY, JSON.stringify(prefs.colours)),
     storeSet(LABELS_STORE_KEY, JSON.stringify(prefs.labels)),
     storeSet(SESSION_GROUPS_STORE_KEY, JSON.stringify(prefs.sessionGroups)),
+    storeSet(APROPOS_STORE_KEY, JSON.stringify(prefs.apropos)),
   ]);
 }
 

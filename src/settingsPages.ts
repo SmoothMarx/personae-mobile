@@ -23,7 +23,7 @@
 import { t } from './i18n';
 import { type AppVersion, type AppVersionDetail, versionDetails, versionLabel } from './logic/appVersion';
 
-export type SettingsPageId = 'index' | 'agent' | 'notifications' | 'gateway' | 'advanced';
+export type SettingsPageId = 'index' | 'agent' | 'notifications' | 'gateway' | 'advanced' | 'messages';
 
 /** What happens to this row's settings when the other client edits theirs. */
 export type PreferenceScope = 'portable' | 'device-local' | 'mixed';
@@ -32,8 +32,18 @@ export type PreferenceScope = 'portable' | 'device-local' | 'mixed';
  * The string-table keys a page's title and help sentence live under (`t.settings.pages.*`). Kept as
  * literal unions so the table is indexed statically — a typo is a compile error, not a blank row.
  */
-export type SettingsPageTitleKey = 'agentTitle' | 'notificationsTitle' | 'gatewayTitle' | 'advancedTitle';
-export type SettingsPageHelpKey = 'agentHelp' | 'notificationsHelp' | 'gatewayHelp' | 'advancedHelp';
+export type SettingsPageTitleKey =
+  | 'agentTitle'
+  | 'notificationsTitle'
+  | 'gatewayTitle'
+  | 'advancedTitle'
+  | 'messagesTitle';
+export type SettingsPageHelpKey =
+  | 'agentHelp'
+  | 'notificationsHelp'
+  | 'gatewayHelp'
+  | 'advancedHelp'
+  | 'messagesHelp';
 
 export type SettingsPageRow = {
   /** The sub-page this row opens. `index` is the page you are already on. */
@@ -96,6 +106,19 @@ export const SETTINGS_PAGE_ROWS: readonly SettingsPageRow[] = [
     id: 'gateway',
     title: 'gatewayTitle',
     help: 'gatewayHelp',
+    sibling: false,
+    scope: 'device-local',
+    always: true,
+  },
+  /**
+   * 0.14.3 — Pedro, 2026-10-18: *"let's create a page in the settings menu where the user can choose
+   * which messages are shown in the app"*. DEVICE-LOCAL: *"Per phone — each device decides"*. It sits
+   * last because it is about reading, not about connecting or the agent's behaviour.
+   */
+  {
+    id: 'messages',
+    title: 'messagesTitle',
+    help: 'messagesHelp',
     sibling: false,
     scope: 'device-local',
     always: true,
@@ -340,6 +363,7 @@ export const SETTINGS_PAGE_PARENT: Record<SettingsPageId, SettingsPageId | null>
   notifications: 'index',
   gateway: 'index',
   advanced: 'gateway',
+  messages: 'index',
 };
 
 /** The page a back tap goes to, or `null` when it leaves Settings for the roster. */

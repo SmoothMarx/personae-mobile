@@ -283,6 +283,16 @@ export function createMockDashboard(options = {}) {
   let seq = 0;
   /** 0.13.0 W3 — how many sessions the socket-mint handed out (the draft registry's own witness). */
   let mintedSessions = 0;
+  /**
+   * 0.14.2 W1 — every socket-mint's TWO ids, and whether its row exists yet.
+   *
+   * The real `session.create` answers `session_id` (runtime) AND `stored_session_id` (the key every
+   * REST route resolves), and deliberately persists NO row until the first prompt
+   * (`methods_session.py:445-451`: "No DB row here (drafts left 'Untitled' litter)"). The mock answered
+   * only the runtime id, which is why the app could open a new chat on an id the REST layer can never
+   * resolve and no check could see it: the mock had no stored id to be wrong about.
+   */
+  const mintedRows = new Map(); // stored key -> { runtime, persisted }
   /** 0.14.0 W1 — how many runtime leases `session.resume` has minted. */
   let resumeSeq = 0;
   const events = []; // what the fake dispatch emitted, for assertions
@@ -349,6 +359,10 @@ export function createMockDashboard(options = {}) {
     }
     if (method === 'prompt.submit') {
       const sessionId = String(params.session_id ?? '');
+      // 0.14.2 W1 — the first prompt is what writes the stored row; the key stops 404-ing from here.
+      for (const row of mintedRows.values()) {
+        if (row.runtime === sessionId) row.persisted = true;
+      }
       if (config.submitRefusal) {
         socket.write(
           encodeFrame(
@@ -422,10 +436,14 @@ export function createMockDashboard(options = {}) {
     if (method === 'session.create') {
       mintedSessions += 1;
       const newSessionId = `sess-new-${mintedSessions}`;
+      // The stored key looks like the real one (`YYYYMMDD_HHMMSS_xxxxxx`); deterministic here so a
+      // check can name it. `persisted: false` is the real gateway's lazy row.
+      const storedSessionId = `20260101_0000${String(mintedSessions).padStart(2, '0')}_mint${mintedSessions}`;
+      mintedRows.set(storedSessionId, { runtime: newSessionId, persisted: false });
       const builtUnder = config.createProfileEcho ?? String(params.profile || 'default');
       socket.write(
         encodeFrame(
-          `${JSON.stringify({ jsonrpc: '2.0', id, result: { session_id: newSessionId, title: String(params.title || ''), profile_name: builtUnder } })}\n`,
+          `${JSON.stringify({ jsonrpc: '2.0', id, result: { session_id: newSessionId, stored_session_id: storedSessionId, title: String(params.title || ''), profile_name: builtUnder } })}\n`,
         ),
       );
       return;
@@ -795,8 +813,11 @@ export function createMockDashboard(options = {}) {
       if (detailMatch && req.method === 'GET') {
         const id = decodeURIComponent(detailMatch[1]);
         const found = sessions.find((s) => s.id === id);
-        if (!found) return json(404, { detail: `Session not found: ${id}` });
-        return json(200, found);
+        if (found) return json(200, found);
+        // 0.14.2 W1 — the title read the thread screen makes for its own minted key.
+        const minted = mintedRows.get(id);
+        if (minted?.persisted) return json(200, { id, title: '', archived: false, message_count: 0 });
+        return json(404, { detail: `Session not found: ${id}` });
       }
 
       if (detailMatch && req.method === 'PATCH') {
@@ -830,7 +851,11 @@ export function createMockDashboard(options = {}) {
       const messagesMatch = path.match(/^\/api\/sessions\/([^/]+)\/messages$/);
       if (messagesMatch && req.method === 'GET') {
         const sessionId = decodeURIComponent(messagesMatch[1]);
-        if (!sessions.some((s) => s.id === sessionId)) return json(404, { detail: `Session not found: ${sessionId}` });
+        // 0.14.2 W1 — a minted stored key answers 404 until the first prompt wrote its row, exactly
+        // what the draft registry exists to absorb.
+        const minted = mintedRows.get(sessionId);
+        if (minted && !minted.persisted) return json(404, { detail: `Session not found: ${sessionId}` });
+        if (!minted && !sessions.some((s) => s.id === sessionId)) return json(404, { detail: `Session not found: ${sessionId}` });
         const messages = messagesFor(sessionId);
         return json(200, {
           session_id: sessionId,

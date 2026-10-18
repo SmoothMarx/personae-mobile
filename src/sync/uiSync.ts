@@ -23,8 +23,30 @@
  * Pure + injected (remote, meta store, timers), so tests/run.ts drives it with fakes.
  */
 
-export const SYNC_KEYS = ['sections-v1', 'session-colors-v1', 'session-groups-v1'] as const;
+export const SYNC_KEYS = [
+  'sections-v1',
+  'session-colors-v1',
+  'session-groups-v1',
+  // NOTE (0.15.0): `hidden-v1` is NOT here yet. The phone stores hide as a flat `string[]` and the
+  // desktop document is per-profile; adopting it before the shape is confirmed would either drop the
+  // phone's list or write a guessed document over the pane's. It gets its own increment with the shape
+  // read off the pane's writer, not inferred. (Pedro: hide SHOULD sync — this is sequencing, not a no.)
+  'apropos-v1',
+] as const;
 export type SyncKey = (typeof SYNC_KEYS)[number];
+
+/**
+ * Keys the phone ADOPTS but must never WRITE.
+ *
+ * `apropos-v1` describes work the phone cannot do: there is no `apropos.*` method on the gateway, so
+ * the roster's Apropos verbs are present-but-disabled. A client that cannot author a document must not
+ * be allowed to overwrite one — the desktop's links would be replaced by the phone's empty reading of
+ * them. Adoption only: the value is applied to prefs, and `buildPut` refuses to emit it.
+ */
+export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['apropos-v1']);
+
+/** The keys a push may carry. Everything else is adopt-only. */
+export const WRITABLE_KEYS = SYNC_KEYS.filter((key) => !READ_ONLY_KEYS.has(key));
 export type Obj = Record<string, unknown>;
 
 export type StateView = { version?: number; keys?: Record<string, { value?: Obj; rev?: number; updated_at?: string }> };
@@ -38,6 +60,8 @@ export type SyncMeta = { revs: Partial<Record<SyncKey, number>>; serverRevs: Par
 export const EMPTY_META: SyncMeta = { revs: {}, serverRevs: {}, seeded: {}, pushed: {}, dirty: {} };
 
 export type SyncDeps = {
+  /** What the phone's prefs hold right now — the only honest answer to "is it already applied?". */
+  local?: () => Partial<Record<SyncKey, Obj>>;
   remote: Remote;
   loadMeta(): Promise<SyncMeta | null>;
   saveMeta(meta: SyncMeta): Promise<void>;
@@ -61,7 +85,8 @@ export function nextRev(meta: SyncMeta, key: SyncKey): number {
 /** The PUT for the dirty keys (also bumps + records the revs). Exported for the tests. */
 export function buildPut(meta: SyncMeta): PutBody | null {
   const body: PutBody = { keys: {}, tombstones: [] };
-  for (const key of SYNC_KEYS) {
+  for (const key of WRITABLE_KEYS) {
+    if (READ_ONLY_KEYS.has(key)) continue; // belt and braces: adoption never becomes authorship
     const value = meta.dirty[key];
     if (!value) continue;
     const rev = nextRev(meta, key);
@@ -84,6 +109,8 @@ export function createUiSync(deps: SyncDeps) {
   let backoff = 0;
   let inFlight = false;
   let started = false;
+  /** What this session has already handed to `onRemote` — NOT persisted, deliberately (see `absorb`). */
+  const applied: Partial<Record<SyncKey, Obj>> = {};
 
   function structuredCloneish<T>(v: T): T {
     return JSON.parse(JSON.stringify(v)) as T;
@@ -98,17 +125,36 @@ export function createUiSync(deps: SyncDeps) {
     }, ms);
   }
 
-  /** Adopt the server's value for keys we are not editing; remember its rev either way. */
+  /**
+   * Adopt the server's value for keys we are not editing; remember its rev either way.
+   *
+   * THE COMPARISON IS AGAINST THE PHONE'S OWN PREFS, NOT AGAINST `pushed` (fixed in 0.15.1).
+   *
+   * `pushed` records what the SERVER holds, so comparing the server to it answers "did the server
+   * change?" — never "is the phone showing this?". The two are the same only while the local write
+   * always lands, and it does not: an app killed between the callback and `saveRosterPrefs`, a cleared
+   * store, or a build that predates a key all leave `pushed` ahead of the screen. The result was a key
+   * that could never be adopted again — measured on the Pixel 8 on 2026-10-18: `apropos-v1` (new, no
+   * `pushed` record) arrived and drew its ↳, while `session-groups-v1` (adopted once, long ago) never
+   * reappeared, so a coloured group on the desktop stayed invisible on the phone forever.
+   */
   function absorb(view: StateView | null, sent?: PutBody) {
+    const local = deps.local?.() ?? {};
     for (const key of SYNC_KEYS) {
       const slot = view?.keys?.[key];
       if (!slot || !isObj(slot.value)) continue;
       meta.serverRevs[key] = Math.max(meta.serverRevs[key] ?? 0, Number(slot.rev ?? 0));
       if (meta.dirty[key]) continue; // a local edit is pending: it will win by rev
-      const known = meta.pushed[key];
       meta.pushed[key] = slot.value;
       const sentValue = sent?.keys[key]?.value;
-      if (!same(slot.value, sentValue ?? known)) deps.onRemote(key, slot.value);
+      // Already what this phone is showing, or exactly what we just sent: nothing to apply.
+      if (same(slot.value, sentValue)) continue;
+      if (local[key] && same(slot.value, local[key])) continue;
+      // Handed this exact value to the app already in this session: a foreground read must not
+      // re-save identical prefs on every resume.
+      if (applied[key] && same(slot.value, applied[key])) continue;
+      applied[key] = slot.value;
+      deps.onRemote(key, slot.value);
     }
   }
 
@@ -197,8 +243,35 @@ export function createUiSync(deps: SyncDeps) {
     }
   }
 
+  /**
+   * One GET, applied through the same absorb the start path uses.
+   *
+   * The sync had no read-back at all: a group renamed, coloured or created on the desktop reached the
+   * phone only on the next cold start. The roster calls this when the app returns to the foreground,
+   * so an edit made at the desk is on the phone by the time he looks at it.
+   */
+  async function refresh(): Promise<SyncStatus> {
+    if (status === 'unsupported') return status;
+    try {
+      const view = await deps.remote.get();
+      if (view === null) {
+        status = 'unsupported';
+        return status;
+      }
+      absorb(view);
+      status = 'synced';
+      backoff = 0;
+    } catch {
+      status = 'offline';
+    }
+    await deps.saveMeta(meta).catch(() => undefined);
+    return status;
+  }
+
   return {
     start,
+    /** Re-read the shared document (foreground). Adopts whatever the desk changed. */
+    refresh,
     noteLocal,
     flush,
     /** Reconnect / foreground: retry now. */

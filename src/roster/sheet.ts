@@ -13,6 +13,7 @@
 
 import { space } from '../theme';
 
+
 /** The padding the sheet has always had, plus whatever the device reserves below it. */
 export function sheetPadding(insets: { bottom?: number | null } | null | undefined): number {
   const bottom =
@@ -55,3 +56,5 @@ export function sheetHeightFraction(viewportHeight: unknown): number {
 export function sheetMaxHeight(viewportHeight: unknown): `${number}%` {
   return `${Math.round(sheetHeightFraction(viewportHeight) * 100)}%`;
 }
+
+

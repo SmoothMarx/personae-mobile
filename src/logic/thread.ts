@@ -20,6 +20,12 @@
 
 import type { HermesMessage } from '../api/client';
 import { parseMessageContent, type InboundAttachment } from './attachments';
+import {
+  DEFAULT_MESSAGE_VISIBILITY,
+  type MessageVisibility,
+  messageVisible,
+  visibleUnder,
+} from './messageVisibility';
 import { toMillis } from '../format';
 import { t } from '../i18n';
 
@@ -223,14 +229,19 @@ function textOf(message: HermesMessage): string {
 }
 
 /** A contiguous stretch of tool/reasoning activity between two visible bubbles. */
-function flushRun(run: HermesMessage[], items: ThreadItem[], runIndex: number): void {
+function flushRun(
+  run: HermesMessage[],
+  items: ThreadItem[],
+  runIndex: number,
+  visibility: MessageVisibility,
+): void {
   if (!run.length) return;
   const reasoning = run
     .map((message) => reasoningText(message))
     .filter(Boolean)
     .join('\n\n')
     .trim();
-  if (reasoning) {
+  if (reasoning && visibleUnder('reasoning', visibility)) {
     items.push({ kind: 'reasoning', key: `reasoning-${runIndex}`, text: truncate(reasoning, RESULT_LIMIT) });
   }
 
@@ -267,7 +278,7 @@ function flushRun(run: HermesMessage[], items: ThreadItem[], runIndex: number): 
     });
   }
 
-  if (calls.length) {
+  if (calls.length && visibleUnder('tools', visibility)) {
     const names: string[] = [];
     for (const call of calls) if (call.name && !names.includes(call.name)) names.push(call.name);
     items.push({ kind: 'tools', key: `tools-${runIndex}`, count: calls.length, names, calls });
@@ -280,13 +291,19 @@ function flushRun(run: HermesMessage[], items: ThreadItem[], runIndex: number): 
  * payloads. Items that only exist as scaffolding (`display_kind === 'hidden'`) are dropped before
  * anything is joined, so they can neither render nor masquerade as a tool result.
  */
-export function buildItems(messages: HermesMessage[]): ThreadItem[] {
+export function buildItems(
+  messages: HermesMessage[],
+  visibility: MessageVisibility = DEFAULT_MESSAGE_VISIBILITY,
+): ThreadItem[] {
   const items: ThreadItem[] = [];
   let run: HermesMessage[] = [];
   let runIndex = 0;
   let messageIndex = 0;
 
-  const visible = sortMessages(messages).filter((message) => message.display_kind !== 'hidden');
+  // 0.14.3 — the ONE place a stored message becomes a row, so the Messages switches live here and
+  // every screen inherits them. A row the user switched off is dropped BEFORE anything is joined, so
+  // it can never smuggle itself into a run or a bubble.
+  const visible = sortMessages(messages).filter((message) => messageVisible(message, visibility));
 
   for (const message of visible) {
     if (isToolMessage(message) || isReasoningMessage(message)) {
@@ -295,7 +312,7 @@ export function buildItems(messages: HermesMessage[]): ThreadItem[] {
       // row is not prose — its content IS the result — so it never becomes a bubble.
       const text = textOf(message);
       if (message.role !== 'tool' && text.trim() && isToolMessage(message)) {
-        flushRun(run, items, runIndex);
+        flushRun(run, items, runIndex, visibility);
         if (run.length) runIndex += 1;
         run = [];
         const carried = parseMessageContent(message.content);
@@ -312,7 +329,7 @@ export function buildItems(messages: HermesMessage[]): ThreadItem[] {
       run.push(message);
       continue;
     }
-    flushRun(run, items, runIndex);
+    flushRun(run, items, runIndex, visibility);
     if (run.length) runIndex += 1;
     run = [];
     const text = textOf(message);
@@ -330,7 +347,7 @@ export function buildItems(messages: HermesMessage[]): ThreadItem[] {
     });
     messageIndex += 1;
   }
-  flushRun(run, items, runIndex);
+  flushRun(run, items, runIndex, visibility);
   return items;
 }
 

@@ -7,8 +7,8 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Image, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, Image, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { t } from '../i18n';
 import { AVATAR_SIZE } from '../logic/avatars';
@@ -181,6 +181,15 @@ export function SectionHeader(props: {
 export function SessionGroupHeader(props: {
   name: string;
   count: number;
+  /**
+   * 0.15.1 — the group's colour, as the pane stores it (`hsl(...)`), or null.
+   *
+   * Carried since 0.9.0 C and never painted: a group you coloured at the desk arrived colourless on the
+   * phone, which is exactly how "my coloured group is not showing up" reads. It colours a bullet beside
+   * the name (the heading's own text stays the theme's, so a dark swatch cannot make the name
+   * unreadable) and the count keeps its muted tone.
+   */
+  color?: string | null;
   collapsed: boolean;
   onToggle: () => void;
   onMenu: () => void;
@@ -195,6 +204,7 @@ export function SessionGroupHeader(props: {
         style={({ pressed }) => [styles.sectionToggle, pressed && styles.pressed]}
       >
         <Ionicons name={props.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
+        {props.color ? <View style={[styles.groupSwatch, { backgroundColor: props.color }]} /> : null}
         <Text style={styles.sessionGroupName} numberOfLines={1}>
           {props.name}
         </Text>
@@ -312,6 +322,13 @@ export function SessionRow(props: {
   onConfirmDelete: () => void;
   onOpen: () => void;
   onMenu: () => void;
+  /**
+   * 0.15.0 — the Apropos mark: '◆' (member of an Apropos group) or '↳' (generated child).
+   *
+   * A CHARACTER, not an icon font: the pane draws the same two glyphs, and a character cannot fail to
+   * load on a device that has never seen the icon set. Empty means "plain session".
+   */
+  mark?: '' | '◆' | '↳';
   /** 0.9.0 E — the multiselect MODE: while it is on, a tap ticks instead of opening. */
   selecting?: boolean;
   ticked?: boolean;
@@ -464,6 +481,7 @@ export function SessionRow(props: {
           </View>
           <View style={styles.sessionText}>
             <Text style={styles.sessionTitle} numberOfLines={1}>
+              {props.mark ? <Text style={styles.sessionMark}>{props.mark} </Text> : null}
               {model.title}
             </Text>
             {model.preview ? (
@@ -573,8 +591,26 @@ export function ActionSheet(props: {
    * landscape height leaves almost nothing to scroll in, so a short viewport gets more of itself.
    */
   const { height: viewportHeight } = useWindowDimensions();
+  /**
+   * 0.14.3 — a sheet is its own window, so `adjustResize` never reaches it: without this the keyboard
+   * covers the sheet's last rows and its buttons (measured on the Pixel 8: buttons at y 2198-2303 with
+   * the keyboard on top of them). Lifted by the keyboard's own reported height, capped so a short
+   * landscape viewport still scrolls.
+   */
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      /* 0.14.5 — a Modal is its own window, and the IME attaches to THAT window: the `Keyboard`
+         events the app's own window emits never fire for it (measured: the sheet stayed at
+         y 1927-2400, untouched, with the keyboard over the field). These two flags let the dialog
+         window take the keyboard insets, which is what makes KeyboardAvoidingView work here. */
+      statusBarTranslucent
+      navigationBarTranslucent
+    >
+      <KeyboardAvoidingView style={styles.sheetWindow} behavior="padding">
       <Pressable style={styles.sheetBackdrop} onPress={props.onClose} accessibilityRole="button" accessibilityLabel={t.common.close}>
         <Pressable
           style={[styles.sheet, { maxHeight: sheetMaxHeight(viewportHeight), paddingBottom: sheetPadding(insets) }]}
@@ -642,6 +678,7 @@ export function ActionSheet(props: {
           {props.children}
         </Pressable>
       </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -666,8 +703,32 @@ export function PromptSheet(props: {
   const insets = useSafeAreaInsets();
   /** Same live cap as `ActionSheet` — both sheets share `styles.sheet`, so they share the rule. */
   const { height: viewportHeight } = useWindowDimensions();
+  const inputRef = useRef<TextInput>(null);
+  /**
+   * 0.14.5 — raise the keyboard when the sheet OPENS.
+   *
+   * `autoFocus` did not: measured on the Pixel 8 with the rename sheet, `mInputShown=false` until the
+   * field was tapped by hand, so the user met a sheet with no keyboard and had to know to tap it.
+   * The modal's `onShow` is the reliable moment — the dialog window exists by then.
+   */
+  const focusField = useCallback(() => {
+    // `onShow` can fire before the dialog window holds focus, where `focus()` silently does nothing —
+    // so the call is deferred past that handover. Measured: immediate focus left `mInputShown=false`.
+    const timer = setTimeout(() => inputRef.current?.focus(), 250);
+    return () => clearTimeout(timer);
+  }, []);
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      /* 0.14.5 — see ActionSheet: the prompt is the sheet that MUST move, because it focuses a field. */
+      statusBarTranslucent
+      navigationBarTranslucent
+      onShow={() => void focusField()}
+    >
+      <KeyboardAvoidingView style={styles.sheetWindow} behavior="padding">
       <Pressable style={styles.sheetBackdrop} onPress={props.onClose} accessibilityRole="button" accessibilityLabel={t.common.close}>
         <Pressable
           style={[styles.sheet, { maxHeight: sheetMaxHeight(viewportHeight), paddingBottom: sheetPadding(insets) }]}
@@ -675,6 +736,7 @@ export function PromptSheet(props: {
         >
           <Text style={styles.sheetTitle}>{props.title}</Text>
           <TextInput
+            ref={inputRef}
             value={props.value}
             onChangeText={props.onChangeText}
             placeholder={props.placeholder}
@@ -682,6 +744,13 @@ export function PromptSheet(props: {
             style={styles.promptInput}
             autoFocus
             autoCapitalize="sentences"
+            /* 0.14.3 — the keyboard's own Done key submits. Until this the only way out was a button
+               the keyboard could be sitting on top of, which is what happened on the device. */
+            returnKeyType="done"
+            onSubmitEditing={() => {
+              props.onSubmit();
+              Keyboard.dismiss();
+            }}
           />
           <View style={styles.promptActions}>
             <Pressable onPress={props.onSubmit} style={({ pressed }) => [styles.primarySm, pressed && styles.pressed]}>
@@ -693,11 +762,13 @@ export function PromptSheet(props: {
           </View>
         </Pressable>
       </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
+  sheetWindow: { flex: 1 },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: colors.panel,
@@ -884,6 +955,8 @@ const styles = StyleSheet.create({
   sessionText: { flex: 1, gap: 1 },
   /** 0.9.0 E: a ticked row, so the set reads at a glance without a second column. */
   sessionRowTicked: { backgroundColor: colors.panel },
+  groupSwatch: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
+  sessionMark: { color: colors.accent },
   sessionTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
   sessionPreview: { color: colors.muted, fontSize: font.small },
   autoChip: {

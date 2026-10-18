@@ -80,7 +80,14 @@ import {
   shouldProbeAvatar,
 } from '../src/logic/avatars';
 import { threadTitle } from '../src/logic/roster';
-import { PIN_THRESHOLD_PX, distanceFromEnd, isPinned, scrollIntentFor } from '../src/logic/scrollPin';
+import { PIN_THRESHOLD_PX, SCROLL_BUTTON_PX, distanceFromEnd, isPinned, scrollIntentFor, showsScrollButton } from '../src/logic/scrollPin';
+import {
+  DEFAULT_MESSAGE_VISIBILITY,
+  VISIBILITY_SECTIONS,
+  isCompactionContent,
+  messageKindOf,
+  normalizeMessageVisibility,
+} from '../src/logic/messageVisibility';
 import { isLaunchProfileBasename, profileEchoDisagreement } from '../src/logic/profileEcho';
 import { peersPort, peerRoute, peersState, normalizePeers, type PeerRow } from '../src/logic/peers';
 import { isInlineWizard, wizardStepIds, wizardSteps, WIZARD_STEP_IDS } from '../src/connect/wizard';
@@ -284,6 +291,8 @@ import {
 import { showsConnectionBanner, CONNECTION_STRIP_ALWAYS } from '../src/roster/banner';
 import { horizontalInset, isShortViewport, screenInsets } from '../src/insets';
 import { sheetHeightFraction, sheetMaxHeight } from '../src/roster/sheet';
+import { linksFor, markFor, normalizeApropos } from '../src/logic/aproposMarks';
+import { READ_ONLY_KEYS, WRITABLE_KEYS } from '../src/sync/uiSync';
 import { SEARCH_BAR, searchBarMetrics } from '../src/roster/geometry';
 import {
   DEVICE_LOCAL_SETTING_IDS,
@@ -1404,8 +1413,24 @@ test('0.8.0 F: BOTH sheets share the fix, and only the entries scroll', () => {
   //   `style={[styles.sheet, { paddingBottom: sheetPadding(insets) }]}`
   // and now carries the live viewport cap as well. The property under test — one shared style, both
   // sheets — is unchanged; only the shape of the object moved.
-  assert.equal(src.split('style={[styles.sheet, { maxHeight: sheetMaxHeight(viewportHeight), paddingBottom: sheetPadding(insets) }]}').length - 1, 2,
+  // SUPERSEDED AGAIN (0.14.3): the shared style now also subtracts the KEYBOARD (a sheet is its own
+  // window, so `adjustResize` never reaches it — the device showed the buttons under the IME). Same
+  // property: one shared style object, both sheets, arithmetic in the tested module.
+  assert.equal((src.match(/maxHeight: sheetMaxHeight\(viewportHeight\), paddingBottom: sheetPadding\(insets\)/g) ?? []).length, 2,
     'ActionSheet and PromptSheet both take the shared style (inset + live cap)');
+  /**
+   * 0.14.5 — THE KEYBOARD IS LIFTED BY KeyboardAvoidingView, not by hand.
+   *
+   * A Modal is its own window: the `Keyboard` events the app's own window emits never reach it, so the
+   * 0.14.3/0.14.4 manual lift measured 0 and the sheet never moved (the field sat under the IME at
+   * y 2057 while the keyboard began at 1443). What works is the documented recipe — translucent dialog
+   * flags + KAV `behavior="padding"` — measured on the device: the same sheet then sat at y 970-1443.
+   */
+  assert.equal((src.match(/<KeyboardAvoidingView style=\{styles\.sheetWindow\} behavior="padding">/g) ?? []).length, 2,
+    'BOTH sheets lift via KAV inside the dialog window');
+  assert.equal((src.match(/statusBarTranslucent/g) ?? []).length, 2, 'both dialogs take the keyboard insets');
+  assert.equal((src.match(/navigationBarTranslucent/g) ?? []).length, 2);
+  assert.ok(!/useKeyboardHeight|sheetLift\(/.test(src), 'the manual lift is GONE — it measured zero inside a Modal');
   assert.equal(src.split('const insets = useSafeAreaInsets();').length - 1, 2, 'each reads the real insets');
   assert.match(src, /from '\.\/sheet'/, 'the arithmetic is the tested pure module');
   // A long list SCROLLS instead of clipping, and only the entries do: the title and the prompt's
@@ -4968,7 +4993,7 @@ async function main(): Promise<void> {
     // both sheets share ONE rule: the style has no maxHeight left in it
     const src = readFileSync(join(process.cwd(), 'src', 'roster', 'components.tsx'), 'utf8');
     assert.ok(!/maxHeight: '80%'/.test(src), 'the hard-coded cap is gone from the style block');
-    assert.equal((src.match(/sheetMaxHeight\(viewportHeight\)/g) ?? []).length, 2, 'BOTH sheets use it');
+    assert.equal((src.match(/maxHeight: sheetMaxHeight\(viewportHeight\)/g) ?? []).length, 2, 'BOTH sheets use it');
   });
 
   test('0.9.0 F (landscape): the roster geometry is dp-based, so a wide short canvas does not break it', () => {
@@ -4998,6 +5023,7 @@ async function main(): Promise<void> {
     notificationsHelp: t.settings.pages.notificationsHelp,
     gatewayHelp: t.settings.pages.gatewayHelp,
     advancedHelp: t.settings.pages.advancedHelp,
+    messagesHelp: t.settings.pages.messagesHelp,
   };
 
   test('0.9.0 B: Settings is a page of rows, and Notifications is a SIBLING of Agent Preferences', () => {
@@ -5007,10 +5033,10 @@ async function main(): Promise<void> {
     // 0.9.1 S3 test, which proves it moved rather than vanished.
     assert.deepEqual(
       rows.map((row) => row.id),
-      ['agent', 'notifications', 'gateway'],
+      ['agent', 'notifications', 'gateway', 'messages'],
       'the index is a list of section rows, in this order',
     );
-    assert.deepEqual(visiblePageIds(), ['agent', 'notifications', 'gateway']);
+    assert.deepEqual(visiblePageIds(), ['agent', 'notifications', 'gateway', 'messages']);
     assert.equal(siblingBelow('notifications'), 'agent', 'Notifications sits UNDER Agent Preferences');
     assert.equal(siblingBelow('gateway'), null, 'Gateway Settings is a top-level row, not a sibling');
     assert.equal(rows.filter((row) => row.sibling).length, 1, 'exactly one row is a sibling');
@@ -5267,7 +5293,7 @@ async function main(): Promise<void> {
     // (b) the parent map, as data
     assert.deepEqual(
       SETTINGS_PAGE_PARENT,
-      { index: null, agent: 'index', notifications: 'index', gateway: 'index', advanced: 'gateway' },
+      { index: null, agent: 'index', notifications: 'index', gateway: 'index', advanced: 'gateway', messages: 'index' },
       'where back goes from every page, in one place',
     );
     assert.equal(parentPage('advanced'), 'gateway', 'Advanced is reached from Gateway Settings');
@@ -5278,7 +5304,7 @@ async function main(): Promise<void> {
     // (c) a sub-page lands on its PARENT, and Advanced specifically does NOT land on the index
     assert.deepEqual(backFrom('advanced'), { kind: 'page', page: 'gateway' });
     assert.notDeepEqual(backFrom('advanced'), { kind: 'page', page: 'index' });
-    for (const id of ['agent', 'notifications', 'gateway'] as const) {
+    for (const id of ['agent', 'notifications', 'gateway', 'messages'] as const) {
       assert.deepEqual(backFrom(id), { kind: 'page', page: 'index' });
     }
     // (d) the index back still leaves for the roster — unchanged behaviour, now stated as data
@@ -5317,7 +5343,7 @@ async function main(): Promise<void> {
     // the index no longer offers it…
     assert.ok(!settingsRows().some((row) => row.id === 'advanced'), 'no Advanced row on the index');
     assert.ok(!visiblePageIds().includes('advanced'));
-    assert.deepEqual(settingsRows().map((row) => row.id), ['agent', 'notifications', 'gateway']);
+    assert.deepEqual(settingsRows().map((row) => row.id), ['agent', 'notifications', 'gateway', 'messages']);
     // …and Gateway Settings has exactly ONE row, which opens exactly the advanced page
     const gatewayRows = subPageRows('gateway');
     assert.equal(gatewayRows.length, 1, 'exactly one row inside Gateway Settings');
@@ -7286,8 +7312,11 @@ async function main(): Promise<void> {
     assert.match(src, /Keyboard\.addListener\('keyboardDidShow'/);
     assert.match(src, /Keyboard\.addListener\('keyboardDidHide'/);
     assert.match(src, /show\.remove\(\);\s*hide\.remove\(\)/, 'and both are removed on unmount');
-    assert.match(src, /Math\.max\(keyboardLift, insets\.bottom\)/, 'floored at the safe-area inset');
-    assert.match(src, /composerLift\s*=\s*\n?\s*Platform\.OS === 'android' \? \(keyboardLift > 0 \? Math\.max\(keyboardLift, insets\.bottom\) : insets\.bottom\) : 0;/);
+    // SUPERSEDED IN 0.14.6: the lift ADDS the inset. The 0.11.0 rule took the max of the two, on the
+    // reasoning that the reported IME height already includes the navigation bar. Measured on the Pixel 8
+    // (keyboard top 1443 px, composer bottom 1473 px, reported lift 832 px vs a real 957 px keyboard) it
+    // does NOT, and the composer's bottom 30 px sat under the keyboard. Same property, corrected number.
+    assert.match(src, /keyboardLift \+ Math\.max\(0, insets\.bottom\)/, 'the inset is ADDED, not maxed');
     assert.match(src, /paddingBottom: space\.md \+ composerLift/, 'applied as padding on the composer row');
     // the `/` menu rides the SAME lift — it must be inside the lifted box, not in the KAV that no longer moves
     const wrapAt = src.indexOf('0.11.0 R8 — the ONE lifted container');
@@ -7825,7 +7854,14 @@ async function main(): Promise<void> {
     const src = threadSource();
 
     // (a) the consumer no longer scrolls unconditionally — the bare call is GONE
-    assert.equal((src.match(/scrollToEnd/g) ?? []).length, 1, 'exactly ONE scrollToEnd in the whole screen');
+    // 0.14.3 — the button added a SECOND caller (`scrollToEnd` + the label key name it), so the count
+    // is asserted by ROLE instead of by raw occurrence: ONE consumer inside onContentSizeChange, and
+    // exactly one user-initiated call in the floating button.
+    assert.equal(
+      (src.match(/\.current\?\.scrollToEnd\(/g) ?? []).length,
+      2,
+      'ONE auto-scroll consumer + ONE button; no third caller',
+    );
     assert.ok(
       !/onContentSizeChange=\{\(\) => listRef\.current\?\.scrollToEnd/.test(src),
       'and it is not the old unconditional one-liner',
@@ -7837,7 +7873,10 @@ async function main(): Promise<void> {
 
     // (b) the pin is MEASURED from the list's own events, at the list's own throttle
     const scroller = src.slice(src.indexOf('onScroll={'), src.indexOf('scrollEventThrottle={16}'));
-    assert.match(scroller, /isPinned\(\{/, 'the scroll handler measures the pin');
+    // 0.14.3 — the handler builds ONE `metrics` object and asks two rules: `isPinned` (auto-scroll)
+    // and `showsScrollButton` (the floating button). Same measurement, two consumers.
+    assert.match(scroller, /isPinned\(metrics\)/, 'the scroll handler measures the pin');
+    assert.match(scroller, /showsScrollButton\(distanceFromEnd\(metrics\)\)/, 'and the button, from the same numbers');
     assert.match(scroller, /contentSize\.height/, 'from the content height…');
     assert.match(scroller, /layoutMeasurement\.height/, '…and the viewport');
     assert.match(src, /scrollEventThrottle=\{16\}/, 'the throttle the brief fixes');
@@ -8471,13 +8510,14 @@ async function main(): Promise<void> {
 
   test('0.14.0 W1: the lease has ONE holder and ONE reader, and every session-scoped RPC names it', () => {
     const backendSrc = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
-    // one writer for the lease map, and one function that reads it (plus the frame filter)
+    // one writer for the lease map, and ONE function that reads it (0.14.2 W1 folded the frame
+    // filter onto `leaseFor`, so a minted session's frames and its RPCs can never disagree)
     assert.equal((backendSrc.match(/leases\.set\(/g) ?? []).length, 1, 'ONE writer of the lease map');
-    assert.equal((backendSrc.match(/leases\.get\(/g) ?? []).length, 2, 'TWO reads of it: `leaseFor`, and the frame filter');
+    assert.equal((backendSrc.match(/leases\.get\(/g) ?? []).length, 1, 'ONE read of it, inside `leaseFor`');
     assert.equal(
       (backendSrc.match(/leaseFor\(/g) ?? []).length,
-      5,
-      'five call sites: adoption, the retry, the interrupt, the replay cursor, and activate',
+      6,
+      'six call sites: adoption, the retry, the interrupt, the replay cursor, activate, and the frame filter',
     );
     // the retry is built from the params WITH the lease, never the params as they arrived
     assert.match(
@@ -8679,7 +8719,7 @@ async function main(): Promise<void> {
     assert.equal(systemLine({ ...fixture, device: '' }), 'android 36', 'an unnamed handset leaves the OS line alone');
 
     // §10.2 — it is a FOOTER, never a section row, and it did not loosen the row type to become one
-    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway'], 'the index rows are unchanged');
+    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway', 'messages'], 'the index rows are unchanged');
     assert.ok(!settingsRows().some((r) => (r.id as string) === 'version'), 'the footer is not a section row');
     assert.ok(!(visiblePageIds() as readonly string[]).includes('version'), 'and it opens no sub-page');
     assert.deepEqual(settingsFooterRows(fixture, '').map((r) => r.id), ['version'], 'one footer row, drawn under them');
@@ -8763,7 +8803,7 @@ async function main(): Promise<void> {
       [],
     );
     assert.match(doc, /App: 0\.14\.1 \(versionCode 18\)/, 'the header still prints `App: <version> (versionCode <code>)`');
-    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway'], 'the index rows are the same three');
+    assert.deepEqual(settingsRows().map((r) => r.id), ['agent', 'notifications', 'gateway', 'messages'], 'the index rows are the same three');
     assert.deepEqual(subPageRows('gateway').map((r) => r.id), ['advanced'], 'and Advanced is still inside Gateway Settings');
     assert.equal(pageTitle('index'), t.settings.pagesTitle, 'the index title is unchanged');
     // the header's two values come from the reader's fields, in the one place that composes them
@@ -8773,7 +8813,374 @@ async function main(): Promise<void> {
     assert.match(src, /const installed = appVersion\(\)/, 'read once, in the export path');
   });
 
-  // ─────────────────────────────────────────────────────── report ──
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.14.2 W1 — a new chat opens on the STORED key, and its first turn still names the runtime id.
+  //
+  // Measured live on the Pixel 8 (2026-10-17): `session.create` ("+ → New session") landed a session
+  // the roster could list, and the thread screen answered `HTTP 404 · Session not found` for the id it
+  // had just been handed — so the first answer, which the agent really produced (853 chars in
+  // personae-e2e's state.db), never painted. The gateway answers TWO ids
+  // (`tui_gateway/methods_session.py:477`): `session_id` (runtime — no REST route resolves it, ever)
+  // and `stored_session_id` (the key every route and the roster use). The app kept only the first, and
+  // the mock answered only the first, so 331 green checks could not see it.
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  test('0.14.2 W1: create opens the STORED id, and the first turn still names the runtime one — across two backend objects', async () => {
+    __resetDraftSessions();
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    // The roster mints; the thread screen holds a DIFFERENT Backend (useBackend is per component).
+    const roster = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    const thread = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    const until = async (predicate: () => boolean, ms = 3000) => {
+      const started = Date.now();
+      while (Date.now() - started < ms) {
+        if (predicate()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return false;
+    };
+    try {
+      const created = await roster.createSession('Nova conversa', 'host');
+      assert.equal(
+        created.id,
+        '20260101_000001_mint1',
+        'the id is the STORED key (what the roster lists, what GET /api/sessions/{id} resolves) — not `sess-new-1`',
+      );
+      assert.ok(isDraftSession(created.id), 'still a draft: the row is written by the first prompt, not by the create');
+
+      await assert.rejects(
+        () => thread.messages(created.id, 'host'),
+        (error: any) => error?.status === 404,
+        'before the first prompt the stored key 404s — the exact window the draft mark absorbs',
+      );
+
+      thread.chatStream(created.id, 'olá', { onError: () => {}, onClose: () => {} }, 'host');
+      const submitted = await until(() => mock.rpcCalls.some((call: any) => call.method === 'prompt.submit'));
+      assert.ok(submitted, 'the turn reached the gateway');
+      const call = mock.rpcCalls.find((entry: any) => entry.method === 'prompt.submit');
+      assert.equal(
+        String(call.params.session_id),
+        'sess-new-1',
+        'the turn names the RUNTIME id the mint answered — the thread backend never saw the create',
+      );
+      assert.equal(
+        mock.rpcCalls.some((entry: any) => entry.method === 'session.resume'),
+        false,
+        'and it needed NO resume: the mint registry is the lease, not a cold session',
+      );
+
+      // The row exists now, so the same stored key reads back — what the thread screen does on
+      // `message.complete` (`finishTurn` → `loadThread`). Before the fix this call was the 404.
+      const rows = await thread.messages(created.id, 'host');
+      assert.ok(Array.isArray(rows) && rows.length > 0, 'the stored key answers its transcript after the first prompt');
+
+      // One shape, both surfaces: an older gateway that answers only `session_id` is still usable.
+      const shape = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
+      assert.match(shape, /const stored = typeof result\.stored_session_id === 'string'/, 'the stored key is read off the reply');
+      assert.match(shape, /const id = stored \|\| runtime;/, 'and preferred over the runtime id');
+      const mockSrc = readFileSync(join(process.cwd(), 'mock', 'dashboard.mjs'), 'utf8');
+      assert.match(mockSrc, /stored_session_id: storedSessionId/, 'the mock now models the two-id contract it used to hide');
+    } finally {
+      roster.dispose();
+      thread.dispose();
+      await mock.close();
+    }
+  });
+
+  test('0.14.2 W1: the new-session sheet no longer labels its create button "Rename…"', () => {
+    const src = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+    assert.match(
+      src,
+      /prompt === 'new-session'[\s\S]{0,200}t\.roster\.menu\.newSession/,
+      'a new session is CREATED by that button; "Rename…" belongs to the rename prompt only',
+    );
+  });
+
+
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.14.3 — the three asks of 2026-10-18, as behaviour rather than as source shape.
+  // ════════════════════════════════════════════════════════════════════════════════════════
+
+  test('0.14.3: the Messages switches hide exactly their own kind — and nothing else', () => {
+    const rows = [
+      { id: 'u1', role: 'user', content: 'hello' },
+      { id: 'a1', role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'shell', arguments: '{}' } }] },
+      { id: 't1', role: 'tool', content: 'ok', tool_call_id: 'c1', tool_name: 'shell' },
+      { id: 'r1', role: 'assistant', content: '', reasoning: 'because' },
+      { id: 'a2', role: 'assistant', content: 'the answer' },
+      { id: 'c1', role: 'user', content: '[CONTEXT COMPACTION — REFERENCE ONLY] earlier turns…' },
+      { id: 'n1', role: 'assistant', content: 'turn failed', display_kind: 'failed_turn' },
+      { id: 'h1', role: 'tool', content: 'scaffolding', display_kind: 'hidden' },
+    ] as never as Parameters<typeof buildItems>[0];
+
+    // defaults: everything the app paints today — the four on, scaffolding still dropped
+    const defaults = buildItems(rows);
+    assert.equal(defaults.some((item) => item.kind === 'tools'), true, 'tool calls paint by default');
+    assert.equal(defaults.some((item) => item.kind === 'reasoning'), true, 'thinking paints by default');
+    assert.equal(defaults.some((item) => (item as { text?: string }).text?.includes('CONTEXT COMPACTION')), true,
+      'compaction paints by default');
+    assert.equal(defaults.some((item) => (item as { text?: string }).text === 'turn failed'), true, 'notices paint');
+    assert.equal(defaults.some((item) => (item as { text?: string }).text === 'scaffolding'), false,
+      'scaffolding is dropped by default — a switch that changes nothing on install');
+
+    // each switch removes ONLY its kind
+    const noTools = buildItems(rows, { ...DEFAULT_MESSAGE_VISIBILITY, tools: false });
+    assert.equal(noTools.some((item) => item.kind === 'tools'), false, 'tools off → no tools card');
+    assert.equal(noTools.some((item) => item.kind === 'reasoning'), true, '…and thinking still paints');
+    assert.equal(noTools.some((item) => (item as { text?: string }).text === 'the answer'), true,
+      'the prose of the same turn survives — hiding the call never hides the answer');
+
+    const noThinking = buildItems(rows, { ...DEFAULT_MESSAGE_VISIBILITY, reasoning: false });
+    assert.equal(noThinking.some((item) => item.kind === 'reasoning'), false, 'thinking off → no reasoning card');
+    assert.equal(noThinking.some((item) => item.kind === 'tools'), true, '…and tools still paint');
+
+    const noCompaction = buildItems(rows, { ...DEFAULT_MESSAGE_VISIBILITY, compaction: false });
+    assert.equal(noCompaction.some((item) => (item as { text?: string }).text?.includes('CONTEXT COMPACTION')), false);
+
+    const noNotices = buildItems(rows, { ...DEFAULT_MESSAGE_VISIBILITY, notices: false });
+    assert.equal(noNotices.some((item) => (item as { text?: string }).text === 'turn failed'), false);
+
+    // A scaffolding row that is a TOOL row surfaces inside the tool card (an orphan result), not as a
+    // bubble — so the assertion looks where the row actually lands.
+    const withScaffolding = buildItems(rows, { ...DEFAULT_MESSAGE_VISIBILITY, scaffolding: true });
+    const callsOfItems = withScaffolding
+      .filter((item) => item.kind === 'tools')
+      .flatMap((item) => (item as { calls: { result: string | null }[] }).calls);
+    assert.equal(callsOfItems.some((call) => call.result === 'scaffolding'), true,
+      'scaffolding on → the raw row is readable');
+
+    // the classifier, on its own
+    assert.equal(messageKindOf({ content: 'x', display_kind: 'hidden' }), 'scaffolding');
+    assert.equal(messageKindOf({ content: 'x', display_kind: 'failed_turn' }), 'notices');
+    assert.equal(messageKindOf({ content: 'x', display_kind: 'internal_notification' }), 'notices');
+    assert.equal(messageKindOf({ content: 'plain' }), null, 'an ordinary turn is governed by no switch');
+    assert.equal(messageKindOf({ content: 'x', display_kind: 'steer' }), null,
+      'a mid-turn steer is the user’s own words — never hideable');
+    assert.equal(isCompactionContent('  [CONTEXT COMPACTION — REFERENCE ONLY] x'), true, 'leading space tolerated');
+    assert.equal(isCompactionContent('not a summary'), false);
+
+    // a foreign blob cannot blank the page
+    assert.deepEqual(normalizeMessageVisibility(undefined), DEFAULT_MESSAGE_VISIBILITY);
+    assert.deepEqual(normalizeMessageVisibility({ tools: false, junk: 1 }), {
+      ...DEFAULT_MESSAGE_VISIBILITY,
+      tools: false,
+    });
+    assert.deepEqual(normalizeMessageVisibility({ reasoning: 'yes' }), DEFAULT_MESSAGE_VISIBILITY,
+      'a non-boolean is ignored, never coerced');
+  });
+
+  test('0.14.3: the scroll-to-end button appears away from the end, and never at it', () => {
+    assert.equal(SCROLL_BUTTON_PX > PIN_THRESHOLD_PX, true, 'the button needs more distance than the pin');
+    assert.equal(showsScrollButton(0), false, 'at the very bottom there is nothing to scroll to');
+    assert.equal(showsScrollButton(PIN_THRESHOLD_PX), false, 'a pinned reader sees no button');
+    assert.equal(showsScrollButton(SCROLL_BUTTON_PX), false, 'exactly at the threshold is still "at the end"');
+    assert.equal(showsScrollButton(SCROLL_BUTTON_PX + 1), true, 'one pixel past it appears');
+    assert.equal(showsScrollButton(10_000), true);
+    assert.equal(showsScrollButton(Number.NaN), false, 'a metric that is not finite is not a reason to paint');
+  });
+
+  test('0.14.3: the settings page is DEVICE-LOCAL, and lists both sections', () => {
+    const rows = settingsRows();
+    const messages = rows.find((row) => row.id === 'messages');
+    assert.ok(messages, 'there is a Messages row');
+    assert.equal(messages?.scope, 'device-local', 'Pedro: per phone — it must never travel as a preference');
+    assert.equal(parentPage('messages'), 'index', 'it is an index row, one back tap from Settings');
+    assert.deepEqual(VISIBILITY_SECTIONS.map((section) => section.id), ['process', 'context'],
+      'the two sides he asked for, in that order');
+    assert.deepEqual(VISIBILITY_SECTIONS[0].kinds, ['reasoning', 'tools'], 'thinking + tool calls');
+    assert.deepEqual(VISIBILITY_SECTIONS[1].kinds, ['compaction', 'notices', 'scaffolding'],
+      'compaction + status + scaffolding');
+    // the caveat is IN the page, verbatim — his instruction, and the app cannot filter previews
+    assert.match(t.settings.messages.caveat, /This may not work without changes to hermes/,
+      'the caveat Pedro asked for, in his own words');
+  });
+
+
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.14.3 — a markdown LIST inside a bubble must wrap at the bubble's cap, not one character per line.
+  //
+  // Measured on the Pixel 8, 2026-10-18 (Pedro's screenshot): a user message that was a list painted as
+  // a vertical ribbon one letter wide. `flex: 1` is `flex-basis: 0%`, and a 0% basis inside a bubble
+  // whose width is content-driven gives the paragraph NO intrinsic width — the row collapsed to the
+  // 22 dp marker. Layout cannot be rendered on this host, so the check pins the RULE that made it right:
+  // a shrinkable body (never a flex-distributed one) behind a fixed-width hang marker.
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  test('0.14.3: a markdown list hangs under a fixed marker column and its body can SHRINK', () => {
+    const src = readFileSync(join(process.cwd(), 'src', 'MessageBody.tsx'), 'utf8');
+    assert.match(src, /listRow: \{ flexDirection: 'row' \}/, 'the marker and the text are one row');
+    assert.match(src, /marker: \{ width: MARKER_WIDTH/, 'the marker column is fixed, so wrapped lines hang');
+    assert.match(src, /listBody: \{ flexShrink: 1, minWidth: 0 \}/,
+      'the body SHRINKS; `flex: 1` (basis 0) is what collapsed a content-sized bubble to one character');
+    assert.ok(!/listBody: \{ flex: 1/.test(src), 'the collapsing shorthand is gone');
+    // and no other block in the renderer repeats the mistake
+    assert.equal((src.match(/flex: 1,/g) ?? []).length, 0, 'no flex:1 inside the markdown renderer');
+  });
+
+
+  test('0.14.6: the composer lift ADDS the navigation inset — the keyboard reports without it', () => {
+    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    // Measured on the Pixel 8: keyboard top 1443 px, composer bottom 1473 px with `mInputShown=true`,
+    // and the reported lift 832 px against a real keyboard of 957 px — a 47 dp gap, which is the nav bar.
+    assert.match(src, /keyboardLift \+ Math\.max\(0, insets\.bottom\)/,
+      'the composer lift is the reported height PLUS the inset');
+    assert.ok(!/Math\.max\(keyboardLift, insets\.bottom\)/.test(src),
+      'the short rule (which cropped 30 px of the composer) is GONE');
+    assert.match(src, /\{ bottom: composerLift \+ 76 \}/, 'the scroll button rides the same lift');
+  });
+
+  
+
+// ─────────────────────────────────────────── 0.15.0 Apropos links ──
+//
+// `session-groups-v1` has always been synced and drawn; what never crossed the wire was `apropos-v1`,
+// so a session generated on the desktop looked like any other on the phone and a member of an Apropos
+// group lost its diamond. The phone ADOPTS this document — it cannot author one (no `apropos.*` RPC) —
+// so the read-only half is as important as the decode.
+{
+  const raw = {
+    default: {
+      kid1: { kind: 'group', label: 'Testing Apropos', parent: '', groupId: 'sg-1', at: 1791622258047 },
+      kid2: { kind: 'session', label: 'Voice clone', parent: '20261002_132647_084b31', groupId: '', at: 1791606248929 },
+      broken: { label: 'nowhere to point' },
+      junk: 'not an object',
+    },
+    other: { solo: { parent: 'root' } },
+  };
+
+  test('0.15.0 A1: links normalise per profile, and a link with no address is dropped', () => {
+    const model = normalizeApropos(raw);
+    assert.deepEqual(Object.keys(model.default).sort(), ['kid1', 'kid2'], 'broken/junk dropped');
+    assert.equal(model.default.kid1.groupId, 'sg-1');
+    assert.equal(model.other.solo.kind, 'session', 'kind defaults from what the link can point at');
+  });
+
+  test('0.15.0 A2: a malformed document degrades to no links instead of throwing', () => {
+    assert.deepEqual(normalizeApropos(null), {});
+    assert.deepEqual(normalizeApropos('nonsense' as unknown), {});
+    assert.deepEqual(normalizeApropos({ default: 42 }), {});
+  });
+
+  test('0.15.0 A3: the mark is derived — a child hooks, an Apropos member diamonds, others are plain', () => {
+    const links = linksFor(normalizeApropos(raw), 'default');
+    assert.equal(markFor({ sessionId: 'kid1', groupId: 'sg-1', aproposGroup: true, links }), '↳',
+      'a generated child keeps the hook even inside its own group');
+    assert.equal(markFor({ sessionId: 'member', groupId: 'sg-1', aproposGroup: true, links }), '◆',
+      'membership alone earns the diamond');
+    assert.equal(markFor({ sessionId: 'member', groupId: 'plain', aproposGroup: false, links }), '',
+      'a plain group marks nothing');
+    assert.equal(markFor({ sessionId: 'member', groupId: '', aproposGroup: true, links }), '',
+      'no group, no diamond');
+  });
+
+  test('0.15.0 A4: the phone never WRITES apropos — adoption is not authorship', () => {
+    assert.ok(READ_ONLY_KEYS.has('apropos-v1'), 'apropos is adopt-only');
+    assert.ok(!WRITABLE_KEYS.includes('apropos-v1' as never), 'and it is absent from the writable set');
+    const meta = { ...EMPTY_META, dirty: { 'apropos-v1': { default: {} } } } as any;
+    assert.equal(buildPut(meta), null, 'a dirty read-only key never reaches the wire');
+  });
+}
+
+
+// ────────────────────────────────────── 0.15.0 marks + read watermark ──
+{
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
+
+  test('0.15.0 M1: the row draws the mark it is given, and the roster feeds it', () => {
+    const row = read('src/roster/components.tsx');
+    assert.match(row, /props\.mark \? <Text style=\{styles\.sessionMark\}>\{props\.mark\} <\/Text> : null/,
+      'the glyph is drawn before the title, and nothing is drawn when there is no mark');
+    const roster = read('src/roster/useRoster.ts');
+    assert.match(roster, /mark: markFor\(\{/, 'the roster derives it per row');
+    assert.match(roster, /linksFor\(prefs\.apropos, row\.name\)/, 'from the adopted document, per profile');
+  });
+
+  test('0.15.0 U1: opening a thread stamps READ, and the wire says unread:false', () => {
+    const thread = read(join('app', 'thread', '[id].tsx'));
+    assert.match(thread, /backend\.markRead\(sessionId, profile\)/, 'the screen stamps on focus');
+    assert.match(thread, /if \(!ready \|\| !sessionId \|\| live\) return undefined;/, 'once per settled turn');
+    const backend = read(join('src', 'api', 'backend.ts'));
+    assert.match(backend, /async markRead\(id, profile = ''\) \{\s*await client\.patchFlags\(id, \{ unread: false \}, profile\);/,
+      'unread:false — the core turns that into last_read_at = now across the lineage');
+  });
+}
+
+
+// ─────────────────────────────────── 0.15.1 the adopt-once trap ──
+//
+// Measured on the Pixel 8: `apropos-v1` (a key this build introduced, so the persisted meta had no
+// record of it) arrived and drew its ↳, while `session-groups-v1` — adopted once, months ago — never
+// reappeared. A coloured group on the desktop stayed invisible on the phone forever.
+//
+// The cause was in `absorb`: it compared the server value to `meta.pushed`, which records what the
+// SERVER holds. "The server still has the value we saw" is not "this phone is showing it". Any lost
+// local write (app killed between callback and save, cleared store, an older build) left `pushed`
+// permanently ahead of the screen, and the key could never be adopted again.
+{
+  const serverGroupSlice = {
+    groups: [{ id: 'sg-1', name: 'Personae Android', apropos: false, color: 'hsl(60 68% 58%)' }],
+    members: { s1: 'sg-1' },
+    order: ['sg-1'],
+    collapsed: [],
+  };
+  const view = { version: 1, keys: { 'session-groups-v1': { value: serverGroupSlice, rev: 13 } } };
+
+  function harness(meta: any, local: Record<string, any>) {
+    const seen: Array<[string, unknown]> = [];
+    const sync = createUiSync({
+      remote: { get: async () => view as any, put: async () => view as any },
+      loadMeta: async () => meta,
+      saveMeta: async () => undefined,
+      onRemote: (key, value) => seen.push([key, value]),
+      local: () => local as any,
+      debounceMs: 1,
+      setTimer: (fn) => { void fn; return 0 as any; },
+      clearTimer: () => undefined,
+    });
+    return { sync, seen };
+  }
+
+  test('0.15.1 S1: a value the phone is NOT showing is applied even when `pushed` already matches it', async () => {
+    // `pushed` says the server holds this exact slice — the old code treated that as "applied".
+    const { sync, seen } = harness({ ...EMPTY_META, pushed: { 'session-groups-v1': serverGroupSlice } }, {});
+    await sync.start({});
+    assert.equal(seen.length, 1, 'the group is applied: the phone had nothing');
+    assert.equal((seen[0][1] as any).groups[0].name, 'Personae Android');
+  });
+
+  test('0.15.1 S2: a value the phone already shows is not re-applied (no render loop)', async () => {
+    const { sync, seen } = harness({ ...EMPTY_META, pushed: { 'session-groups-v1': serverGroupSlice } },
+      { 'session-groups-v1': serverGroupSlice });
+    await sync.start({});
+    assert.equal(seen.length, 0, 'identical to the local prefs — nothing to do');
+  });
+
+  test('0.15.1 S3: refresh() re-reads, so a desktop edit lands without a cold start', async () => {
+    const { sync, seen } = harness({ ...EMPTY_META }, {});
+    await sync.start({});
+    const before = seen.length;
+    await sync.refresh();
+    assert.ok(before >= 1, 'the first read applied it');
+    assert.equal(seen.length, before, 'a second identical read applies nothing');
+    const surface = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(surface, /AppState\.addEventListener\('change'/, 'the roster refreshes on foreground');
+  });
+}
+
+
+// ────────────────────────────────────────── 0.15.2 group colour ──
+{
+  test('0.15.2 C1: the heading paints the group colour carried since 0.9.0 C', () => {
+    const row = readFileSync(join(process.cwd(), 'src', 'roster', 'components.tsx'), 'utf8');
+    assert.match(row, /backgroundColor: props\.color/, 'the swatch takes the stored swatch string');
+    assert.match(row, /\{props\.color \? <View style=\{\[styles\.groupSwatch/, 'and only when there is one');
+    const roster = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(roster, /color: block\.group\.color/, 'the roster passes the block\'s colour through');
+    const screen = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+    assert.match(screen, /color=\{item\.color\}/, 'and the screen hands it to the header');
+  });
+}
+
+// ─────────────────────────────────────────────────────── report ──
   let index = 0;
   for (const item of tests) {
     index += 1;
