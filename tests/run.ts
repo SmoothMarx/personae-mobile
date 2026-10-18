@@ -9708,6 +9708,16 @@ async function main(): Promise<void> {
     const model = buildActivity(sessions, () => [], now);
     assert.deepEqual(model.earlier.map((row) => row.id), ['today'], 'only the local today is in EARLIER TODAY');
     assert.deepEqual(model.running, []);
+
+    // A completed row's DURATION comes from the two stamps it carries — never from "how long ago".
+    const finished = buildActivity(
+      [{ id: 'done', title: 'Done', is_active: false, started_at: now / 1000 - 300, last_active: now / 1000 - 60 }],
+      () => [],
+      now,
+    ).earlier[0];
+    assert.equal(finished.durationSeconds, 240, 'ran for four minutes, measured from started_at → last_active');
+    const unstamped = buildActivity([{ id: 'x', is_active: false, last_active: now / 1000 }], () => [], now).earlier[0];
+    assert.equal(unstamped.durationSeconds, null, 'no started_at ⇒ no duration; the wire does not carry it');
   });
 
   test('0.16.0 W3: a waiting session outranks a working one', () => {

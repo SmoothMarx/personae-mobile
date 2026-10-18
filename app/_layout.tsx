@@ -5,7 +5,9 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { SettingsProvider } from '../src/SettingsContext';
 import { ConnectivityProvider } from '../src/ConnectivityContext';
-import { ensureChannel, installHandler, onResponse } from '../src/notifications';
+// 0.16.0 W5 — the progress notification's category (one action: Stop) and its handler.
+import { dismissProgress, ensureProgressCategory, ensureChannel, installHandler, onProgressAction, onResponse } from '../src/notifications';
+import { useBackend } from '../src/useBackend';
 import { useCheckpoints } from '../src/useCheckpoints';
 import { t, useLanguage } from '../src/i18n';
 import { colors, font } from '../src/theme';
@@ -33,13 +35,36 @@ function Checkpoints() {
 
   useCheckpoints({ openThreadId });
 
+  /** 0.16.0 W5 — the backend the Stop action interrupts through (session.interrupt on the lease). */
+  const { backend } = useBackend();
+
   useEffect(() => {
     installHandler();
     void ensureChannel();
+    // The run-progress category: ONE action, Stop. Registered with the channel, on this phone only.
+    void ensureProgressCategory();
     return onResponse((sessionId, profile) => {
       router.push({ pathname: '/thread/[id]', params: { id: sessionId, profile } });
     });
   }, [router]);
+
+  /**
+   * 0.16.0 W5 — the Stop button on a notification.
+   *
+   * It interrupts the session's run (`session.interrupt`, on the runtime lease) and then dismisses
+   * the notification, so the phone does not keep claiming a turn that no longer exists. No approval is
+   * decided here: an approval from a backgrounded app is a state path this release does not ship.
+   */
+  useEffect(
+    () =>
+      onProgressAction((sessionId) => {
+        void backend
+          .interruptSession(sessionId)
+          .catch(() => undefined)
+          .finally(() => void dismissProgress(sessionId));
+      }),
+    [backend],
+  );
 
   return null;
 }

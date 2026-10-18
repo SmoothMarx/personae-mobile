@@ -155,7 +155,10 @@ export function ActivitySheet(props: ActivitySheetProps): React.ReactElement {
             {model.earlier.length ? (
               model.earlier.map((row) => (
                 <ActivityLine key={row.id} row={row} onPress={() => props.onOpen(row.id, profile)}>
-                  <Text style={styles.doneWord}>{t.activity.doneWord}</Text>
+                  <Text style={styles.doneWord}>
+                    {t.activity.doneWord}
+                    {row.durationSeconds !== null ? ` · ${formatElapsed(row.durationSeconds)}` : ''}
+                  </Text>
                 </ActivityLine>
               ))
             ) : (

@@ -68,6 +68,8 @@ import {
   type SurfaceCapability,
 } from '../src/logic/checkpoints';
 import { askPermission, readPermission } from '../src/notifications';
+// 0.16.0 W4 — the model & reasoning picker, reachable from the phone's own defaults too.
+import { ModelSheet } from '../src/ModelSheet';
 import {
   checkRoute,
   moveRoute,
@@ -316,6 +318,17 @@ export default function SettingsScreen() {
   );
 
   const effectiveProfiles = useMemo(() => splitProfiles(profilesText), [profilesText]);
+
+  /**
+   * 0.16.0 W4 — the model sheet. On THIS page it writes the GLOBAL defaults (`config.set` with no
+   * session id), while the thread's subtitle opens the same sheet scoped to its session — the same
+   * two scopes `_set_model` / `_set_reasoning` already distinguish.
+   */
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const sheetBackend = useMemo(
+    () => createBackend({ ...form, profiles: effectiveProfiles }),
+    [form, effectiveProfiles],
+  );
   const droppedLines = useMemo(() => {
     const typed = profilesText
       .split(/[\n,]/)
@@ -1476,6 +1489,15 @@ export default function SettingsScreen() {
         autoCorrect={false}
         effective={form.model.trim() || t.settings.modelDefault}
       />
+      {/* 0.16.0 W4 — the picker: providers, models and the effort ladder, written through config.set. */}
+      <Pressable
+        onPress={() => setModelSheetOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={t.models.title}
+        style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
+      >
+        <Text style={styles.secondaryText}>{t.models.title}</Text>
+      </Pressable>
 
       {/* ── Rotas: one server, several routes ─────────────────────────────── */}
       <View style={styles.field}>
@@ -1778,6 +1800,15 @@ export default function SettingsScreen() {
         </>
       ) : null}
       </ScrollView>
+
+      {/* 0.16.0 W4 — the model & reasoning picker. Here it writes the phone's default (global)
+          values; the thread's subtitle opens the same sheet scoped to that session. */}
+      <ModelSheet
+        visible={modelSheetOpen}
+        sessionId=""
+        backend={sheetBackend}
+        onClose={() => setModelSheetOpen(false)}
+      />
     </>
   );
 }

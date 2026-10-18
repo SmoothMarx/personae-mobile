@@ -68,6 +68,12 @@ export type ActivityRow = {
   doing: string;
   /** Seconds since `last_active`, or null when the row carries no stamp. */
   elapsedSeconds: number | null;
+  /**
+   * How long the turn RAN — only for a completed row, and only when the row carries both stamps
+   * (`started_at` and `last_active`). `null` means the wire does not carry it, and the row says
+   * nothing rather than inventing a duration from the elapsed-since.
+   */
+  durationSeconds: number | null;
   waiting: boolean;
   workers: WorkerLine[];
 };
@@ -114,11 +120,19 @@ export function doingLine(session: ActivitySession, workers: WorkerLine[]): stri
  */
 export function toActivityRow(session: ActivitySession, workers: WorkerLine[], now: number): ActivityRow {
   const title = String(session.title ?? '').trim() || session.id;
+  const started = activityMs(session.started_at);
+  const ended = activityMs(session.last_active);
   return {
     id: session.id,
     title,
     doing: doingLine(session, workers),
     elapsedSeconds: elapsedSince(session.last_active, now),
+    // A completed turn's DURATION, from the two stamps the row carries. Never derived from the
+    // elapsed-since, which says how long ago it ended, not how long it took.
+    durationSeconds:
+      !isRunning(session) && started !== null && ended !== null && ended >= started
+        ? Math.round((ended - started) / 1000)
+        : null,
     waiting: isWaiting(session),
     workers,
   };
