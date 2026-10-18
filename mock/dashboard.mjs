@@ -126,6 +126,12 @@ const DEFAULTS = {
   serverRequests: true,
   /** Requests already open when a session is activated/resumed: `open_requests` on that answer. */
   openRequests: [],
+  /**
+   * 0.16.0 W1 — does `session.activate` replay them too? True is the real wire (`open_requests` rides
+   * activate AND resume). A check that must prove the RESUME door specifically turns this off, so the
+   * only path left is the resume's own replay.
+   */
+  openRequestsOnActivate: true,
   /** 0.16.0 W2 — `subagent.list` rows per session id (`{session_id: [snapshot]}`). */
   subagents: null,
   /** 0.16.0 W2 — `subagent.tail` answers per child id. */
@@ -703,7 +709,7 @@ export function createMockDashboard(options = {}) {
               session_id: params.session_id,
               messages: [],
               // 0.16.0 W1 — the replay door (`server_requests.py:15-16`).
-              open_requests: config.openRequests ?? [],
+              open_requests: config.openRequestsOnActivate === false ? [] : (config.openRequests ?? []),
             },
           })}\n`,
         ),

@@ -121,6 +121,7 @@ import {
 import {
   ACTIVITY_TICK_MS,
   buildActivity,
+  elapsedSince,
   formatElapsed as formatActivityElapsed,
   isToday,
   nextTick,
@@ -9458,6 +9459,9 @@ async function main(): Promise<void> {
       coldSessions: ['sess-1'],
       resumeMint: true,
       openRequests,
+      // ONLY the resume may replay it here: `activate` carries `open_requests` on the real wire too,
+      // and a check that let both doors answer could not prove the one named in its title.
+      openRequestsOnActivate: false,
     });
     await mock.listen();
     const backend = createBackend(authed(mock.url));
@@ -9551,6 +9555,396 @@ async function main(): Promise<void> {
       __resetLiveRequests();
       await mock.close();
     }
+  });
+}
+
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// 0.16.0 W2-W6 — the visibility half: agents, activity, models, notification progress, images.
+// Every wire below is quoted in the module it is used from (`src/logic/agents.ts`, `activity.ts`,
+// `models.ts`, `notificationProgress.ts`, `imageData.ts`).
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+{
+  const AUTH_KEY = 'apiKey' as const;
+  const authed = (url: string) => settingsFor(url, { [AUTH_KEY]: DASH_BEARER });
+  const sheet = (name: string) => readFileSync(join(process.cwd(), 'src', name), 'utf8');
+
+  test('0.16.0 W2: the sheet asks subagent.list for the OPEN session only, and stops polling on close', async () => {
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      subagents: {
+        'sess-1': [
+          {
+            subagent_id: 'child-1',
+            parent_id: 'sess-1',
+            goal: 'audit the parser',
+            status: 'running',
+            started_at: Math.floor(Date.now() / 1000) - 65,
+            tool_count: 4,
+            last_tool: 'search_files',
+            accepting_steer: true,
+          },
+        ],
+      },
+    });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      const list = await backend.subagents('sess-1', 'cora');
+      const called = mock.rpcCalls.find((call) => call.method === 'subagent.list');
+      assert.ok(called, 'subagent.list is the call the sheet makes');
+      assert.equal(called!.params.session_id, 'sess-1', 'and it names the session whose sheet is open');
+      assert.equal(called!.params.profile, 'cora');
+      assert.equal(list.subagents.length, 1);
+      assert.equal(list.delegations.length, 0, 'delegations is [] on this wire — no section is rendered for it');
+
+      // ONE session per call, and the sheet's own call site uses the OPEN session's id.
+      const src = sheet('AgentsSheet.tsx');
+      assert.match(src, /backend\.subagents\(sessionId/, 'the sheet asks about the session it is open on');
+      assert.match(src, /if \(!visible \|\| !sessionId\)/, 'and does nothing at all when closed');
+      assert.match(src, /const AGENTS_POLL_MS = 4000;|export const AGENTS_POLL_MS = 4000;/, 'no more than one poll per 4 s');
+      assert.match(src, /clearInterval\(timer\.current\)/, 'the effect cleanup stops the timer');
+      assert.match(src, /alive\.current = false;/, 'and a late answer cannot repaint a closed sheet');
+      assert.ok(!/setInterval\([^)]*500\b/.test(src), 'no fast polling hid in there');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W2: a row\'s label never claims liveness from last_tool', () => {
+    const list = normaliseSubagents({
+      subagents: [{ subagent_id: 'child-1', goal: 'audit', status: 'running', last_tool: 'search_files' }],
+      delegations: [],
+    });
+    const [row] = agentRows(list, Date.now());
+    assert.equal(row.lastTool, 'search_files', 'the RAW value, so the translated prefix can be applied');
+    assert.equal(lastToolLabel(row.lastTool, 'last'), 'last: search_files', 'a label, not a live indicator');
+    assert.ok(!/now/i.test(lastToolLabel(row.lastTool, 'last')!), 'the word "now" never appears — the wire cannot support it');
+    assert.equal(lastToolLabel(null), null, 'and a child with no tool yet says nothing');
+    const src = sheet('AgentsSheet.tsx');
+    assert.match(src, /lastToolLabel\(row\.lastTool, t\.agents\.lastPrefix\)/, 'the sheet labels it as `last`, from the string table');
+    assert.ok(!/now:\s*\$\{/.test(src), 'no interpolated "now:" label is ever built');
+    assert.equal((src.match(/lastToolLabel\(/g) ?? []).length, 1, 'ONE place turns the raw tool into a label');
+  });
+
+  test('0.16.0 W2: a tail is clipped to 16 KiB and painted as text, never markdown', async () => {
+    const long = 'x'.repeat(20 * 1024);
+    const clipped = clipTail(long);
+    assert.equal(clipped.text.length, TAIL_LIMIT, 'exactly the wire\'s own 16 KiB window');
+    assert.equal(clipped.clipped, true);
+    assert.ok(clipped.text.endsWith('x'), 'cut from the FRONT — the end of a transcript is the interesting part');
+
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      tails: { 'child-1': { available: true, text: long, truncated: false } },
+    });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      const tail = await backend.subagentTail('sess-1', 'child-1');
+      assert.equal(tail.available, true);
+      assert.equal(tail.text.length, TAIL_LIMIT, 'a server that sends more cannot paint more');
+      assert.equal(tail.truncated, true, 'and the sheet says so');
+      assert.equal(normaliseTail({ available: false }).available, false, 'available:false is a normal state, not an error');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+    const src = sheet('AgentsSheet.tsx');
+    assert.ok(
+      !/from '\.\/MessageBody'|from '\.\/logic\/markdown'/.test(src),
+      'a transcript is not markdown: no markdown renderer is imported',
+    );
+    assert.match(src, /fontFamily: MONO/, 'it is painted monospace');
+  });
+
+  test('0.16.0 W2: steer names the child, and interrupt confirms before it fires', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      const answer = await backend.steerSubagent('sess-1', 'child-1', '  switch to the other file  ');
+      assert.equal(answer.status, 'queued', '"queued" is the wire\'s word — NOT "delivered"');
+      const steer = mock.rpcCalls.find((call) => call.method === 'subagent.steer');
+      assert.equal(steer!.params.subagent_id, 'child-1', 'the CHILD\'s id, not the session\'s');
+      assert.equal(steer!.params.text, '  switch to the other file  ', 'the text travels as typed');
+
+      const interrupted = await backend.interruptSubagent('sess-1', 'child-1');
+      assert.equal(interrupted.found, true);
+      assert.equal(interruptFound({ found: false }), false, 'found:false means it already finished');
+      assert.equal(steerableText('   '), null, 'an empty steer is never queued');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+    const src = sheet('AgentsSheet.tsx');
+    const alertAt = src.indexOf('Alert.alert(');
+    const callAt = src.indexOf('interruptSubagent(');
+    assert.ok(alertAt > 0 && callAt > alertAt, 'the confirm is shown BEFORE the interrupt is sent');
+    assert.match(src, /style: 'destructive'/, 'and the button says it is destructive');
+  });
+
+  test('0.16.0 W3: grouping happens at the device\'s LOCAL midnight', () => {
+    const now = new Date(2026, 9, 18, 9, 30, 0).getTime();
+    const midnight = startOfLocalDay(now);
+    assert.equal(new Date(midnight).getHours(), 0, 'the boundary is midnight on THIS phone');
+    // A UTC implementation is invisible on a host whose TZ IS UTC (the suite's own host), so the
+    // RULE is asserted too: the boundary is built from the LOCAL date parts, never `getUTC*`.
+    const activitySrc = readFileSync(join(process.cwd(), 'src', 'logic', 'activity.ts'), 'utf8');
+    assert.match(activitySrc, /new Date\(date\.getFullYear\(\), date\.getMonth\(\), date\.getDate\(\)\)/, 'local date parts');
+    assert.ok(!/getUTC/.test(activitySrc), 'and never a UTC getter');
+    assert.equal(isToday(midnight, now), true, '00:00:00 today is today');
+    assert.equal(isToday(midnight - 1000, now), false, 'one second earlier is yesterday');
+    assert.equal(isToday(now - 1, now), true);
+    assert.equal(isToday(null, now), false, 'a row with no stamp is not invented into today');
+
+    const sessions = [
+      { id: 'yesterday', title: 'Old', is_active: false, last_active: (midnight - 3600_000) / 1000 },
+      { id: 'today', title: 'New', is_active: false, last_active: (midnight + 60_000) / 1000 },
+    ];
+    const model = buildActivity(sessions, () => [], now);
+    assert.deepEqual(model.earlier.map((row) => row.id), ['today'], 'only the local today is in EARLIER TODAY');
+    assert.deepEqual(model.running, []);
+  });
+
+  test('0.16.0 W3: a waiting session outranks a working one', () => {
+    const now = Date.now();
+    const sessions = [
+      { id: 'busy', title: 'Busy', is_active: true, last_active: now / 1000 },
+      { id: 'waiting', title: 'Waiting', is_active: true, waiting: true, last_active: now / 1000 - 120 },
+    ];
+    const model = buildActivity(sessions, () => [], now);
+    assert.equal(model.running[0].id, 'waiting', 'a human is the blocker, so it sorts first');
+    assert.equal(model.running[0].waiting, true);
+    assert.equal(model.running[1].id, 'busy');
+  });
+
+  test('0.16.0 W3: elapsed never goes negative', () => {
+    const now = Date.now();
+    assert.equal(elapsedSince(now + 60_000, now), 0, 'a gateway clock ahead of the phone reads 0s, never -60s');
+    assert.equal(formatActivityElapsed(0), '0s');
+    assert.equal(formatActivityElapsed(null), '');
+  });
+
+  test('0.16.0 W3: no subagent.list for an inactive session; a closed socket schedules nothing', () => {
+    const sessions = [
+      { id: 'live', is_active: true },
+      { id: 'waiting', needs_input: true },
+      { id: 'done', is_active: false, last_active: Date.now() / 1000 },
+      { id: 'live', is_active: true },
+    ];
+    assert.deepEqual(sessionsToPoll(sessions as never), ['live', 'waiting'], 'one entry per RUNNING session, inactive ones never asked about');
+    assert.equal(nextTick(false), null, 'a closed socket schedules NOTHING');
+    assert.equal(nextTick(true), ACTIVITY_TICK_MS);
+    assert.ok((nextTick(true) as number) >= 5000, 'and never faster than the 5 s floor');
+    assert.ok(nextTick(true, 3)! > ACTIVITY_TICK_MS, 'a failing tick backs off instead of spinning');
+
+    const src = sheet('ActivitySheet.tsx');
+    assert.match(src, /const upcoming = nextTick\(live, failures\.current\);/, 'the sheet asks the rule, it does not guess');
+    assert.match(src, /if \(upcoming === null\) return;/, 'and schedules nothing when the answer is null');
+  });
+
+  test('0.16.0 W4: the ladder is exactly those 8 names in that order', () => {
+    assert.deepEqual([...EFFORT_LADDER], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+    assert.equal(isInternalEffort('ultra'), true, 'ultra is Hermes-internal');
+    assert.equal(isInternalEffort('xhigh'), false);
+    const src = sheet('ModelSheet.tsx');
+    assert.match(src, /EFFORT_LADDER\.map/, 'the sheet draws the ladder from the constant, not a literal list');
+    assert.match(src, /t\.models\.internalEffort/, 'and FLAGS ultra as Hermes-internal instead of hiding it');
+    assert.ok(!/fast/i.test(src.replace(/FAST MODE IS ABSENT[\s\S]*?toggle\./g, '')), 'no dead fast-mode toggle');
+  });
+
+  test('0.16.0 W4: a level the model does not declare is clamped to the nearest weaker level, never the strongest', () => {
+    assert.equal(clampEffort('xhigh', ['low', 'medium', 'high']), 'high', 'nearest WEAKER');
+    assert.equal(clampEffort('ultra', ['none', 'low', 'medium', 'high', 'xhigh', 'max']), 'max', 'ultra clamps down to max');
+    assert.equal(clampEffort('minimal', ['low', 'high']), 'low', 'nothing weaker exists ⇒ the weakest declared');
+    assert.equal(clampEffort('bogus', ['low', 'high']), 'low', 'an unknown level never silently becomes the strongest');
+    assert.equal(clampEffort('medium', ['low', 'medium', 'high']), 'medium', 'a supported level is verbatim');
+    assert.equal(clampEffort('high', null), 'high', 'no declared set ⇒ nothing to clamp against');
+
+    const options = normaliseModelOptions({
+      model: 'gpt-5.6',
+      provider: 'openai',
+      providers: [
+        {
+          slug: 'openai',
+          name: 'OpenAI',
+          models: ['gpt-5.6'],
+          is_current: true,
+          capabilities: { 'gpt-5.6': { reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] } },
+        },
+      ],
+    });
+    assert.deepEqual(declaredEfforts(options, 'gpt-5.6'), ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(clampEffort('ultra', declaredEfforts(options, 'gpt-5.6')), 'xhigh', 'and the SHEET clamps with the model\'s own set');
+  });
+
+  test('0.16.0 W4: config.set is called with the same key the settings page reads', async () => {
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      config: { reasoning: { value: 'medium', display: 'show' } },
+    });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      assert.equal(await backend.currentEffort('sess-1'), 'medium', 'the level is READ from config.get reasoning');
+      const get = mock.rpcCalls.find((call) => call.method === 'config.get');
+      assert.equal(get!.params.key, 'reasoning');
+
+      const wrote = await backend.configSet('reasoning', 'high', { sessionId: 'sess-1' });
+      assert.deepEqual(wrote, { key: 'reasoning', value: 'high' }, 'the SERVER\'s answer is returned, not an optimistic guess');
+      const set = mock.rpcCalls.find((call) => call.method === 'config.set');
+      assert.equal(set!.params.key, 'reasoning', 'the SAME key the getter reads');
+      assert.equal(set!.params.session_id, 'sess-1', 'and a reasoning write is session-scoped, like /reasoning');
+
+      await backend.configSet('model', modelValue('gpt-5.6', 'openai'), { sessionId: 'sess-1' });
+      const setCalls = mock.rpcCalls.filter((call) => call.method === 'config.set');
+      const modelSet = setCalls[setCalls.length - 1];
+      assert.equal(modelSet.params.key, 'model');
+      assert.equal(modelSet.params.value, 'openai/gpt-5.6', 'provider-qualified, which is what the setter parses');
+
+      const src = sheet('ModelSheet.tsx');
+      assert.match(src, /write\('model', value\)/, 'the sheet writes the same two keys');
+      assert.match(src, /write\('reasoning', value\)/);
+      assert.match(src, /clampEffort\(level, declared\)/, 'and clamps the effort before it writes');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+  });
+
+  test('0.16.0 W4: the subtitle falls back to the model alone when effort is unset', () => {
+    assert.equal(subtitleOf('gpt-5.6', 'medium'), 'gpt-5.6 · medium');
+    assert.equal(subtitleOf('gpt-5.6', ''), 'gpt-5.6', 'never "gpt-5.6 · " — a dangling separator reads as a value');
+    assert.equal(subtitleOf('', 'high'), 'high');
+    assert.equal(subtitleOf('', ''), '');
+    const inventory = normaliseModelOptions({ model: 'claude-x', provider: 'anthropic', providers: [] });
+    assert.equal(subtitleOf(inventory.model, ''), 'claude-x', 'the model comes from the server\'s inventory');
+  });
+
+  test('0.16.0 W5: the body never includes a step count or an ETA the wire lacks', () => {
+    const progress: RunProgress = {
+      sessionId: 'sess-1',
+      title: 'Deploy',
+      doing: 'Running command: docker compose pull',
+      elapsedSeconds: 252,
+      live: true,
+      needsApproval: false,
+    };
+    const body = progressBody(progress);
+    assert.match(body, /docker compose pull/, 'what it is DOING, from the tool frame');
+    assert.match(body, /4m 12s/, 'and how long, measured from the turn\'s own start');
+    assert.ok(!/step|eta\b|estim|percent|%|\bremaining\b|\d+\s*\/\s*\d+/i.test(body), 'no step count, no ETA, no percentage');
+    assert.equal(doingFromTool('shell', '{"command":"docker compose pull"}', 'en'), 'Running command: docker compose pull');
+    assert.equal(doingFromTool('read_file', '{"path":"notes.md"}', 'en'), 'Reading: notes.md');
+    // A settled notification says so instead of pretending to know where the run is.
+    const settled = progressBody({ ...progress, doing: '', elapsedSeconds: null });
+    assert.equal(settled, 'Working…');
+    assert.equal(
+      progressBody({ ...progress, needsApproval: true }),
+      'Needs approval — open Personae to decide. · 4m 12s',
+      'an approval says "needs approval" and offers no inline decision',
+    );
+  });
+
+  test('0.16.0 W5: Stop is present only while the run is live', () => {
+    const live: RunProgress = { sessionId: 'sess-1', title: 'Deploy', doing: 'x', elapsedSeconds: 5, live: true, needsApproval: false };
+    const settled: RunProgress = { ...live, live: false };
+    assert.equal(stopAvailable(live), true);
+    assert.equal(stopAvailable(settled), false, 'a Stop on a finished turn is a lie with a button');
+    const plan = progressPlan(live);
+    assert.equal(plan.kind, 'present');
+    assert.equal((plan as { data: Record<string, unknown> }).data.action, 'open+stop');
+    assert.equal(progressId('sess-1'), 'run:sess-1', 'one identifier per session, so an update replaces rather than stacks');
+
+    const src = sheet('notifications.ts');
+    assert.match(src, /if \(plan\.kind === 'dismiss'\) \{[\s\S]{0,120}dismissNotificationAsync/, 'the dismiss branch is real, not a comment');
+    assert.ok(
+      !/identifier: ['"][^'"]*(approve|deny)/i.test(src),
+      'NO inline approval action exists in this release — Stop is the only button',
+    );
+    assert.equal((src.match(/buttonTitle:/g) ?? []).length, 1, 'exactly one action: Stop');
+  });
+
+  test('0.16.0 W5: a notification for a settled turn is dismissed rather than rewritten', () => {
+    const settled: RunProgress = {
+      sessionId: 'sess-9',
+      title: 'Done',
+      doing: 'Running command: make test',
+      elapsedSeconds: 30,
+      live: false,
+      needsApproval: false,
+    };
+    assert.deepEqual(progressPlan(settled), { kind: 'dismiss', id: 'run:sess-9' }, 'dismiss, and the SAME id the live one used');
+    const live = progressPlan({ ...settled, live: true });
+    assert.equal(live.kind, 'present');
+    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    assert.match(src, /if \(settings\.notifications\.enabled\) void dismissProgress\(sessionId\);/, 'the settle path asks for a dismissal');
+    assert.match(src, /startedAt\.current = 0;/, 'and forgets the run\'s start');
+  });
+
+  test('0.16.0 W6: a valid data URL renders; an https URL still renders alt text', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+    const plan = planImage(png, 'pixel');
+    assert.equal(plan.ok, true);
+    if (plan.ok) {
+      assert.equal(plan.mime, 'image/png');
+      assert.ok(plan.bytes > 0 && plan.bytes < IMAGE_MAX_BYTES);
+    }
+    assert.equal(planImage('https://img/x.png', 'remote').ok, false);
+    assert.equal((planImage('https://img/x.png') as { reason: string }).reason, 'not-data-url');
+    assert.equal(planImage('file:///tmp/x.png').ok, false, 'file: is not a phone-visible path');
+    assert.equal(planImage('data:image/svg+xml;base64,PHN2Zz4=').ok, false, 'svg is markup, not a picture');
+
+    const body = sheet('MessageBody.tsx');
+    assert.match(body, /planImage\(props\.src, props\.alt\)/, 'the renderer asks the policy');
+    assert.match(body, /resizeMode="contain"/, 'and paints with contain');
+    assert.match(body, /return <Text style=\{styles\.imageAlt\}>\{props\.alt\}<\/Text>;/, 'everything else degrades to alt text');
+    assert.match(body, /IMAGE_MAX_HEIGHT/, 'with a fixed cap, so a tall picture cannot push the composer away');
+  });
+
+  test('0.16.0 W6: 4 MiB+ decodes to alt text', () => {
+    // 5,600,000 base64 chars = 4,200,000 decoded bytes > 4 MiB (4,194,304).
+    const payload = 'A'.repeat(5_600_000);
+    assert.ok(base64Bytes(payload) > IMAGE_MAX_BYTES, 'the fixture really is over the cap');
+    const plan = planImage(`data:image/png;base64,${payload}`, 'too big');
+    assert.equal(plan.ok, false);
+    assert.equal((plan as { reason: string }).reason, 'too-large');
+    assert.equal(isBase64(payload), true, 'and it is well-formed base64 — the SIZE is the reason');
+  });
+
+  test('0.16.0 W6: a truncated base64 payload does not throw', () => {
+    for (const bad of [
+      'data:image/png;base64,AAAAA',
+      'data:image/png;base64,',
+      'data:image/png;base64,!!!!',
+      'data:image/png;base64,AAA=AAAA',
+    ]) {
+      const plan = planImage(bad, 'broken');
+      assert.equal(plan.ok, false, `degraded: ${bad}`);
+    }
+    assert.doesNotThrow(() => planImage('data:image/png;base64,AAA', 'x'));
+    assert.doesNotThrow(() => planImage('not-a-url', 'x'));
+  });
+
+  test('0.16.0 W6: markdown parsing is unchanged for all other nodes', () => {
+    // A representative slice of the plan, unchanged by this release: only the image node gained a src.
+    assert.deepEqual(parseBlocks('# Title'), [{ t: 'h', depth: 1, c: [{ t: 'text', v: 'Title' }] }]);
+    assert.deepEqual(parseBlocks('**b** and *i*')[0], {
+      t: 'p',
+      c: [{ t: 'strong', c: [{ t: 'text', v: 'b' }] }, { t: 'text', v: ' and ' }, { t: 'em', c: [{ t: 'text', v: 'i' }] }],
+    });
+    assert.deepEqual(parseBlocks('`x`')[0], { t: 'p', c: [{ t: 'code', v: 'x' }] });
+    assert.deepEqual(parseBlocks('- a\n- b')[0].t, 'ul');
+    assert.equal(parseBlocks('| a | b |\n| - | - |\n| 1 | 2 |')[0].t, 'table');
+    // And the image node still carries the alt text it always painted.
+    const image = parseBlocks('![alt](https://x/y.png)')[0] as { c: { t: string; alt?: string }[] };
+    assert.equal(image.c[0].t, 'image');
+    assert.equal(image.c[0].alt, 'alt');
   });
 }
 
