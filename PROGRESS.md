@@ -4036,7 +4036,7 @@ compute it).
 - **Fast mode.** No wire found.
 - **Approval countdown, step totals, ETAs.** Not in the payloads.
 
-### The artifact, and the build that had to be discarded
+### The artifact, and the builds that had to be discarded
 
 Lane: `CI=1 npx expo prebuild -p android --no-install` (rc 0; `android/app/build.gradle` then reads
 `versionCode 27 / versionName "0.16.0"`) → `scripts/patch-android-signing.sh` (rc 0) →
@@ -4044,24 +4044,25 @@ Lane: `CI=1 npx expo prebuild -p android --no-install` (rc 0; `android/app/build
 (`docker run --rm --env-file ~/.personae-android/build.env -v "$PWD":/work -v "$HOME/.personae-android":/signing
 -w /work/android personae-android:1 bash -lc './gradlew :app:assembleRelease --no-daemon --console=plain'`).
 
-Three builds happened, and the record shows all three:
+Four builds happened, and the record shows all four:
 
-1. **Discarded — debug-signed.** `logs/gradle-0160.log` (`BUILD SUCCESSFUL in 14m 9s`) was built
-   WITHOUT the `-v ~/.personae-android:/signing` mount, so the script said
+1. **No artifact.** A foreground run timed out at 420 s while it was still compiling C++.
+2. **Discarded — debug-signed** (`logs/gradle-0160.log`, `BUILD SUCCESSFUL in 14m 9s`). It was built
+   WITHOUT `-v ~/.personae-android:/signing`, so the script said
    `Personae WARNING: PERSONAE_STORE_FILE missing or unreadable — this build is DEBUG-signed` and
-   `apksigner` reported `CN=Android Debug`. It was **discarded, never shipped**: an APK signed with a
-   different key cannot upgrade the installed 0.15.2.
-2. **Discarded — the foreground run that timed out** at 420 s while it was still compiling C++; its
-   log was overwritten by build 1 and produced no artifact.
-3. **Shipped —** `logs/gradle-0160-signed.log`: `Personae: release build signed with
-   /signing/personae-release.keystore`, **BUILD SUCCESSFUL in 10m 24s**, copied to
-   `dist/personae-0.16.0.apk` (131,782,465 B, sha256
-   `0295031424eadd7902a7cda8a5629572b04ed4cc7b31571d2aa192534babc5e4`).
+   `apksigner` reported `CN=Android Debug`. Discarded, never shipped: a different key cannot upgrade
+   the installed 0.15.2.
+3. **Discarded — superseded** (`logs/gradle-0160-signed.log`, `BUILD SUCCESSFUL in 10m 24s`, the
+   release keystore this time, sha256 `02950314…abc5e4`). A cosmetic code commit landed after it, so
+   by this project's freshness rule it was no longer the tip's artifact.
+4. **Shipped** (`logs/gradle-0160-final.log`, `BUILD SUCCESSFUL in 11m 10s`,
+   `Personae: release build signed with /signing/personae-release.keystore`) →
+   `dist/personae-0.16.0.apk`, **131,784,837 B**, sha256
+   `4ac3cdc0bd180a1fa576c7d97547517f41a60665188edde242b8c2d8e43ee9a0`.
 
-The prebuild itself first FAILED (`EACCES` on `android/app/build/tmp/...`) because an earlier
-container build had left root-owned files in the tree — the exact trap the APK skill names. The tree
-was chowned (`docker run … chown -R $(id -u):$(id -g) /work/android`) and the build re-run; this run's
-artifacts are owned by the host user.
+The prebuild itself first FAILED (`EACCES` on `android/app/build/tmp/…`) because an earlier container
+build had left root-owned files in the tree — the exact trap the APK skill names. The tree was
+chowned (`docker run … chown -R $(id -u):$(id -g) /work/android`) and the lane re-run.
 
 **Version, three ways, all agreeing:**
 
@@ -4076,10 +4077,11 @@ app.json                                             ->  version='0.16.0'  versi
 it installs straight over it (`adb install -r dist/personae-0.16.0.apk`) with no uninstall and no data
 loss.
 
-**The bundle carries this release's copy.** `assets/index.android.bundle` is Hermes bytecode
-(magic `c61fbc03`), 3,727,472 B; searched in BOTH encodings (the skill's UTF-16LE trap), these strings
-are present: `A Hermes pergunta`, `Hermes asks`, `Approval needed`, `Aprovar`, `request-other-` — one
-hit each in UTF-8, zero misses. So the artifact is 0.16.0's code, not a stale rebuild.
+**The artifact is fresher than the shipped source.** The release tip is `e00acc1` (committed before
+this build); `dist/personae-0.16.0.apk` is newer than it, and `assets/index.android.bundle` is Hermes
+bytecode (magic `c61fbc03`) carrying this release's copy: `A Hermes pergunta`, `Hermes asks`,
+`Approval needed`, `Aprovar`, `request-other-` — each found in the encoding it is stored in (searched
+in BOTH UTF-8 and UTF-16LE, the trap the skill names).
 
 ### Commits
 
@@ -4088,7 +4090,8 @@ hit each in UTF-8, zero misses. So the artifact is 0.16.0's code, not a stale re
 | `79a67b5` | 0.16.0 W1 — the protocol, the card, the mock, 10 checks |
 | `f060751` | 0.16.0 W2-W6 — the visibility half, 19 more checks, the mutant log |
 | `d22a68f` | 0.16.0 — version 0.16.0 / versionCode 27, the live transcript, Stop wired |
-| (this record) | PROGRESS + the evidence logs |
+| `e00acc1` | 0.16.0 — the Activity sheet's rows typed instead of `as never` (no behaviour change) |
+| this record | PROGRESS + the evidence logs |
 
-The APK was built from the tree at `d22a68f`; this record commit adds no app code (PROGRESS and
-`logs/` only), which is why the artifact still corresponds to the shipped source.
+The shipped APK was built from the tree at `e00acc1`. Everything after it is documentation and
+`logs/`, so the artifact still corresponds to the shipped source.
