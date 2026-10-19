@@ -103,6 +103,13 @@ export type DashboardSession = {
   waiting?: boolean | null;
   needs_input?: boolean | null;
   parent_session_id?: string | null;
+  /**
+   * 0.18.1 — the compression lineage, as the dashboard projects it. Every field is optional and absent
+   * on a gateway that does not send it; a row with none of them answers to its `id` alone.
+   */
+  resolved_id?: string | null;
+  _lineage_root_id?: string | null;
+  _lineage_ids?: string[] | null;
 };
 
 export type DashboardMessage = {

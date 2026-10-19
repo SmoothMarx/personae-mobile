@@ -61,6 +61,15 @@ export type HermesSession = {
   has_system_prompt?: boolean;
   has_model_config?: boolean;
   is_internal_child?: boolean;
+  /**
+   * 0.18.1 — COMPRESSION LINEAGE. Core mints a fresh tip id on every compaction and projects these so an
+   * id captured before one still resolves (`hermes_state_search.py`: "so an old compression root id
+   * resolves to the live continuation"). Tolerated when absent — a gateway that sends none of them is a
+   * row with one identity, its `id`. Read through `src/logic/identity.ts`, never directly.
+   */
+  resolved_id?: string | null;
+  _lineage_root_id?: string | null;
+  _lineage_ids?: string[] | null;
 };
 
 export type HermesMessage = {

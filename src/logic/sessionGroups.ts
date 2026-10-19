@@ -31,6 +31,11 @@
  * normalised slice without them silently deletes another client's data.
  */
 
+import { rowIdentities, type IdentifiableRow } from './identity';
+
+/** What a block builder is handed: a row (0.18.1) or a bare id (every pre-0.18.1 call site). */
+export type GroupMember = IdentifiableRow | string;
+
 export type SessionGroup = {
   id: string;
   name: string;
@@ -264,21 +269,46 @@ export type SessionGroupBlock = {
  * With no groups at all this is a single anonymous block — exactly the flat list it has always been,
  * so a profile nobody has filed anything into renders identically to 0.6.x. That property is what
  * makes this feature additive rather than a rewrite.
+ *
+ * 0.18.1 — MEMBERSHIP IS A SET INTERSECTION, and this is the fix for Pedro's "1 session" group.
+ *
+ * `entries` may be rows, not just ids. A row belongs to a group when ANY of its identities
+ * (`rowIdentities`: id, resolved_id, the lineage root, the lineage chain) is a key in `slice.members`
+ * with that group id. Membership keyed by an id a compaction has since retired therefore still claims
+ * the row — the case that drew four of five members into the ungrouped block.
+ *
+ * Two deliberate consequences:
+ *  - a row is claimed AT MOST ONCE, by the first group in the user's order that claims it. With one id
+ *    per row this could not happen (one `members` key, one group); with a lineage it can, because an old
+ *    membership and a re-filed one may both name it. Drawing it twice would be a duplicate React key;
+ *  - the ids returned are the rows' OWN ids (what the list draws and keys on), never the stored member
+ *    key — the caller resolves each of them against the rows in hand.
  */
 export function sessionGroupBlocks(
-  sessionIds: readonly string[],
+  entries: readonly GroupMember[],
   state: SessionGroupsModel | undefined,
   profile: string,
 ): SessionGroupBlock[] {
   const slice = sliceFor(state, profile);
-  const ids = sessionIds.map(String).filter(Boolean);
+  const rows: { id: string; ids: Set<string> }[] = [];
+  for (const entry of entries ?? []) {
+    const id = String(typeof entry === 'string' ? entry : entry?.id ?? '').trim();
+    if (!id) continue;
+    rows.push({ id, ids: rowIdentities(entry) });
+  }
   const blocks: SessionGroupBlock[] = [];
   const claimed = new Set<string>();
   for (const orderId of slice.order.length ? slice.order : slice.groups.map((group) => group.id)) {
     const group = slice.groups.find((entry) => entry.id === orderId);
     if (!group) continue;
-    const mine = ids.filter((id) => slice.members[id] === group.id);
-    mine.forEach((id) => claimed.add(id));
+    const mine: string[] = [];
+    for (const row of rows) {
+      if (claimed.has(row.id)) continue;
+      if ([...row.ids].some((id) => slice.members[id] === group.id)) {
+        mine.push(row.id);
+        claimed.add(row.id);
+      }
+    }
     blocks.push({
       group,
       id: group.id,
@@ -287,7 +317,7 @@ export function sessionGroupBlocks(
       sessionIds: mine,
     });
   }
-  const loose = ids.filter((id) => !claimed.has(id));
+  const loose = rows.filter((row) => !claimed.has(row.id)).map((row) => row.id);
   if (loose.length || blocks.length === 0) {
     blocks.push({ group: null, id: '__ungrouped__', name: '', collapsed: false, sessionIds: loose });
   }

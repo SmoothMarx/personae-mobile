@@ -32,6 +32,11 @@ import {
   type SessionSortModel,
 } from './logic/sessionSort';
 import { DEFAULT_FILTERS, FILTERS_STORE_KEY, normalizeFilters, type RosterFilters } from './logic/rosterFilters';
+import {
+  SESSION_ORDER_STORE_KEY,
+  normalizeSessionOrder,
+  type SessionOrderModel,
+} from './logic/sessionOrder';
 
 export const EXPANDED_STORE_KEY = 'personae.expanded.v1';
 export const HIDDEN_STORE_KEY = 'personae.hidden.v1';
@@ -96,6 +101,12 @@ export type RosterPrefs = {
    */
   sessionSort: SessionSortModel;
   /**
+   * 0.18.0 — a profile's SAVED SESSION ORDER (`session-order-v1`), adopted from the desktop pane and
+   * never written back. It is the document `manual` sorts by: without it `manual` was a mode that could
+   * be selected and read back but changed nothing. See `src/logic/sessionOrder.ts`.
+   */
+  sessionOrder: SessionOrderModel;
+  /**
    * 0.17.0 — the roster's filters (`filters-v1`): kind / activity / profiles / hidden, three
    * independent axes. Defaults are the identity, so an untouched install lists exactly what 0.16.0
    * listed. See `src/logic/rosterFilters.ts`.
@@ -112,6 +123,7 @@ export const EMPTY_PREFS: RosterPrefs = {
   sessionGroups: {},
   apropos: {},
   sessionSort: {},
+  sessionOrder: {},
   filters: DEFAULT_FILTERS,
 };
 
@@ -193,7 +205,7 @@ export function normalizeLabels(value: unknown): Record<string, string> {
 
 /** One read of every key. A corrupt blob degrades to the default rather than crashing the roster. */
 export async function loadRosterPrefs(): Promise<RosterPrefs> {
-  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw, aproposRaw, sessionSortRaw, filtersRaw] = await Promise.all([
+  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw, aproposRaw, sessionSortRaw, filtersRaw, sessionOrderRaw] = await Promise.all([
     storeGet(SECTIONS_STORE_KEY),
     storeGet(EXPANDED_STORE_KEY),
     storeGet(HIDDEN_STORE_KEY),
@@ -203,6 +215,9 @@ export async function loadRosterPrefs(): Promise<RosterPrefs> {
     storeGet(APROPOS_STORE_KEY),
     storeGet(SESSION_SORT_STORE_KEY),
     storeGet(FILTERS_STORE_KEY),
+    // 0.18.0 — adopted from the desktop pane's drag; absent on a 0.17.x install, which reads as "no
+    // saved order" and therefore leaves `manual` behaving exactly as it did.
+    storeGet(SESSION_ORDER_STORE_KEY),
   ]);
   return {
     sections: parse(sectionsRaw, EMPTY_PREFS.sections, normalizeSections),
@@ -216,6 +231,7 @@ export async function loadRosterPrefs(): Promise<RosterPrefs> {
     apropos: parse(aproposRaw, {}, normalizeApropos),
     // A 0.16.x install has neither key: no sort (activity) and no filters (the identity list).
     sessionSort: parse(sessionSortRaw, {}, normalizeSessionSort),
+    sessionOrder: parse(sessionOrderRaw, {}, normalizeSessionOrder),
     filters: parse(filtersRaw, DEFAULT_FILTERS, normalizeFilters),
   };
 }
@@ -231,6 +247,7 @@ export async function saveRosterPrefs(prefs: RosterPrefs): Promise<void> {
     storeSet(SESSION_GROUPS_STORE_KEY, JSON.stringify(prefs.sessionGroups)),
     storeSet(APROPOS_STORE_KEY, JSON.stringify(prefs.apropos)),
     storeSet(SESSION_SORT_STORE_KEY, JSON.stringify(prefs.sessionSort)),
+    storeSet(SESSION_ORDER_STORE_KEY, JSON.stringify(prefs.sessionOrder)),
     storeSet(FILTERS_STORE_KEY, JSON.stringify(prefs.filters)),
   ]);
 }

@@ -28,6 +28,10 @@ import { t, useLanguage } from '../i18n';
 import { applyShared, sharedFromPrefs, useUiSync } from '../sync/useUiSync';
 import { usePreferencesSync } from '../sync/usePreferencesSync';
 import { SYNC_KEYS } from '../sync/uiSync';
+// 0.18.0 — the composer's drafts: a module-level device store, because the THREAD owns the text and the
+// ROSTER owns the sync instance that shares it (`src/drafts.ts`).
+import { draftStore } from '../drafts';
+import { DRAFTS_SYNC_KEY } from '../logic/drafts';
 import { useAvatars } from '../Avatar';
 import {
   EMPTY_COLOURS,
@@ -175,7 +179,15 @@ export function useRoster() {
   // ── preferences (persisted behind one module, §4) ───────────────────────────
   useEffect(() => {
     let alive = true;
-    void loadRosterPrefs().then((value) => {
+    /**
+     * 0.18.0 — the DRAFTS are hydrated HERE, in the same gate as the prefs.
+     *
+     * `prefsReady` is what starts the shared sync, and `sharedFromPrefs` now includes the drafts
+     * document. Starting the sync before the device's drafts are in memory would hand `start()` an
+     * empty `drafts-v1` and let a server value seed over a document this phone already owns. One gate,
+     * one truth: when `prefsReady` is true, every local shared document is known.
+     */
+    void Promise.all([loadRosterPrefs(), draftStore.ready()]).then(([value]) => {
       if (!alive) return;
       setPrefs(value);
       setPrefsReady(true);
@@ -196,13 +208,35 @@ export function useRoster() {
     token: settings.apiKey,
     prefsReady,
     prefs,
-    onRemote: (key, value) =>
+    onRemote: (key, value) => {
+      // 0.18.0 — a DRAFT arrives, not a preference. It goes to its own store, which merges entry-wise
+      // by `at` (a newer local sentence survives) and writes through to the device copy.
+      if (key === DRAFTS_SYNC_KEY) {
+        void draftStore.adopt(value);
+        return;
+      }
       setPrefs((current) => {
         const next = applyShared(current, key, value);
         void saveRosterPrefs(next);
         return next;
-      }),
+      });
+    },
   });
+
+  /**
+   * 0.18.0 — PUSH THE DRAFTS.
+   *
+   * The draft store notifies on DURABLE changes only (a flush, a send, an adopt) — never per keystroke,
+   * so the 400 ms debounce is both the disk and the network courtesy. `noteLocal` is the one writer of
+   * the shared document; the key is READ+WRITE, unlike `session-order-v1`.
+   */
+  useEffect(
+    () =>
+      draftStore.subscribe((model) => {
+        sync.current?.noteLocal(DRAFTS_SYNC_KEY, model as unknown as Record<string, unknown>);
+      }),
+    [sync],
+  );
 
   /**
    * 0.15.1 — RE-READ ON FOREGROUND.
@@ -407,6 +441,10 @@ export function useRoster() {
         // flag is the user's filter, whose default is off — which changes nothing 0.16.0 drew, because
         // the gateway excludes hidden sessions from `session.list` unless asked.
         sessionSort: prefs.sessionSort,
+        // 0.18.0 — the pane's saved drag order, so `manual` finally means something: named ids in their
+        // saved sequence. Absent for a profile with no order, which leaves the list exactly as 0.17.0
+        // drew it (that is the additive case the release promises).
+        sessionOrder: prefs.sessionOrder,
         includeHiddenSessions: prefs.filters.hidden,
       }),
     [contacts, lastSeen, liveIds, loaded, prefs, recents, runs, search, sessionTypes],
@@ -485,7 +523,12 @@ export function useRoster() {
          * nobody has filed anything into renders identically.
          */
         const byId = new Map(sessions.map((session) => [session.id, session]));
-        const blocks = sessionGroupBlocks(sessions.map((session) => session.id), prefs.sessionGroups, row.name);
+        /**
+         * 0.18.1 — hand the block builder the ROWS, not their ids, so membership can be resolved
+         * through each row's compression lineage. A membership keyed by an id a compaction retired
+         * still claims its session instead of dumping it into the ungrouped block.
+         */
+        const blocks = sessionGroupBlocks(sessions, prefs.sessionGroups, row.name);
         /** 0.15.0 — the adopted Apropos document, for this profile only. */
         const links = linksFor(prefs.apropos, row.name);
         for (const block of blocks) {
@@ -496,7 +539,11 @@ export function useRoster() {
               profile: row.name,
               id: block.id,
               name: block.name,
-              count: block.sessionIds.length,
+              /**
+               * 0.18.1 — the count is what the list can DRAW, never the raw member count. A member the
+               * rows in hand cannot resolve must not inflate a heading the user then cannot open.
+               */
+              count: block.sessionIds.filter((id) => byId.has(id)).length,
               collapsed: block.collapsed,
               color: block.group.color,
             });
@@ -514,6 +561,9 @@ export function useRoster() {
               // session the pane dragged into an Apropos group earns its diamond with nothing to set.
               mark: markFor({
                 sessionId: session.id,
+                // 0.18.1 — the link is matched through the row's lineage too, so a child that has
+                // compacted since the pane created it keeps its ↳.
+                identities: session.identities,
                 groupId: block.group ? block.group.id : '',
                 aproposGroup: block.group ? block.group.apropos === true : false,
                 links,

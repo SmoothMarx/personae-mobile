@@ -13,9 +13,15 @@
  *                                                 the profile row; that one is sections-v1.sort)
  *   filters-v1         ⇄ prefs.filters           (0.17.0: {kind, activity, profiles, hidden}, the
  *                                                 pane's three independent axes + hidden)
- * The other shared keys (session-order, hidden) describe desktop-pane features the phone does not
- * render; the phone never writes them, so it can never clobber them. Device-local state (expanded
- * rows, search, labels) never leaves the phone.
+ *   session-order-v1     prefs.sessionOrder       (0.18.0: {profile: [sessionId, …]}, the pane's drag
+ *                                                 order — ADOPTED ONLY: the phone has no session drag,
+ *                                                 so it can never author this document)
+ *   drafts-v1          ⇄ draftStore              (0.18.0: {sessionId: {text, at}}, read AND written —
+ *                                                 a draft typed here is a draft at the desk; merged
+ *                                                 entry-wise by `at`, empty text = tombstone)
+ * The other shared keys (`hidden-v1`) describe desktop-pane features the phone does not render; the
+ * phone never writes them, so it can never clobber them. Device-local state (expanded rows, search,
+ * labels) never leaves the phone.
  *
  * Rules (same as the desktop writer in plugin.js):
  *  - local write is immediate; the push is DEBOUNCED (1.5 s idle) and carries a Lamport rev:
@@ -38,6 +44,14 @@ export const SYNC_KEYS = [
   // 0.17.0 — roster FILTERS: { kind, activity, profiles, hidden }. Three independent axes, one
   // document, accepted by the gateway's `SHARED_KEYS`. Read AND written for the same reason.
   'filters-v1',
+  // 0.18.0 — the pane's DRAG ORDER: { profile: [sessionId, …] }, what `manual` sorts by. READ-ONLY on
+  // this surface (see `READ_ONLY_KEYS`): the phone has no session drag, so it has nothing to say about
+  // this document and must never replace the desk's saved order with its own empty reading.
+  'session-order-v1',
+  // 0.18.0 — DRAFTS: { sessionId: {text, at} }. Read AND written: a sentence typed on the phone is the
+  // same sentence in the desk's composer. The merge is entry-wise by `at`, so this key is never a
+  // whole-document overwrite (see `mergeDrafts`), unlike every other key the phone pushes.
+  'drafts-v1',
   // NOTE (0.15.0): `hidden-v1` is NOT here yet. The phone stores hide as a flat `string[]` and the
   // desktop document is per-profile; adopting it before the shape is confirmed would either drop the
   // phone's list or write a guessed document over the pane's. It gets its own increment with the shape
@@ -53,8 +67,12 @@ export type SyncKey = (typeof SYNC_KEYS)[number];
  * the roster's Apropos verbs are present-but-disabled. A client that cannot author a document must not
  * be allowed to overwrite one — the desktop's links would be replaced by the phone's empty reading of
  * them. Adoption only: the value is applied to prefs, and `buildPut` refuses to emit it.
+ *
+ * `session-order-v1` (0.18.0) is here for the same reason: the pane's drag order is authored by a drag,
+ * and this surface has no session drag. Adopting it makes `manual` mean something here; writing it
+ * would erase the order the desk is actually using.
  */
-export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['apropos-v1']);
+export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['apropos-v1', 'session-order-v1']);
 
 /** The keys a push may carry. Everything else is adopt-only. */
 export const WRITABLE_KEYS = SYNC_KEYS.filter((key) => !READ_ONLY_KEYS.has(key));

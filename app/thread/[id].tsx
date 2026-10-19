@@ -45,6 +45,8 @@ import type { HermesMessage } from '../../src/api/client';
 // 0.13.0 W3 — the draft registry: the screen CONSULTS it on a 404 and CLEARS it on the first
 // successful read or submit. The mark is written by the mint, in `src/api/backend.ts`.
 import { clearDraftSession, isDraftSession, type LiveTool } from '../../src/api/backend';
+// 0.18.0 — the composer's draft, persisted on this device and merged with the desk's (`src/drafts.ts`).
+import { draftStore } from '../../src/drafts';
 import { ApiError, normalizeError } from '../../src/api/errors';
 import type { StreamHandle } from '../../src/api/transport';
 import { formatTime } from '../../src/format';
@@ -216,6 +218,47 @@ export default function ThreadScreen() {
   const insets = useSafeAreaInsets();
   const sideInset = horizontalInset(insets);
   const sidePad = { paddingLeft: space.md + sideInset, paddingRight: space.md + sideInset };
+
+  /**
+   * 0.18.0 — THE COMPOSER'S DRAFT HAS A HOME NOW.
+   *
+   * Through 0.17.0 this was `useState('')` and nothing else: navigating to another thread, backgrounding
+   * the app or a reload took the sentence with it. The store is hydrated here (idempotent — the roster
+   * already asked), read for THIS session, and written back on a 400 ms idle debounce with a flush on
+   * blur and on unmount. A draft is keyed by the STORED session id, which is the id this screen holds.
+   *
+   * The restore is guarded on `draftRef.current`: if the user has already typed while the read was in
+   * flight, those keystrokes are newer than the disk and must not be overwritten by it.
+   */
+  useEffect(() => {
+    let alive = true;
+    void draftStore.ready().then(() => {
+      if (!alive || draftRef.current) return;
+      const restored = draftStore.text(sessionId);
+      if (!restored) return;
+      draftRef.current = restored;
+      setDraft(restored);
+    });
+    return () => {
+      alive = false;
+      // Unmount is the last chance: whatever is pending in the debounce is written now.
+      void draftStore.flush();
+    };
+  }, [sessionId]);
+
+  /**
+   * 0.18.0 — the box was deliberately EMPTIED (a send, a slash command, a voice note): the stored draft
+   * goes with it. Without this the next mount would resurrect a sentence that has already been
+   * committed — the exact bug a "cleared on successful send" rule exists to prevent.
+   *
+   * `draftStore.clear` writes immediately and notifies the sync, so the empty box is also a shared
+   * tombstone: emptying it here empties it at the desk instead of leaving the old text to come back.
+   */
+  const commitDraft = useCallback(() => {
+    draftRef.current = '';
+    setDraft('');
+    void draftStore.clear(sessionId);
+  }, [sessionId]);
 
   /**
    * 0.9.0 G — the staging strip. WhatsApp's shape: pick, see what you picked, remove one, send.
@@ -768,7 +811,7 @@ export default function ThreadScreen() {
         const stagedVoice = voiceAttachment(outcome.durationMs, base64);
         // The caption typed before recording rides along, and is cleared like any other send.
         const caption = draft.trim();
-        if (caption) setDraft('');
+        if (caption) commitDraft();
         const turn = await submitTurn({
           text: caption,
           attachments: [
@@ -796,7 +839,7 @@ export default function ThreadScreen() {
         setAttachNote(t.thread.voice.recordFailed(String((error as Error)?.message ?? error)));
       }
     },
-    [dataUrlFromUri, draft, recorder, stopRecorder, submitTurn, voice],
+    [commitDraft, dataUrlFromUri, draft, recorder, stopRecorder, submitTurn, voice],
   );
 
   /** 0.11.0 R3 — tap mode's cancel: the recording is DISCARDED and nothing is sent. */
@@ -974,7 +1017,8 @@ export default function ThreadScreen() {
    */
   const runCommand = useCallback(
     async (command: string) => {
-      setDraft('');
+      // A command is dispatched from the box, so the box empties — and so does the stored draft.
+      commitDraft();
       dismissSlash();
       setAttachNote(null);
       try {
@@ -985,7 +1029,7 @@ export default function ThreadScreen() {
         setAttachNote(t.thread.slash.failed(normalizeError(error).message));
       }
     },
-    [backend, dismissSlash, profile, sessionId],
+    [backend, commitDraft, dismissSlash, profile, sessionId],
   );
 
   /**
@@ -1015,15 +1059,18 @@ export default function ThreadScreen() {
        * already follow. This clear used to run BEFORE the turn was known to have landed, so a FAILED
        * second message (the `4001` cold session) took the user's sentence with it and left only a
        * note. Now the sentence is still in the box and the real reason is in the note.
+       *
+       * 0.18.0 — and the PERSISTED draft follows the box exactly: committed here, still there after a
+       * failed turn (`commitDraft` is the only clearer, and it runs only when the text is sent).
        */
-      setDraft('');
+      commitDraft();
     } else if ((turn.reason ?? '').trim()) {
       // 0.13.0 W1 — the REAL reason, said out loud instead of being dropped: with the write inside
       // `submitTurn` gone, this is the only writer on this path. An EMPTY reason renders nothing new
       // (the note was cleared above); no generic sentence is invented for a path that never had one.
       setAttachNote((turn.reason ?? '').trim());
     }
-  }, [dismissSlash, draft, runCommand, staged, streaming, submitTurn]);
+  }, [commitDraft, dismissSlash, draft, runCommand, staged, streaming, submitTurn]);
 
   const stop = useCallback(() => {
     handleRef.current?.close();
@@ -1496,6 +1543,9 @@ export default function ThreadScreen() {
           onChangeText={(value) => {
             draftRef.current = value;
             setDraft(value);
+            // 0.18.0 — the draft is PERSISTED, not just held: a 400 ms idle debounce inside the store,
+            // plus a flush on blur and on unmount. Never a write per keystroke.
+            draftStore.note(sessionId, value);
             // 0.11.0 R5 — every keystroke re-asks, debounced and last-write-wins. A draft that stops
             // starting with `/` (or a caret parked mid-text) CLOSES the menu instead of leaving a stale
             // list on screen.
@@ -1506,7 +1556,11 @@ export default function ThreadScreen() {
             // there (§R5). The menu hides rather than splicing into a guess.
             caretAtEnd.current = event.nativeEvent.selection.end >= draftRef.current.length;
           }}
-          onBlur={dismissSlash}
+          onBlur={() => {
+            dismissSlash();
+            // Leaving the field is a natural commit point: write the pending keystrokes now.
+            void draftStore.flush();
+          }}
           placeholder={t.thread.composerPlaceholder}
           placeholderTextColor={colors.faint}
           style={styles.composerInput}

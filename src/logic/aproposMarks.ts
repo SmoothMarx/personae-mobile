@@ -76,11 +76,22 @@ export function linksFor(model: AproposModel | undefined, profile: string): Reco
  */
 export function markFor(input: {
   sessionId: string;
+  /**
+   * 0.18.1 — every id the row answers to (`rowIdentities`). A link is keyed by the id the session had
+   * when the pane created it; a compaction retires that id, and an `id`-only lookup drops the ↳ from
+   * exactly the sessions that have been compacted. Absent → the single `sessionId`, so every pre-0.18.1
+   * caller keeps its behaviour.
+   */
+  identities?: Iterable<string> | null;
   groupId: string;
   aproposGroup: boolean;
   links: Record<string, AproposLink> | undefined;
 }): '' | '↳' | '◆' {
-  if (input.links && input.links[input.sessionId]) return '↳';
+  if (input.links) {
+    const keys = input.identities ? [...input.identities] : [input.sessionId];
+    if (keys.some((id) => Boolean(input.links?.[id]))) return '↳';
+    if (input.sessionId && input.links[input.sessionId]) return '↳';
+  }
   if (input.aproposGroup && input.groupId) return '◆';
   return '';
 }

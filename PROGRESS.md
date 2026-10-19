@@ -4212,3 +4212,61 @@ Suite **388/388**, `npm run typecheck` silent.
 |---|---|
 | `75b3b45` | 0.16.0 checkpoint (manual sort, recents 200) — not a verified release |
 | `05dd087` | 0.17.0 — session sort, groups, filters, shared; APK built, device install pending |
+
+---
+
+## 0.18.0 — manual order, drafts, and a group that counts what it draws (2026-10-19)
+
+Briefs: `BRIEF-0.18.0.md` + `AMENDMENT-0.18.0-groups.md`. Builder: **cora** (`personae-0180.service`,
+18m08s, session `20261019_165511_ce5567`). Baseline `992d8cd`, suite 388/388 at hand-off.
+
+### Why the release existed
+
+Three separate things, one tree:
+
+1. **`Manual (drag)` did nothing.** The pane's saved order lives in `session-order-v1`, which the phone
+   never synced, so the mode was selectable and honest but inert.
+2. **Drafts died with the screen.** `const [draft, setDraft] = useState('')` — no persistence anywhere,
+   nothing to sync.
+3. **A group under-counted.** Pedro's group "Personae" holds three live sessions; the phone drew one.
+
+### What shipped
+
+- `src/logic/sessionOrder.ts` + `session-order-v1` in `SYNC_KEYS` as **read-only** (the phone has no
+  session drag, so it must never replace the desk's order with its own empty reading). Fed into the
+  `manual` branch of `sessionSort`.
+- `src/logic/drafts.ts` + `src/drafts.ts` + `drafts-v1` (read+write): per-session `{text, at}`,
+  entry-wise merge, `at` resolves a conflict, an emptied box is a tombstone. Composer restores on mount
+  and clears on send.
+- `src/logic/identity.ts` — `rowIdentities(row)` = `{id, resolved_id, _lineage_root_id, …_lineage_ids}`.
+  Group membership, the manual order and the Apropos lookup now claim a row when **any** identity
+  matches, which is the pane's round-9 rule (`plugin.js` `rowIdentities`). A session that has compacted
+  keeps its group.
+- The group heading's count is now **the members actually drawn** (`block.sessionIds.filter(byId.has)`),
+  not the raw member count — a member that cannot render can no longer inflate the number.
+
+### Verified
+
+`npm run typecheck` silent · `npx tsx tests/run.ts` → **401/401** · `dist/personae-0.18.0.apk`
+(131,813,585 B, `sha256 bc8682e5…5b57`, versionCode 29) **installed** over 0.17.0 in place.
+
+**Not verified on device**: the phone locked (`deviceLocked=1`) after install, so the group count, a
+draft round-trip and a manual reorder have not been seen on screen yet.
+
+### Serverside
+
+`drafts-v1` added to `ui_state.SHARED_KEYS` (9 keys); `hermes-serve` restarted, route alive.
+
+### New tooling — `~/.hermes/scripts/personae-sync-doctor.py`
+
+Read-only: per key/profile rev + age in minutes, then checks the documents against `state.db` (members
+that do not exist or are archived, Apropos links whose endpoints are gone, modes a client would reject).
+First run found **four Apropos links whose child sessions no longer exist** (`20261010_085057_2208c2`,
+`…_085538_b00aa6`, `…_093146_fb13f8`, `…_095544_973cf3`) — real drift, left in place for a decision.
+
+### Pane fix shipped alongside (plugin.js `a120d67`)
+
+The sync client latched itself off permanently on any non-contract response, and `online()`/`visible()`
+both early-returned while latched — which is how a group edited at the desk never reached the shared
+document while the pane looked healthy. Now: only a 404 latches; every other rejection backs off and
+retries; a successful pull clears the latch; focusing the window re-pulls.

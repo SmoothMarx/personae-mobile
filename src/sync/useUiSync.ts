@@ -11,13 +11,16 @@ import { normalizeColours } from '../rosterPrefs';
 import { APROPOS_SYNC_KEY, normalizeApropos } from '../logic/aproposMarks';
 import { SESSION_SORT_SYNC_KEY, normalizeSessionSort } from '../logic/sessionSort';
 import { FILTERS_SYNC_KEY, normalizeFilters } from '../logic/rosterFilters';
+import { SESSION_ORDER_SYNC_KEY, normalizeSessionOrder } from '../logic/sessionOrder';
+import { DRAFTS_SYNC_KEY, type DraftModel } from '../logic/drafts';
+import { draftStore } from '../drafts';
 import { storeGet, storeSet } from '../storage';
 import { createUiSync, httpRemote, type Obj, type SyncKey, type SyncMeta, type SyncStatus, type UiSync } from './uiSync';
 
 export const SYNC_META_STORE_KEY = 'personae.sync.meta.v1';
 
 /** Every shared key the phone renders, read out of the roster prefs. */
-export function sharedFromPrefs(prefs: RosterPrefs): Record<SyncKey, Obj> {
+export function sharedFromPrefs(prefs: RosterPrefs, drafts: DraftModel = draftStore.snapshot()): Record<SyncKey, Obj> {
   return {
     'sections-v1': prefs.sections as unknown as Obj,
     'session-colors-v1': prefs.colours.sessions as Obj,
@@ -28,6 +31,12 @@ export function sharedFromPrefs(prefs: RosterPrefs): Record<SyncKey, Obj> {
     'session-sort-v1': prefs.sessionSort as unknown as Obj,
     // 0.17.0 — FILTERS. The stored value IS the wire shape (kind / activity / profiles / hidden).
     'filters-v1': prefs.filters as unknown as Obj,
+    // 0.18.0 — READ-ONLY. The phone has no session drag, so the pane's order is consumed and never
+    // authored (`buildPut` refuses it). Normalised on load/adopt, so what reads here is legal.
+    'session-order-v1': prefs.sessionOrder as unknown as Obj,
+    // 0.18.0 — DRAFTS live in their own store, not in the prefs: they change per keystroke and must not
+    // drag a whole prefs object through React on every character. The snapshot is the same document.
+    'drafts-v1': drafts as unknown as Obj,
     // 0.15.0 — READ-ONLY. The phone cannot create an Apropos link (no `apropos.*` RPC), so this value is
     // only ever consumed: `buildPut` refuses to emit a key in `READ_ONLY_KEYS`.
     'apropos-v1': prefs.apropos as unknown as Obj,
@@ -44,8 +53,19 @@ export function applyShared(prefs: RosterPrefs, key: SyncKey, value: Obj): Roste
   // an unknown kind/activity axis drops to `all`. Neither can throw.
   if (key === SESSION_SORT_SYNC_KEY) return { ...prefs, sessionSort: normalizeSessionSort(value) };
   if (key === FILTERS_SYNC_KEY) return { ...prefs, filters: normalizeFilters(value) };
+  // 0.18.0 — READ-ONLY, adopted: the pane's drag order, applied through the total normaliser so a
+  // malformed blob degrades to "no saved order" (and `manual` then leaves the list alone) rather than
+  // to a thrown error or a guessed sequence.
+  if (key === SESSION_ORDER_SYNC_KEY) return { ...prefs, sessionOrder: normalizeSessionOrder(value) };
+  // 0.18.0 — drafts are NOT prefs: they live in `src/drafts.ts` and the roster routes this key to
+  // `draftStore.adopt` before it ever reaches `applyShared`. Handled explicitly rather than falling
+  // through, because the fallthrough below is the COLOURS branch and a draft document must never be
+  // read as a colour map.
+  if (key === DRAFTS_SYNC_KEY) return prefs;
   // Adopted from the desktop; the marks redraw from it, and nothing here is ever pushed back.
   if (key === APROPOS_SYNC_KEY) return { ...prefs, apropos: normalizeApropos(value) };
+  // The one remaining key: `session-colors-v1`.
+  if (key !== 'session-colors-v1') return prefs;
   const colours = normalizeColours({ ...prefs.colours, sessions: value });
   return { ...prefs, colours: { ...prefs.colours, sessions: colours.sessions } };
 }

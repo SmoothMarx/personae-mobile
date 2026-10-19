@@ -29,6 +29,7 @@ import { sessionTitle, toRow, type SessionRow } from './roster';
 import type { SectionsModel, SortMode } from './sections';
 import { UNASSIGNED, sectionOf } from './sections';
 import { sessionSortModeFor, sortSessions, type SessionSortMode } from './sessionSort';
+import { rowIdentities } from './identity';
 
 /** A session as the roster sees it — the rail tags every row with the profile it came from. */
 export type FeedSession = HermesSession & { profile?: string | null };
@@ -721,6 +722,11 @@ export type SessionRowModel = SessionRow & {
   profile: string;
   state: DotState;
   color: string | null;
+  /**
+   * 0.18.1 — every id this row answers to (its compression lineage), so a group membership, a saved
+   * order or an Apropos link keyed by an id a compaction has since retired still matches it.
+   */
+  identities: string[];
 };
 
 export function sessionRowModels(
@@ -752,6 +758,9 @@ export function sessionRowModels(
       profile: hit.profile,
       state: dotStateFor(session ?? null, live),
       color: coloursFor(colours, hit.profile, hit.sessionId),
+      // A hit whose session is not in the loaded feed still answers to its own id — one identity, never
+      // an empty set, so the row can never become unmatchable.
+      identities: [...rowIdentities(session ?? hit.sessionId)],
     };
   });
 }

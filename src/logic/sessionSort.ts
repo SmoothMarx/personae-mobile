@@ -28,6 +28,7 @@
  */
 
 import { toMillis } from '../format';
+import { rankIn } from './identity';
 import { sessionTitle } from './roster';
 import type { HermesSession } from '../api/client';
 
@@ -96,9 +97,23 @@ export function applySessionOrder<T extends { id?: unknown }>(sessions: readonly
   const list = Array.isArray(sessions) ? [...sessions] : [];
   const rank = new Map((Array.isArray(order) ? order : []).map((id, index) => [String(id), index]));
   if (!rank.size) return list;
-  const known = list.filter((session) => rank.has(String(session?.id ?? '')));
-  const fresh = list.filter((session) => !rank.has(String(session?.id ?? '')));
-  return [...fresh, ...known.sort((left, right) => (rank.get(String(left.id)) ?? 0) - (rank.get(String(right.id)) ?? 0))];
+  /**
+   * 0.18.1 — the order is matched through EVERY identity the row answers to, not through `id` alone.
+   * A saved order names whatever id the session had when the user dragged it; a compaction then mints a
+   * new tip, and an `id`-only compare leaves that row unranked and parked in the "fresh" half — the
+   * order silently loses exactly the rows the user positioned. Same primitive as group membership and
+   * the Apropos ↳ lookup (`src/logic/identity.ts`), so the three cannot disagree about one session.
+   */
+  const known = list.filter((session) => rankIn(session, rank) !== undefined);
+  const fresh = list.filter((session) => rankIn(session, rank) === undefined);
+  return [
+    ...fresh,
+    ...known.sort(
+      (left, right) =>
+        (rankIn(left, rank) as number) - (rankIn(right, rank) as number) ||
+        String(left?.id ?? '').localeCompare(String(right?.id ?? '')),
+    ),
+  ];
 }
 
 /** The count the pane sorts `messages` by, read honestly: absent is 0, never invented. */

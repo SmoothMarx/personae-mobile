@@ -225,6 +225,7 @@ import {
   refetchPages,
   rosterContacts,
   searchRoster,
+  sessionRowModels,
   sessionTypeChoices,
   sessionTypeEnabled,
   sessionTypeOf,
@@ -255,6 +256,21 @@ import {
   readPortable,
 } from '../src/sync/preferences';
 import { SYNC_KEYS as SYNC_KEY_LIST } from '../src/sync/uiSync';
+// 0.18.0 — the pane's saved session order (adopted, never written) and the composer's drafts.
+import {
+  SESSION_ORDER_SYNC_KEY,
+  normalizeSessionOrder,
+  orderFor,
+} from '../src/logic/sessionOrder';
+import {
+  DRAFTS_SYNC_KEY,
+  mergeDrafts,
+  normalizeDrafts,
+  withDraft,
+} from '../src/logic/drafts';
+import { createDraftStore, draftStore } from '../src/drafts';
+// 0.18.1 — row identity: every id a listing row answers to (its compression lineage).
+import { rowIdentities, storedKeyFor } from '../src/logic/identity';
 import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../src/logging';
 import { NO_CONNECTION, UNKNOWN as UNKNOWN_VERSION, systemLine, versionDetails, versionFrom, versionLabel } from '../src/logic/appVersion';
 import { contentToText, formatAge, formatDate, formatDateTime, formatHours, initialOf } from '../src/format';
@@ -7076,7 +7092,13 @@ async function main(): Promise<void> {
     assert.match(applyBlock, /querySlash\(next\)/, 'the re-query is what surfaces an argument stage');
     assert.ok(!/send\(/.test(applyBlock), 'a tap does not send');
     // dismissal: on blur, and whenever the draft stops being a `/` query
-    assert.match(src, /onBlur=\{dismissSlash\}/);
+    // 0.18.0 — the blur handler now also flushes the persisted draft, so the rule is asserted on what
+    // the handler DOES (still dismisses) rather than on the handler's exact spelling.
+    const blurAt = src.indexOf('onBlur={() => {');
+    assert.ok(blurAt > 0, 'the composer still has a blur handler');
+    const blurBlock = src.slice(blurAt, src.indexOf('placeholder=', blurAt));
+    assert.ok(blurBlock.length < 400, 'the window is the handler, not the rest of the file');
+    assert.match(blurBlock, /dismissSlash\(\)/, 'a blur DISMISSES the menu');
     assert.match(src, /caretAtEnd\.current = event\.nativeEvent\.selection\.end >= draftRef\.current\.length/);
     // a backend that cannot answer CLOSES the menu silently — never an error card
     assert.match(src, /\.catch\(\(\) => \{/);
@@ -8597,9 +8619,13 @@ async function main(): Promise<void> {
     const submitAt = sendBody.indexOf('await submitTurn(');
     const okAt = sendBody.indexOf('if (turn.ok)');
     const failAt = sendBody.indexOf('} else if (');
-    const clears = sendBody.match(/setDraft\(''\)/g) ?? [];
+    // 0.18.0 — the clear is now ONE helper (`commitDraft`), because the box and the PERSISTED draft must
+    // empty together. The rule under test is unchanged: exactly one clear, after the turn landed, inside
+    // the success branch. A bare `setDraft('')` on this path would empty the box but keep the draft.
+    const clears = sendBody.match(/commitDraft\(\)/g) ?? [];
     assert.equal(clears.length, 1, 'ONE clear on the send path');
-    const clearAt = sendBody.indexOf("setDraft('')");
+    assert.equal(sendBody.match(/setDraft\(''\)/g)?.length ?? 0, 0, 'and it is not a bare setState — the draft goes too');
+    const clearAt = sendBody.indexOf('commitDraft()');
     assert.ok(clearAt > submitAt, 'the clear runs AFTER the turn is known to have landed — it used to run before');
     assert.ok(okAt < clearAt && clearAt < failAt, 'and inside the SUCCESS branch, beside the staged-attachment clear');
     assert.ok(sendBody.indexOf('setStaged([])') < clearAt, 'the same rule the staged attachments already follow');
@@ -10344,6 +10370,577 @@ async function main(): Promise<void> {
     // MUTATION: revert the screen to `case 'move-group'` + `target.id.split(':')[1]` → both screen
     // assertions go red (that verb drew and did nothing); stop ticking `checked` in `sessionSortEntries`
     // → the tick assertion goes red.
+  });
+}
+
+// ─────────────── 0.18.0: manual order arrives, drafts stop dying with the screen ──
+//
+// Two increments, both ADDITIVE: a user with no saved order and no drafts sees exactly 0.17.0.
+//
+// Every check below names the mutation that reddens it, and each one was run.
+{
+  const NOW = 1_700_000_000_000;
+  const contact = (name: string) => ({ name, label: name, isDefault: name === 'cora', hasAvatar: false });
+  const session = (id: string, profile: string, title: string, secs: number, count: number) => ({
+    id, profile, title, message_count: count, last_active: secs, started_at: secs, source: 'cli',
+  });
+
+  test('0.18.0 O1: session-order-v1 normalisation is TOTAL — junk drops entry by entry, never throws', () => {
+    assert.equal(SESSION_ORDER_SYNC_KEY, 'session-order-v1', "the pane's own key, un-prefixed");
+    assert.deepEqual(normalizeSessionOrder(null), {});
+    assert.deepEqual(normalizeSessionOrder('junk'), {});
+    assert.deepEqual(normalizeSessionOrder(['s1']), {}, 'an array is not a document');
+    assert.deepEqual(
+      normalizeSessionOrder({
+        cora: ['s2', 's1', 's2', '', 7, '  s3  '],
+        beta: 'not-an-order',
+        '   ': ['x'],
+        gamma: [],
+        delta: { 0: 'x' },
+      }),
+      { cora: ['s2', 's1', 's3'] },
+      'non-string ids drop, ids are trimmed, the FIRST duplicate keeps its rank, and a profile whose '
+        + 'order normalises to nothing is absent rather than `[]`',
+    );
+    assert.equal(orderFor({ cora: ['s1'] }, 'cora')?.length, 1);
+    assert.equal(orderFor({ cora: [] }, 'cora'), undefined, 'an empty order and no order are the same answer');
+    assert.equal(orderFor({}, 'cora'), undefined);
+
+    // MUTATION: make `normalizeSessionOrder` trust any array (`out[profile] = rawIds`) → the `beta`
+    // assertion goes red (a string becomes an "order") and `gamma` appears as `[]`; trusting any
+    // element (`ids.push(entry)`) reddens the trimmed/deduped expectation.
+  });
+
+  test('0.18.0 O2: a saved order reorders sessions INSIDE a group box; unnamed ids keep their place', () => {
+    const sessions = [
+      session('s1', 'cora', 'Alpha', 100, 1),
+      session('s2', 'cora', 'Bravo', 300, 9),
+      session('s3', 'cora', 'Charlie', 200, 5),
+      session('s4', 'cora', 'Delta', 400, 2),
+      session('s5', 'cora', 'Echo', 500, 4),
+    ];
+    // Work holds s1 + s3 — the two whose SAVED order is the reverse of their activity order.
+    const groups = normalizeSessionGroups({
+      cora: { groups: [{ id: 'g-work', name: 'Work' }], members: { s1: 'g-work', s3: 'g-work' }, order: ['g-work'] },
+    });
+    const build = (order: Record<string, string[]>) =>
+      buildRoster({
+        contacts: [contact('cora')],
+        sessions: sessions as never[],
+        expanded: ['cora'],
+        hidden: new Set<string>(),
+        colours: null,
+        sections: { sections: [], members: {}, order: {}, collapsed: [], sort: {} } as never,
+        sort: {} as never,
+        search: null,
+        lastSeen: {},
+        loaded: {},
+        perProfile: 10,
+        sessionTypes: null,
+        live: null,
+        sessionSort: { cora: 'manual' } as never,
+        sessionOrder: order,
+      }).rows[0].sessions.map((hit) => hit.sessionId);
+
+    // Activity (what 0.17.0 drew for every mode but `name`/`messages`): 500 > 400 > 300 > 200 > 100.
+    assert.deepEqual(build({}), ['s5', 's4', 's2', 's3', 's1'], 'no order = the list untouched');
+
+    /**
+     * THE PANE'S RULE, read off `plugin.js:832-847` and NOT re-invented here: the ids the order NAMES
+     * come last in their saved sequence, and every id the order has never seen ("fresh") comes FIRST in
+     * the order the feed handed over. Fresh-first is load-bearing — the inline list stops at ten rows, so
+     * an unpositioned session parked at the tail of a long saved order is cut off the page entirely
+     * (Pedro's own 2026-10-10 report, quoted in the pane's comment). `s5` is the fresh one here.
+     */
+    const ordered = build({ cora: ['s3', 's1', 's4', 's2'] });
+    assert.deepEqual(ordered, ['s5', 's3', 's1', 's4', 's2'], 'named ids in the saved sequence, fresh ones above them');
+
+    // THE POINT OF THE INCREMENT: inside a group box the saved order holds, and it is the REVERSE of the
+    // activity order the box drew in 0.17.0.
+    const blocks = sessionGroupBlocks(ordered, groups, 'cora');
+    const work = blocks.find((block) => block.id === 'g-work')!;
+    assert.deepEqual(work.sessionIds, ['s3', 's1'], 'Work draws s3 then s1 — the saved order, not activity');
+    const loose = blocks.find((block) => block.id === '__ungrouped__')!;
+    assert.deepEqual(loose.sessionIds, ['s5', 's4', 's2'], 'and the loose rows keep theirs');
+
+    // …and the ADOPTED document reaches it: the hook feeds the prefs slice into `buildRoster`, so the
+    // wire value is what the list sorts by. Without this line the whole increment is dead-wired: every
+    // assertion above would pass while the app ignored the order entirely.
+    const hook = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(hook, /sessionOrder: prefs\.sessionOrder/, 'the hook feeds the adopted order from the prefs slice');
+
+    // MUTATION: stop feeding `input.sessionOrder?.[name]` to `sortSessions` (pass `undefined`) → `ordered`
+    // falls back to activity and BOTH deepEquals above go red. Swapping the pane's fresh/known halves
+    // (`[...known, ...fresh]`) reddens `ordered` (s5 moves to the tail) and only that. Deleting the
+    // `sessionOrder:` line from the hook reddens the last assertion alone.
+  });
+
+  test('0.18.0 O3: `manual` with NO saved order leaves the list exactly where 0.17.0 left it', () => {
+    const sessions = [
+      session('s1', 'cora', 'Alpha', 100, 1),
+      session('s2', 'cora', 'Bravo', 300, 9),
+      session('s3', 'cora', 'Charlie', 200, 5),
+    ];
+    const build = (sessionSort: Record<string, string>, sessionOrder?: Record<string, string[]>) =>
+      buildRoster({
+        contacts: [contact('cora')],
+        sessions: sessions as never[],
+        expanded: ['cora'],
+        hidden: new Set<string>(),
+        colours: null,
+        sections: EMPTY_PREFS.sections,
+        sort: {} as never,
+        search: null,
+        lastSeen: {},
+        loaded: {},
+        perProfile: 10,
+        sessionTypes: null,
+        live: null,
+        sessionSort: sessionSort as never,
+        sessionOrder,
+      }).rows[0].sessions.map((hit) => hit.sessionId);
+
+    const activity = build({});
+    assert.deepEqual(activity, ['s2', 's3', 's1']);
+    assert.deepEqual(build({ cora: 'manual' }), activity, 'manual with no order is 0.17.0 verbatim');
+    assert.deepEqual(build({ cora: 'manual' }, {}), activity, 'and so is manual with an EMPTY document');
+    assert.deepEqual(build({ cora: 'manual' }, { cora: [] }), activity, 'and with an empty order for the profile');
+    assert.deepEqual(build({ cora: 'manual' }, { beta: ['s1', 's2', 's3'] }), activity, "another profile's order is not this one's");
+
+    // MUTATION: give `applySessionOrder` a synthetic rank for unnamed ids (`rank.set(id, index)`) → the
+    // empty-order assertions go red, because "no order" would start re-ordering.
+  });
+
+  test('0.18.0 O4: session-order-v1 is ADOPTED, never WRITTEN — buildPut refuses it', () => {
+    assert.ok(SYNC_KEY_LIST.includes('session-order-v1'), 'the key is synced');
+    assert.ok(SYNC_KEY_LIST.includes('drafts-v1'), 'and so are drafts');
+    assert.equal(READ_ONLY_KEYS.has('session-order-v1'), true, 'the order is adopt-only');
+    assert.equal(WRITABLE_KEYS.includes('session-order-v1'), false, 'so it is not a writable key');
+    assert.equal(WRITABLE_KEYS.includes('drafts-v1'), true, 'drafts are READ+WRITE');
+    assert.equal(READ_ONLY_KEYS.has('apropos-v1'), true, 'and 0.15.0`s read-only key still is');
+
+    // `buildPut` refuses it even when the dirty set says otherwise — the belt-and-braces rule.
+    const meta: SyncMeta = { ...EMPTY_META, dirty: { 'session-order-v1': { cora: ['s2', 's1'] } } };
+    assert.equal(buildPut(meta), null, 'a read-only key alone produces NO PUT');
+    const mixed: SyncMeta = { ...EMPTY_META, dirty: { 'session-order-v1': { cora: ['s2'] }, 'session-sort-v1': { cora: 'manual' } } };
+    const body = buildPut(mixed)!;
+    assert.deepEqual(Object.keys(body.keys), ['session-sort-v1'], 'and a writable key beside it still goes, alone');
+
+    // The document the phone SHOWS is the adopted one, and the mapper carries it.
+    const prefs = { ...EMPTY_PREFS, sessionOrder: { cora: ['s3', 's1'] } };
+    assert.deepEqual((sharedFromPrefs(prefs, {}) as Record<string, unknown>)['session-order-v1'], { cora: ['s3', 's1'] });
+    assert.deepEqual(applyShared(prefs, SESSION_ORDER_SYNC_KEY, { cora: ['s2', 7, null] }).sessionOrder, { cora: ['s2'] });
+
+    // THE WIRE, end to end: a real sync instance, told about a local order change, must not send it —
+    // while the very next writable key DOES, which is the positive control that the harness emits PUTs.
+    const puts: PutBody[] = [];
+    const sync = createUiSync({
+      remote: { get: async () => ({ keys: {} }), put: async (sent) => { puts.push(sent); return { keys: {} }; } },
+      loadMeta: async () => null,
+      saveMeta: async () => undefined,
+      onRemote: () => undefined,
+      // Collect the debounce; every flush below is EXPLICIT and awaited, so the assertions below cannot
+      // race a timer that is still in flight.
+      setTimer: () => 1,
+      clearTimer: () => undefined,
+    });
+    return (async () => {
+      await sync.start({});
+      sync.noteLocal('session-order-v1', { cora: ['s2', 's1'] });
+      await sync.flush();
+      assert.equal(puts.length, 0, 'a local order change never reaches the wire');
+      sync.noteLocal('session-sort-v1', { cora: 'manual' });
+      await sync.flush();
+      assert.equal(puts.length, 1, 'the harness does emit PUTs — so the zero above is meaningful');
+      assert.equal('session-order-v1' in puts[0].keys, false, 'and the order is still absent from the one PUT');
+
+      // MUTATION: remove `'session-order-v1'` from `READ_ONLY_KEYS` → `buildPut` emits it, the `mixed`
+      // key list and the zero-PUT assertion both go red. Remove the key from `SYNC_KEYS` → the first
+      // two assertions redden. Drop the `READ_ONLY_KEYS` filter inside `buildPut` → only that route
+      // reddens, which is why the direct `buildPut` call is here as well as the wire run.
+    })();
+  });
+
+  test('0.18.0 D1: a draft round-trips — keystroke → device copy → another device adopts it', async () => {
+    const writes: string[] = [];
+    const first = createDraftStore({
+      load: async () => null,
+      save: async (value) => { writes.push(value); },
+      now: () => NOW,
+      setTimer: () => 1,
+      clearTimer: () => undefined,
+    });
+    assert.equal(first.text('sess-1'), '', 'an unknown session has NO draft');
+    assert.equal(first.note('sess-1', 'half a thought'), true);
+    await first.flush();
+    assert.equal(first.text('sess-1'), 'half a thought');
+    assert.equal(writes.length, 1);
+    assert.deepEqual(JSON.parse(writes[0]), { 'sess-1': { text: 'half a thought', at: NOW } }, 'the document is the wire shape');
+
+    // The device copy: a fresh store hydrates from exactly that blob (a relaunch).
+    const relaunched = createDraftStore({ load: async () => writes[0], save: async () => undefined, now: () => NOW + 1 });
+    await relaunched.ready();
+    assert.equal(relaunched.text('sess-1'), 'half a thought', 'a relaunch restores it');
+
+    // The shared document: the OTHER device's store adopts it whole.
+    const other = createDraftStore({ load: async () => null, save: async () => undefined, now: () => NOW + 2 });
+    await other.adopt(JSON.parse(writes[0]));
+    assert.equal(other.text('sess-1'), 'half a thought', 'and so does another device');
+    assert.deepEqual(other.snapshot(), { 'sess-1': { text: 'half a thought', at: NOW } }, 'with the timestamp intact, so the merge can decide later');
+
+    // MUTATION: key the store by anything but the session id (`model['x']`) → every read above returns
+    // ''. Drop `at` from the written entry → the last deepEqual goes red.
+  });
+
+  test('0.18.0 D2: `at` decides a conflict — in BOTH directions, entry by entry', () => {
+    const local = { a: { text: 'mine', at: 2000 }, b: { text: 'only here', at: 500 } };
+    const remote = { a: { text: 'theirs', at: 1000 }, c: { text: 'only there', at: 900 } };
+    assert.deepEqual(mergeDrafts(local, remote), {
+      a: { text: 'mine', at: 2000 },     // the LOCAL draft is newer: it survives
+      b: { text: 'only here', at: 500 }, // entries are decided ONE BY ONE, never as a document
+      c: { text: 'only there', at: 900 },
+    }, 'local newer');
+    assert.deepEqual(mergeDrafts(remote, local), {
+      a: { text: 'mine', at: 2000 },     // the SAME answer with the arguments swapped: the newer `at` wins
+      b: { text: 'only here', at: 500 },
+      c: { text: 'only there', at: 900 },
+    }, 'remote newer — no direction is privileged');
+    assert.deepEqual(
+      mergeDrafts({ a: { text: 'mine', at: 7 } }, { a: { text: 'theirs', at: 7 } }),
+      { a: { text: 'mine', at: 7 } },
+      'an exact tie keeps what this device already shows (a tie is not evidence of newer)',
+    );
+
+    // Through the STORE, which is where the rule actually runs on adoption.
+    const mine = createDraftStore({ load: async () => null, save: async () => undefined, now: () => 10_000 });
+    return (async () => {
+      /** Durable changes the roster would push. Adoption is not one unless it carries something local. */
+      let pushed = 0;
+      mine.subscribe(() => { pushed += 1; });
+      mine.note('sess-1', 'typed here');
+      await mine.flush();
+      assert.equal(pushed, 1, 'a keystroke flush is one push');
+
+      // (i) A stale entry for a session this device already holds NEWER text for changes nothing at all —
+      // the local text stands and nothing is re-pushed. This is the echo case the sync's `absorb` sends
+      // here whenever the server's document differs from the phone's.
+      await mine.adopt({ 'sess-1': { text: 'stale from the desk', at: 9_000 } });
+      assert.equal(mine.text('sess-1'), 'typed here', 'an older server entry does NOT overwrite the local text');
+      assert.equal(pushed, 1, 'and an unchanged document is not re-pushed — no rev-bump echo');
+
+      // (ii) A DISJOINT entry is a real merge: the union differs from both sides, so it IS pushed — the
+      // desk has to learn the sentence only this phone has.
+      await mine.adopt({ 'sess-2': { text: 'from the desk', at: 9_500 } });
+      assert.equal(mine.text('sess-2'), 'from the desk');
+      assert.equal(mine.text('sess-1'), 'typed here', 'the local draft survives the merge');
+      assert.equal(pushed, 2, 'the union is pushed');
+
+      // (iii) A newer entry for the same id does win — and, being exactly what the server said, it is not
+      // pushed back.
+      await mine.adopt({ 'sess-1': { text: 'newer from the desk', at: 11_000 } });
+      assert.equal(mine.text('sess-1'), 'newer from the desk', 'a newer one does');
+      assert.equal(pushed, 3, 'the merged document differs from the server`s (sess-2 is ours) so it is pushed once more');
+
+      // MUTATION: make the merge "remote always wins" (`out[id] = entry`) → (i)'s first assertion reddens;
+      // make it "local always wins" (`if (!mine) out[id] = entry`) → (iii)'s does. Publish on the
+      // unchanged-adopt path (`await persist(); return;` in the early return) → (i)'s push count goes to 2.
+    })();
+  });
+
+  test('0.18.0 D3: an emptied box is a TOMBSTONE — the entry is removed, never stored as ""', () => {
+    const withText = withDraft({}, 'sess-1', 'hello', 100);
+    assert.deepEqual(withText, { 'sess-1': { text: 'hello', at: 100 } });
+    const cleared = withDraft(withText, 'sess-1', '', 200);
+    assert.deepEqual(cleared, {}, 'the entry is GONE — not `{text: ""}`');
+    assert.equal(JSON.stringify(cleared).includes('""'), false, 'and nothing on the wire carries an empty string');
+    assert.deepEqual(withDraft(withText, 'sess-1', '   ', 300), {}, 'whitespace-only is empty too');
+    assert.equal(withDraft(withText, 'sess-1', 'hello', 400), withText, 'the same sentence is not a change');
+    assert.deepEqual(normalizeDrafts({ 'sess-1': { text: '', at: 5 }, 'sess-2': { text: 'k', at: 6 } }), { 'sess-2': { text: 'k', at: 6 } },
+      'a tombstone arriving from another client drops');
+
+    // Through the store: the write that follows a clear contains no key for that session at all.
+    const writes: string[] = [];
+    const store = createDraftStore({
+      load: async () => null, save: async (value) => { writes.push(value); }, now: () => NOW,
+      setTimer: () => 1, clearTimer: () => undefined,
+    });
+    return (async () => {
+      store.note('sess-1', 'bye');
+      await store.flush();
+      await store.clear('sess-1');
+      assert.equal(store.text('sess-1'), '');
+      assert.deepEqual(JSON.parse(writes[writes.length - 1]), {}, 'the device copy is empty, not `{"sess-1":{"text":""}}`');
+
+      // MUTATION: store the empty string instead of deleting (`out[id] = {text, at}`) → the three
+      // shape assertions redden. Make `clear` a no-op → `store.text` still has the text.
+    })();
+  });
+
+  test('0.18.0 D4: the store debounces, refuses an unpersisted id, and flushes on demand', async () => {
+    let clock = NOW;
+    const writes: string[] = [];
+    const timers = new Map<number, () => void>();
+    let seq = 0;
+    const store = createDraftStore({
+      load: async () => null,
+      save: async (value) => { writes.push(value); },
+      now: () => clock,
+      debounceMs: 400,
+      setTimer: (fn) => { seq += 1; timers.set(seq, fn); return seq; },
+      clearTimer: (handle) => { timers.delete(Number(handle)); },
+      // A minted-but-unwritten id: `session.create` has not landed, so there is nothing to key against.
+      durable: (id) => id !== 'minted-1',
+    });
+    const runTimers = async () => {
+      for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    assert.equal(store.note('minted-1', 'never stored'), false, 'a minted id is REFUSED');
+    assert.equal(writes.length, 0, 'and nothing is written for it');
+    assert.equal(store.note('', 'no id'), false, 'and so is a blank id');
+
+    clock = NOW + 10;
+    assert.equal(store.note('sess-1', 'a'), true);
+    clock = NOW + 20;
+    assert.equal(store.note('sess-1', 'ab'), true);
+    assert.equal(writes.length, 0, 'a keystroke does NOT write — the debounce holds it');
+    assert.equal(timers.size, 1, 'and each keystroke REPLACES the pending timer rather than adding one');
+    await runTimers();
+    assert.equal(writes.length, 1, 'one idle flush, one write');
+    assert.deepEqual(JSON.parse(writes[0]), { 'sess-1': { text: 'ab', at: NOW + 20 } }, 'carrying only the LAST keystroke');
+
+    // flush() writes a pending change NOW (blur / unmount), and is a no-op when nothing is pending.
+    clock = NOW + 30;
+    store.note('sess-2', 'typed then left');
+    await store.flush();
+    assert.equal(writes.length, 2, 'flush does not wait for the timer');
+    assert.equal(timers.size, 0, 'and it cancels it, so the write cannot land twice');
+    await store.flush();
+    assert.equal(writes.length, 2, 'a second flush with nothing pending writes nothing');
+
+    // The real default is 400 ms, measured rather than read off the source.
+    let debounceMs = 0;
+    const measured = createDraftStore({
+      load: async () => null, save: async () => undefined, now: () => NOW,
+      setTimer: (_fn, ms) => { debounceMs = ms; return 1; }, clearTimer: () => undefined,
+    });
+    measured.note('sess-1', 'x');
+    assert.equal(debounceMs, 400, 'the debounce is ~400 ms');
+
+    // And the SHIPPED instance is wired to the gateway's persisted-id fact, not to a constant:
+    // a marked draft session is refused, a settled one is stored.
+    __resetDraftSessions();
+    markDraftSession('minted-9');
+    try {
+      assert.equal(draftStore.note('minted-9', 'x'), false, 'the singleton refuses the id this app minted');
+      assert.equal(draftStore.note('stored-9', 'y'), true, 'and stores one the gateway has persisted');
+    } finally {
+      draftStore.reset();
+      __resetDraftSessions();
+    }
+
+    // MUTATION: drop the `durable()` guard → the minted-id refusal goes red. Remove the debounce (write
+    // inside `note`) → `writes.length` is 2 before the timers run. Drop `clearTimer` from `flush` → the
+    // second flush writes a third time.
+  });
+
+  test('0.18.0 D5: the thread restores its draft on mount and clears it on send', () => {
+    // (a) WHAT THE SCREEN DOES — the wiring, read off the screen, because a React hook is not callable here.
+    const screen = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    assert.match(screen, /import \{ draftStore \} from '\.\.\/\.\.\/src\/drafts';/, 'the screen owns the store');
+    assert.match(screen, /void draftStore\.ready\(\)\.then\(\(\) => \{/, 'it hydrates on mount');
+    assert.match(screen, /const restored = draftStore\.text\(sessionId\)/, 'and reads THIS session');
+    assert.match(screen, /if \(!alive \|\| draftRef\.current\) return;/, 'without overwriting what the user has already typed');
+    assert.match(screen, /draftStore\.note\(sessionId, value\)/, 'every keystroke is stored');
+    assert.match(screen, /void draftStore\.flush\(\)/, 'blur and unmount flush');
+    const commitAt = screen.indexOf('const commitDraft = useCallback');
+    assert.ok(commitAt > 0, 'there is ONE clearer');
+    const commitBlock = screen.slice(commitAt, screen.indexOf('}, [sessionId]);', commitAt));
+    assert.ok(commitBlock.length < 500, 'the window is the helper, not the rest of the file');
+    assert.match(commitBlock, /setDraft\(''\)/);
+    assert.match(commitBlock, /draftStore\.clear\(sessionId\)/, 'a send clears the box AND the stored draft');
+    // Every deliberate empty of the box goes through it: a bare `setDraft('')` anywhere else would empty
+    // the box while the draft came back on the next mount.
+    assert.equal((screen.match(/setDraft\(''\)/g) ?? []).length, 1, 'and it is the ONLY bare clear in the file');
+
+    // (b) WHAT THAT AMOUNTS TO — mount, restore, send, remount. The store's side of the contract.
+    const writes: string[] = [];
+    const store = createDraftStore({
+      load: async () => null, save: async (value) => { writes.push(value); }, now: () => NOW,
+      setTimer: () => 1, clearTimer: () => undefined,
+    });
+    return (async () => {
+      store.note('sess-1', 'a sentence I have not sent');
+      await store.flush();
+      // Navigate away and back: a NEW mount reads the same session.
+      assert.equal(store.text('sess-1'), 'a sentence I have not sent', 'the mount restores what the send did not');
+      await store.clear('sess-1'); // the successful send
+      assert.equal(store.text('sess-1'), '', 'and after the send, the remount finds nothing to restore');
+
+      // MUTATION: call `setDraft('')` instead of `commitDraft()` in the send branch → the
+      // `draftStore.clear` assertion reddens. Leave the restore unguarded (`draftRef.current` dropped) →
+      // the guard assertion reddens. Remove the `draftStore.note` line → the keystroke assertion reddens.
+    })();
+  });
+}
+
+// ───────────── 0.18.1: a group must count every member it can draw ──
+//
+// Pedro's report (AMENDMENT-0.18.0-groups.md, state 2026-10-19T15:27Z): group "Personae" holds five
+// sessions; the phone drew "1 session" under the heading. Two of the five are archived (correctly
+// absent), and the two UNARCHIVED ones — both untitled — were never claimed. Two candidate mechanisms,
+// and the fix has to survive BOTH rather than pick one:
+//   (a) lineage ids — `session.list` returns the compression TIP, while the membership is keyed by an id
+//       the session had before a compaction;
+//   (b) untitled rows — a member with `title = NULL` must still be present and claimable.
+// The desktop pane already answers (a) with `rowIdentities`/`storedKeyFor` (`plugin.js:4003`/`:4028`);
+// this is that rule, read off the pane and applied at all three places the phone matches a stored key.
+//
+// MUTATION PROOF: every check below was run against the PRE-FIX code (id-only matching) and went red —
+// see the three `G*-` mutants in the 0.18.1 harness: restoring `slice.members[row.id]`, an id-only
+// `applySessionOrder`, and an id-only `markFor` each reddens only the cases written for that rule.
+{
+  const group = (id: string, name: string) => ({ id, name, apropos: false, color: null });
+
+  test('0.18.1 G1: a group claims EVERY member it can draw — lineage ids and untitled rows alike', () => {
+    // The REPORTED case, shrunk to the four facts that matter: five members, two archived (not in the
+    // drawn rows at all), two untitled members whose ids no longer match their membership key, one
+    // ordinary titled member whose key still matches.
+    const rows = [
+      {
+        id: '20261016_111509_8be06b', title: null, preview: null, source: 'cli',
+        last_active: 300, started_at: 300, _lineage_root_id: '20260901_old_root_a',
+        _lineage_ids: ['20260901_old_root_a', '20260910_mid_a'],
+      },
+      {
+        id: '20261017_123809_2565d4', title: null, preview: null, source: 'cli',
+        last_active: 200, started_at: 200, resolved_id: '20260902_old_b',
+      },
+      {
+        id: '20261018_113316_bc89f2', title: 'Cover Graphic for Plug-in', preview: 'p', source: 'cli',
+        last_active: 100, started_at: 100,
+      },
+    ];
+    const groups = normalizeSessionGroups({
+      default: {
+        groups: [group('sg-mvdrlnzg-47zco', 'Personae')],
+        // The memberships as the DESKTOP holds them: one key per member, two of them retired by a
+        // compaction, and two naming sessions that are archived and therefore not in the drawn rows.
+        members: {
+          '20260901_old_root_a': 'sg-mvdrlnzg-47zco',
+          '20260902_old_b': 'sg-mvdrlnzg-47zco',
+          '20261018_113316_bc89f2': 'sg-mvdrlnzg-47zco',
+          '20260901_archived_a': 'sg-mvdrlnzg-47zco',
+          '20260902_archived_b': 'sg-mvdrlnzg-47zco',
+        },
+        order: ['sg-mvdrlnzg-47zco'],
+      },
+    });
+
+    // The identity primitive itself: every field tolerated, junk dropped, duplicates collapsed.
+    assert.deepEqual([...rowIdentities('  a  ')], ['a'], 'a bare id is a one-identity row');
+    assert.deepEqual([...rowIdentities(null)], []);
+    assert.deepEqual([...rowIdentities({})], []);
+    assert.deepEqual(
+      [...rowIdentities({ id: 'tip', resolved_id: 'res', _lineage_root_id: 'root', _lineage_ids: ['l1', 7, null, 'res'] })],
+      ['tip', 'res', 'root', 'l1'],
+      'tip → resolved → root → the chain, with the duplicates and the junk dropped',
+    );
+    assert.equal(storedKeyFor({ root: 'g' }, { id: 'tip', _lineage_root_id: 'root' }), 'root', 'a stored key is matched through the whole set');
+
+    // MEMBERSHIP: all three drawn rows are claimed, including the two whose membership key is an older id.
+    const blocks = sessionGroupBlocks(rows as never[], groups, 'default');
+    const personae = blocks.find((block) => block.id === 'sg-mvdrlnzg-47zco')!;
+    assert.deepEqual(
+      personae.sessionIds,
+      ['20261016_111509_8be06b', '20261017_123809_2565d4', '20261018_113316_bc89f2'],
+      'three drawn members — not the one an id-only compare found',
+    );
+    const loose = blocks.find((block) => block.id === '__ungrouped__');
+    assert.equal(loose, undefined, 'and nothing falls through into the ungrouped block');
+    for (const id of ['20260901_archived_a', '20260902_archived_b']) {
+      assert.equal(personae.sessionIds.includes(id), false, `an absent member (${id}) is not drawn`);
+    }
+
+    // THE COUNT: what can actually be drawn, never the raw member count of five.
+    const models = sessionRowModels(
+      personae.sessionIds.map((sessionId) => ({ profile: 'default', sessionId, snippet: '', source: 'metadata' as const })),
+      rows as never[],
+      null,
+    );
+    const drawn = new Set(models.map((model) => model.id));
+    assert.equal(personae.sessionIds.filter((id) => drawn.has(id)).length, 3, 'the heading reads 3, not 1 and not 5');
+    assert.ok(models.some((model) => model.id === '20261017_123809_2565d4'), 'the untitled, unarchived member HAS a row');
+
+    // A member with no matching row at all (the archived pair) inflates nothing: it is in `members`, it is
+    // in no block, so it cannot be counted. The heading's arithmetic is pinned in `useRoster` below.
+    const hook = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(
+      hook,
+      /count: block\.sessionIds\.filter\(\(id\) => byId\.has\(id\)\)\.length/,
+      'the heading counts DRAWN members, never `block.sessionIds.length`',
+    );
+    assert.match(hook, /sessionGroupBlocks\(sessions, prefs\.sessionGroups, row\.name\)/, 'and the builder is handed the ROWS, so it can see their lineage');
+
+    // MUTATION: restore id-only membership (`slice.members[row.id] === group.id`) → `personae.sessionIds`
+    // is ['20261018_113316_bc89f2'] alone, so this assertion, the ungrouped one and the count go red.
+  });
+
+  test('0.18.1 G2: a row is claimed ONCE, by the first group that claims it', () => {
+    const rows = [
+      { id: 'tip-1', title: 'Compacted', _lineage_root_id: 'root-1', last_active: 2, started_at: 2, source: 'cli' },
+      { id: 'plain-2', title: 'Loose', last_active: 1, started_at: 1, source: 'cli' },
+    ];
+    const groups = normalizeSessionGroups({
+      default: {
+        groups: [group('g-a', 'Archive'), group('g-b', 'Work')],
+        // One row, two live memberships: the old key filed it under Archive, a later drag filed the tip
+        // under Work. Drawing it in both boxes would be two rows with one React key.
+        members: { 'root-1': 'g-a', 'tip-1': 'g-b' },
+        order: ['g-a', 'g-b'],
+      },
+    });
+    const blocks = sessionGroupBlocks(rows as never[], groups, 'default');
+    assert.deepEqual(blocks.find((block) => block.id === 'g-a')!.sessionIds, ['tip-1'], "the user's first group wins");
+    assert.deepEqual(blocks.find((block) => block.id === 'g-b')!.sessionIds, []);
+    assert.deepEqual(blocks.find((block) => block.id === '__ungrouped__')!.sessionIds, ['plain-2']);
+    const drawn = blocks.flatMap((block) => block.sessionIds);
+    assert.equal(new Set(drawn).size, drawn.length, 'no session is drawn twice');
+
+    // MUTATION: drop the `claimed` guard (filter every group independently, as the pre-fix code did) →
+    // tip-1 appears in BOTH boxes and the uniqueness assertion goes red. Id-only matching reddens it too,
+    // in the other direction (it lands in g-b only).
+  });
+
+  test('0.18.1 G3: the manual order matches a row through its lineage, not its id alone', () => {
+    const sessions = [
+      { id: 'x', title: 'X', last_active: 300, started_at: 300, source: 'cli' },
+      { id: 'tip-y', title: 'Y', _lineage_root_id: 'root-y', last_active: 200, started_at: 200, source: 'cli' },
+      { id: 'z', title: 'Z', last_active: 100, started_at: 100, source: 'cli' },
+    ];
+    // The saved order names z and the id y had BEFORE it compacted (in that sequence: z first).
+    const ordered = sortSessions(sessions, 'manual', ['z', 'root-y']).map((s) => s.id);
+    assert.deepEqual(ordered, ['x', 'z', 'tip-y'], 'the compacted row takes its saved slot instead of falling into the fresh half');
+    // Id-only matching would give ['x', 'tip-y', 'z'] — the row the user positioned is pushed behind an
+    // unpositioned one, which is the same defect seen through the sort.
+    assert.deepEqual(sortSessions(sessions, 'manual', ['z']).map((s) => s.id), ['x', 'tip-y', 'z'], 'a row nothing names keeps its place');
+    assert.deepEqual(sortSessions(sessions, 'manual', ['root-y', 'z']).map((s) => s.id), ['x', 'tip-y', 'z'], 'and the order of the saved sequence is respected');
+
+    // MUTATION: restore `rank.has(String(session.id))` → the first assertion goes red (['x','tip-y','z']).
+  });
+
+  test('0.18.1 G4: the Apropos ↳ follows the lineage too', () => {
+    const links = { 'root-c': { kind: 'session', label: 'child', parent: 'p', groupId: 'g', at: 1 } };
+    assert.equal(markFor({ sessionId: 'tip-c', identities: ['tip-c', 'root-c'], groupId: '', aproposGroup: false, links }), '↳',
+      'a child compacted since the pane created the link keeps its mark');
+    assert.equal(markFor({ sessionId: 'other', identities: ['other'], groupId: '', aproposGroup: false, links }), '', 'and a row with no link still draws nothing');
+    assert.equal(markFor({ sessionId: 'tip-c', groupId: '', aproposGroup: false, links }), '', 'without identities the old contract holds — id only');
+
+    const hook = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(hook, /identities: session\.identities/, 'the roster hands the row its own lineage');
+
+    // MUTATION: drop the `identities` lookup from `markFor` → the first assertion goes red.
   });
 }
 
