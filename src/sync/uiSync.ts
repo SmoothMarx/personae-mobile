@@ -8,9 +8,14 @@
  *   session-colors-v1  ⇄ prefs.colours.sessions  (same shape: {profile: {sessionId: colour}})
  *   session-groups-v1  ⇄ prefs.sessionGroups     (0.9.0 C: the desktop pane's Groups, same shape —
  *                                                 {profile: {groups, members, order, collapsed}})
- * The other shared keys (session-sort/order/groups, hidden, apropos) describe desktop-pane features
- * the phone does not render; the phone never writes them, so it can never clobber them. Device-local
- * state (expanded rows, search, labels) never leaves the phone.
+ *   session-sort-v1    ⇄ prefs.sessionSort       (0.17.0: {profile: mode}, mode ∈ activity | manual |
+ *                                                 name | messages — the SESSIONS under a profile, not
+ *                                                 the profile row; that one is sections-v1.sort)
+ *   filters-v1         ⇄ prefs.filters           (0.17.0: {kind, activity, profiles, hidden}, the
+ *                                                 pane's three independent axes + hidden)
+ * The other shared keys (session-order, hidden) describe desktop-pane features the phone does not
+ * render; the phone never writes them, so it can never clobber them. Device-local state (expanded
+ * rows, search, labels) never leaves the phone.
  *
  * Rules (same as the desktop writer in plugin.js):
  *  - local write is immediate; the push is DEBOUNCED (1.5 s idle) and carries a Lamport rev:
@@ -27,6 +32,12 @@ export const SYNC_KEYS = [
   'sections-v1',
   'session-colors-v1',
   'session-groups-v1',
+  // 0.17.0 — SESSION sort: { profile: mode }, the pane's own `session-sort-v1`. Read AND written: a
+  // sort chosen on the phone is the same choice at the desk.
+  'session-sort-v1',
+  // 0.17.0 — roster FILTERS: { kind, activity, profiles, hidden }. Three independent axes, one
+  // document, accepted by the gateway's `SHARED_KEYS`. Read AND written for the same reason.
+  'filters-v1',
   // NOTE (0.15.0): `hidden-v1` is NOT here yet. The phone stores hide as a flat `string[]` and the
   // desktop document is per-profile; adopting it before the shape is confirmed would either drop the
   // phone's list or write a guessed document over the pane's. It gets its own increment with the shape

@@ -282,13 +282,33 @@ import {
 } from '../src/logic/swipe';
 import {
   allKeys,
+  groupPickId,
   leafKeys,
   profileMenuEntries,
   sectionMenuEntries,
   sessionGroupMenuEntries,
   sessionMenuEntries,
+  sessionSortFromKey,
   sortEntries,
 } from '../src/roster/menus';
+// 0.17.0 — session sort and the roster's filters.
+import {
+  SESSION_SORT_MODES,
+  SESSION_SORT_SYNC_KEY,
+  normalizeSessionSort,
+  sessionSortModeFor,
+  setSessionSort,
+  sortSessions,
+} from '../src/logic/sessionSort';
+import {
+  DEFAULT_FILTERS,
+  FILTERS_SYNC_KEY,
+  activeFilterCount,
+  activityBucket,
+  filterProfileRows,
+  isDefaultFilters,
+  normalizeFilters,
+} from '../src/logic/rosterFilters';
 import {
   CANCEL_DX,
   IDLE_RECORDING,
@@ -1549,8 +1569,9 @@ test('0.8.0 G: the pressable box scales too, and the REAL touch target stays >= 
   // SUPERSEDED IN PLACE (0.16.0 W3): a THIRD header control — Activity — arrives, and it takes the
   // same box and the same inflating `hitSlop` as the other two, so the floor still holds for all of
   // them. The count is the screen's, not the metrics'.
-  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 3, 'all three header buttons inflate their target');
-  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 3, 'and all three scale');
+  // SUPERSEDED IN PLACE (0.17.0): a FOURTH — Filters — takes the same box and the same `hitSlop`.
+  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 4, 'all four header buttons inflate their target');
+  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 4, 'and all four scale');
   assert.match(src, /<Ionicons name="add" size=\{H\.add\}/);
   assert.match(src, /<Ionicons name="settings-outline" size=\{H\.settings\}/);
   assert.ok(!/contract-outline|expand-outline/.test(src), 'the removed glyph is gone from the screen');
@@ -4584,14 +4605,16 @@ async function main(): Promise<void> {
 
   test('0.9.0 D: the session menu is the desktop shape — flat verbs plus one-noun submenus', () => {
     const entries = sessionMenuEntries({ title: 'S', colour: null, groups: [{ id: 'g', name: 'Work' }] });
-    // The top level, in the desktop's own order (`plugin.js:4980-4986`).
+    // The top level, in the desktop's own order (`plugin.js:4980-4986`), plus 0.17.0's two entries:
+    // `Sort sessions ▸` (the pane's `session-sort-v1`) and `Filters`, both between Group and the two
+    // pickers that the ordering rule keeps LAST.
     assert.deepEqual(
       entries.map((entry) => entry.key),
-      ['select', 'open', 'session-menu', 'apropos', 'group-session', 'colour', 'project'],
-      'Select · Open · Session · Apropos · Group · Appearance · Project',
+      ['select', 'open', 'session-menu', 'apropos', 'group-session', 'sort-sessions-menu', 'filters', 'colour', 'project'],
+      'Select · Open · Session · Apropos · Group · Sort sessions · Filters · Appearance · Project',
     );
     // "ONE NOUN PER SUBMENU" — a submenu's label is a noun, and its children are the verbs.
-    for (const key of ['open', 'session-menu', 'apropos', 'group-session']) {
+    for (const key of ['open', 'session-menu', 'apropos', 'group-session', 'sort-sessions-menu']) {
       const submenu = entries.find((entry) => entry.key === key)!;
       assert.ok(submenu.children?.length, `${key} must be a submenu`);
     }
@@ -10015,6 +10038,312 @@ async function main(): Promise<void> {
     const feed = readFileSync(join(process.cwd(), 'src', 'logic', 'rosterFeed.ts'), 'utf8');
     assert.match(feed, /lastActiveMs: latest \? toMillis\(latest\.last_active \?\? latest\.started_at\) : null/,
       'the timestamp is still the newest visible session, not a guess');
+  });
+}
+
+// ───────────────────────── 0.17.0: session sort, grouping, filters ──
+//
+// Pedro: "let's copy the sorting, grouping and filtering options available in the 'sessions' pane,
+// when right-clicking a session … The grouping and sorting are independent, meaning you can choose any
+// of the grouping options, applicable to all the sorting options."
+//
+// Every check below names the mutation that reddens it. A check that cannot go red is not evidence.
+{
+  const NOW = 1_700_000_000_000;
+  const contact = (name: string) => ({ name, label: name, isDefault: name === 'cora', hasAvatar: false });
+  const session = (id: string, profile: string, title: string, secs: number, count: number) => ({
+    id, profile, title, message_count: count, last_active: secs, started_at: secs, source: 'cli',
+  });
+
+  test('0.17.0 S1: session-sort normalisation is TOTAL — junk degrades to the default, never throws', () => {
+    assert.deepEqual([...SESSION_SORT_MODES], ['activity', 'manual', 'name', 'messages'], "the pane's four, in its order");
+    assert.equal(SESSION_SORT_SYNC_KEY, 'session-sort-v1', "the pane's key is `messenger-` + this");
+    assert.deepEqual(normalizeSessionSort(null), {});
+    assert.deepEqual(normalizeSessionSort('junk'), {});
+    assert.deepEqual(normalizeSessionSort(['activity']), {}, 'an array is not a document');
+    assert.deepEqual(
+      normalizeSessionSort({ cora: 'messages', beta: 'name', ghost: 'chronological', '': 'name', other: 7 }),
+      { cora: 'messages', beta: 'name' },
+      'a mode the pane does not define is DROPPED, so that profile reads as activity',
+    );
+    assert.equal(sessionSortModeFor({}, 'cora'), 'activity', 'the default is the 0.16.0 order');
+    assert.equal(sessionSortModeFor({ cora: 'messages' }, 'cora'), 'messages');
+    // A refused write is a no-op, not a new document (so it cannot trigger a shared write).
+    const model: Record<string, 'manual'> = { cora: 'manual' };
+    assert.equal(setSessionSort(model, 'cora', 'manual'), model, 'same mode = the SAME object');
+    assert.equal(setSessionSort(model, '   ', 'name'), model, 'a blank profile is refused');
+    assert.deepEqual(setSessionSort(model, 'beta', 'name'), { cora: 'manual', beta: 'name' });
+
+    // MUTATION: make `normalizeSessionSort` trust any string (`out[name] = mode`) → the `ghost`/`other`
+    // assertion goes red, and nothing else does.
+  });
+
+  test('0.17.0 S2: the four modes are TOTAL orders — messages uses the numeric count, manual follows the saved order', () => {
+    const sessions = [
+      session('a', 'cora', 'Beta', 100, 3),
+      session('b', 'cora', 'Alpha', 300, 9),
+      session('c', 'cora', 'Gamma', 200, 3),
+    ];
+    assert.deepEqual(sortSessions(sessions, 'activity').map((s) => s.id), ['b', 'c', 'a'], 'newest first');
+    assert.deepEqual(sortSessions(sessions, 'name').map((s) => s.id), ['b', 'a', 'c'], 'Alpha, Beta, Gamma');
+    assert.deepEqual(sortSessions(sessions, 'messages').map((s) => s.id), ['b', 'a', 'c'], '9 first, then the 3s by title');
+    assert.deepEqual(sortSessions(sessions, 'manual').map((s) => s.id), ['a', 'b', 'c'], 'no order = the list untouched');
+    assert.deepEqual(sortSessions(sessions, 'manual', ['c', 'a']).map((s) => s.id), ['b', 'c', 'a'], 'fresh first, then the saved sequence');
+    // Equal rows must not reshuffle on a poll: the id is the final tiebreak.
+    const tied = [session('z', 'cora', 'Same', 0, 1), session('y', 'cora', 'Same', 0, 1)];
+    assert.deepEqual(sortSessions(tied, 'messages').map((s) => s.id), ['y', 'z']);
+    assert.deepEqual(sortSessions(tied, 'activity').map((s) => s.id), ['y', 'z']);
+
+    // MUTATION: drop the `|| id.localeCompare` tiebreak from the messages/activity comparators → the two
+    // `tied` assertions go red (their order flips to input order) and no other check moves.
+  });
+
+  test('0.17.0 S3: sorting and grouping are INDEPENDENT — every group box survives, and orders inside it', () => {
+    const sessions = [
+      session('s1', 'cora', 'Alpha', 100, 1),
+      session('s2', 'cora', 'Zulu', 300, 9),
+      session('s3', 'cora', 'Mike', 200, 5),
+      session('s4', 'cora', 'Bravo', 400, 2),
+    ];
+    // The USER's manual grouping: Work holds s1+s2, Home holds s3, s4 stays loose.
+    const groups = normalizeSessionGroups({
+      cora: {
+        groups: [{ id: 'g-work', name: 'Work' }, { id: 'g-home', name: 'Home' }],
+        members: { s1: 'g-work', s2: 'g-work', s3: 'g-home' },
+        order: ['g-work', 'g-home'],
+      },
+    });
+    const build = (mode: string, names: string[] = ['cora']) =>
+      buildRoster({
+        contacts: names.map(contact),
+        sessions: sessions.filter((row) => names.includes(row.profile)) as never[],
+        expanded: names,
+        hidden: new Set<string>(),
+        colours: null,
+        sections: { sections: [], members: {}, order: {}, collapsed: [], sort: {} } as never,
+        sort: {} as never,
+        search: null,
+        lastSeen: {},
+        loaded: {},
+        perProfile: 10,
+        sessionTypes: null,
+        live: null,
+        sessionSort: { cora: mode } as never,
+      });
+
+    const byActivity = build('activity').rows[0].sessions.map((hit) => hit.sessionId);
+    assert.deepEqual(byActivity, ['s4', 's2', 's3', 's1'], '400 > 300 > 200 > 100');
+    const byName = build('name').rows[0].sessions.map((hit) => hit.sessionId);
+    assert.deepEqual(byName, ['s1', 's4', 's3', 's2'], 'Alpha, Bravo, Mike, Zulu');
+
+    // THE PROPERTY: partition the SORTED list, exactly as `useRoster.listRows` does.
+    const blocksByName = sessionGroupBlocks(byName, groups, 'cora');
+    assert.deepEqual(blocksByName.map((block) => block.name), ['Work', 'Home', ''], 'the group boxes are all still there');
+    assert.deepEqual(
+      blocksByName.map((block) => block.sessionIds),
+      [['s1', 's2'], ['s3'], ['s4']],
+      'and each box holds its own sessions in NAME order',
+    );
+    const blocksByActivity = sessionGroupBlocks(byActivity, groups, 'cora');
+    assert.deepEqual(blocksByActivity.map((block) => block.name), ['Work', 'Home', ''], 'grouping is unchanged by the sort');
+    assert.deepEqual(
+      blocksByActivity.map((block) => block.sessionIds),
+      [['s2', 's1'], ['s3'], ['s4']],
+      'while the same box orders its sessions by ACTIVITY — the two choices are independent',
+    );
+
+    // …and the mode is PER PROFILE, not global: a second profile keeps its own order.
+    const two = buildRoster({
+      contacts: [contact('cora'), contact('beta')],
+      sessions: [
+        session('s1', 'cora', 'Alpha', 100, 1),
+        session('s2', 'cora', 'Zulu', 300, 9),
+        session('b1', 'beta', 'Alpha', 100, 1),
+        session('b2', 'beta', 'Zulu', 300, 9),
+      ] as never[],
+      expanded: ['cora', 'beta'],
+      hidden: new Set<string>(),
+      colours: null,
+      sections: { sections: [], members: {}, order: {}, collapsed: [], sort: {} } as never,
+      sort: {} as never,
+      search: null,
+      lastSeen: {},
+      loaded: {},
+      perProfile: 10,
+      sessionTypes: null,
+      live: null,
+      sessionSort: { cora: 'name', beta: 'activity' } as never,
+    });
+    const rowFor = (name: string) => two.rows.find((row) => row.name === name)!;
+    assert.deepEqual(rowFor('cora').sessions.map((hit) => hit.sessionId), ['s1', 's2'], 'cora sorts by name');
+    assert.deepEqual(rowFor('beta').sessions.map((hit) => hit.sessionId), ['b2', 'b1'], 'beta still sorts by activity');
+
+    // MUTATION: move the sort AFTER `slice(0, perProfile)` in `buildRoster` → perProfile is 10 here, so
+    // this check stays green; the mutation that reddens it is applying the sort to the BLOCKS instead of
+    // the flat list (i.e. sorting only within the ungrouped block, or after `sessionGroupBlocks`):
+    // then `blocksByName` reports `[['s2','s1'], …]` — activity order inside Work — and the
+    // `['s1','s2']` assertion is the one that fails.
+  });
+
+  test('0.17.0 F1: filters round-trip through the shared document and the cold-start store', async () => {
+    assert.deepEqual(
+      normalizeFilters({ kind: 'withSessions', activity: 'activeNow', profiles: ['cora', 'cora', ' beta '], hidden: true }),
+      { kind: 'withSessions', activity: 'activeNow', profiles: ['cora', 'beta'], hidden: true },
+      'unique, trimmed names; a literal true',
+    );
+    assert.deepEqual(
+      normalizeFilters({ kind: 'sometimes', activity: 'lastYear', profiles: 'cora', hidden: 'yes' }),
+      DEFAULT_FILTERS,
+      'an unknown axis degrades to the default instead of filtering on a mode that means nothing',
+    );
+    assert.deepEqual(normalizeFilters(undefined), DEFAULT_FILTERS);
+
+    const prefs = {
+      ...ROSTER_EMPTY_PREFS,
+      filters: normalizeFilters({ kind: 'noSessions', activity: 'older', profiles: ['beta'], hidden: false }),
+    };
+    const shared = sharedFromPrefs(prefs);
+    assert.deepEqual(
+      shared['filters-v1'],
+      { kind: 'noSessions', activity: 'older', profiles: ['beta'], hidden: false },
+      'THE WIRE SHAPE: kind / activity / profiles / hidden, and nothing else',
+    );
+    const applied = applyShared(ROSTER_EMPTY_PREFS, 'filters-v1', { kind: 'withSessions', activity: 'bogus', profiles: [], hidden: true });
+    assert.deepEqual(applied.filters, { kind: 'withSessions', activity: 'all', profiles: [], hidden: true },
+      'a good axis lands, the unknown one degrades — one bad field cannot poison the rest');
+
+    __resetStoreProbe();
+    await saveRosterPrefs(prefs);
+    const loaded = await loadRosterPrefs();
+    assert.deepEqual(loaded.filters, prefs.filters, 'a cold start comes back with the filters, not the defaults');
+    assert.deepEqual(loaded.sessionSort, {}, 'and with no session sort, which reads as activity');
+
+    // MUTATION: drop `filters` from `saveRosterPrefs` (or the key from `sharedFromPrefs`) → the cold-start
+    // and the wire-shape assertions go red respectively.
+  });
+
+  test('0.17.0 F2: the two new keys are WRITABLE and apropos-v1 still refuses to be written', () => {
+    assert.ok((SYNC_KEY_LIST as readonly string[]).includes('session-sort-v1'), 'the phone syncs the session sort');
+    assert.ok((SYNC_KEY_LIST as readonly string[]).includes('filters-v1'), 'and the filters');
+    const meta = {
+      ...EMPTY_META,
+      dirty: {
+        'session-sort-v1': { cora: 'messages' },
+        'filters-v1': { ...DEFAULT_FILTERS },
+        'apropos-v1': { beta: { children: ['x'] } },
+      },
+    };
+    const body = buildPut(meta)!;
+    assert.deepEqual(Object.keys(body.keys).sort(), ['filters-v1', 'session-sort-v1'], 'both new keys are emitted');
+    assert.equal('apropos-v1' in body.keys, false, 'adoption never becomes authorship');
+    assert.ok(body.keys['session-sort-v1'].rev >= 1, 'and they carry a rev like every other key');
+
+    // MUTATION: remove `'apropos-v1'` from `READ_ONLY_KEYS` → `buildPut` emits it and the second
+    // assertion goes red. Removing a new key from `SYNC_KEYS` reddens the first.
+  });
+
+  test('0.17.0 F3: the axes filter PROFILE rows independently, and the default filters nothing at all', () => {
+    const rows = [
+      { name: 'alpha', sessionCount: 3, lastActiveMs: NOW - 60_000 },
+      { name: 'bravo', sessionCount: 1, lastActiveMs: NOW - 2 * 60 * 60_000 },
+      { name: 'charlie', sessionCount: 0, lastActiveMs: NOW - 3 * 24 * 60 * 60_000 },
+      { name: 'delta', sessionCount: 2, lastActiveMs: null },
+    ];
+    const names = (filters: typeof DEFAULT_FILTERS) => filterProfileRows(rows, filters, NOW).map((row) => row.name);
+
+    assert.deepEqual(names(DEFAULT_FILTERS), ['alpha', 'bravo', 'charlie', 'delta'], 'the default is the IDENTITY');
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, profiles: ['bravo', 'delta'] }), ['bravo', 'delta'], 'whitelist, in roster order');
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, kind: 'withSessions' }), ['alpha', 'bravo', 'delta']);
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, kind: 'noSessions' }), ['charlie']);
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, activity: 'activeNow' }), ['alpha'], '< 5 min');
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, activity: 'recentlyActive' }), ['bravo'], '5 min … 24 h');
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, activity: 'older' }), ['charlie', 'delta'], 'the rest, undated included');
+    assert.deepEqual(
+      names({ ...DEFAULT_FILTERS, kind: 'withSessions', activity: 'older' }),
+      ['delta'],
+      'two axes at once are ANDed, not ORed',
+    );
+    assert.deepEqual(names({ ...DEFAULT_FILTERS, profiles: ['alpha'], kind: 'noSessions' }), [], 'any axis can empty it');
+    assert.equal(activeFilterCount(DEFAULT_FILTERS), 0, 'no badge for the default');
+    assert.equal(activeFilterCount({ ...DEFAULT_FILTERS, kind: 'noSessions', profiles: ['alpha'], hidden: true }), 3);
+    assert.equal(isDefaultFilters(DEFAULT_FILTERS), true);
+    assert.equal(FILTERS_SYNC_KEY, 'filters-v1', 'the gateway accepts exactly this key');
+    assert.equal(activityBucket(NOW - 4 * 60_000, NOW), 'activeNow');
+    assert.equal(activityBucket(NOW - 6 * 60_000, NOW), 'recentlyActive', 'the buckets do not overlap');
+
+    // The hook applies them to the ROWS, before the sections partition them — and a search bypasses
+    // them, so a scope set before the question cannot swallow the answer.
+    const hook = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(hook, /filterProfileRows\(model\.rows,/, 'the roster filters its own rows');
+    assert.match(hook, /query\.trim\(\) \? DEFAULT_FILTERS : prefs\.filters/, 'and a search bypasses the filters');
+
+    // MUTATION: make `keepsProfile` OR the axes (`||`) instead of AND (`&&`) → the two-axis assertion goes
+    // red (alpha and charlie reappear); return `rows` unconditionally from `filterProfileRows` → every
+    // narrowed assertion goes red while the identity one stays green.
+  });
+
+  test('0.17.0 F4: the `hidden` axis acts on the sessions the pane flags — and only when asked', () => {
+    const build = (includeHiddenSessions: boolean) =>
+      buildRoster({
+        contacts: [contact('cora')],
+        sessions: [
+          { id: 'h1', profile: 'cora', title: 'Secret', hidden: true, last_active: 100, started_at: 100, source: 'cli' },
+          { id: 'v1', profile: 'cora', title: 'Visible', last_active: 200, started_at: 200, source: 'cli' },
+        ] as never[],
+        expanded: ['cora'],
+        hidden: new Set<string>(),
+        colours: null,
+        sections: { sections: [], members: {}, order: {}, collapsed: [], sort: {} } as never,
+        sort: {} as never,
+        search: null,
+        lastSeen: {},
+        loaded: {},
+        perProfile: 10,
+        sessionTypes: null,
+        live: null,
+        includeHiddenSessions,
+      }).rows[0];
+
+    assert.deepEqual(build(false).sessions.map((hit) => hit.sessionId), ['v1'], 'hidden: false draws the visible one only');
+    assert.deepEqual(build(true).sessions.map((hit) => hit.sessionId), ['v1', 'h1'], 'hidden: true draws the flagged one too');
+    assert.equal(build(false).sessionCount, 1, 'and the count the kind filter reads agrees with the list');
+
+    // MUTATION: ignore the input (`includeHiddenSessions` never read) → the first assertion goes red.
+  });
+
+  test('0.17.0 S4: the session menu carries the pane vocabulary — four modes ticked, a group pick that resolves', () => {
+    const entries = sessionMenuEntries({
+      title: 'S', colour: null, groups: [{ id: 'g1', name: 'Work' }], currentGroupId: 'g1', sortMode: 'messages',
+    });
+    const sortMenu = entries.find((entry) => entry.key === 'sort-sessions-menu')!;
+    assert.deepEqual(sortMenu.children!.map((child) => child.key),
+      ['ssort-activity', 'ssort-manual', 'ssort-name', 'ssort-messages'], "the pane's order, verbatim");
+    assert.deepEqual(sortMenu.children!.map((child) => child.checked), [false, false, false, true], 'the current mode is ticked');
+
+    const group = entries.find((entry) => entry.key === 'group-session')!;
+    const pick = group.children!.find((child) => child.key === 'move-to-group')!;
+    assert.deepEqual(pick.children!.map((child) => child.key), ['move-group:', 'move-group:g1'], 'Ungrouped first, then each group');
+    assert.deepEqual(pick.children!.map((child) => Boolean(child.checked)), [false, true], 'and the current group is ticked');
+
+    const loose = sessionMenuEntries({ title: 'S', colour: null, groups: [], currentGroupId: null });
+    const loosePick = loose.find((entry) => entry.key === 'group-session')!.children!.find((child) => child.key === 'move-to-group')!;
+    assert.deepEqual(loosePick.children!.map((child) => Boolean(child.checked)), [true], 'an ungrouped session ticks Ungrouped — with NO groups at all');
+
+    // The key parser: `move-group:<id>` and the bare `move-group:` (Ungrouped).
+    assert.equal(groupPickId('move-group:g1'), 'g1');
+    assert.equal(groupPickId('move-group:'), null, 'Ungrouped is the ABSENCE of a group id');
+    assert.equal(groupPickId('open-here'), undefined, 'not a group pick');
+    assert.equal(sessionSortFromKey('ssort-messages'), 'messages');
+    assert.equal(sessionSortFromKey('sort-name'), null, 'the PROFILE-row namespace is not this one');
+
+    const screen = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+    assert.match(screen, /const groupId = groupPickId\(key\)/, 'the pick is parsed by the tested function');
+    assert.ok(!/target\.id\.split\(':'\)/.test(screen), 'the old broken split over the SESSION id is gone');
+    assert.match(screen, /sessionSortFromKey\(key\)/, 'and the sort pick is resolved the same way');
+
+    // MUTATION: revert the screen to `case 'move-group'` + `target.id.split(':')[1]` → both screen
+    // assertions go red (that verb drew and did nothing); stop ticking `checked` in `sessionSortEntries`
+    // → the tick assertion goes red.
   });
 }
 

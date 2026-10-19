@@ -9,18 +9,25 @@ import { normalizeSections } from '../logic/sections';
 import { SESSION_GROUPS_SYNC_KEY, normalizeSessionGroups } from '../logic/sessionGroups';
 import { normalizeColours } from '../rosterPrefs';
 import { APROPOS_SYNC_KEY, normalizeApropos } from '../logic/aproposMarks';
+import { SESSION_SORT_SYNC_KEY, normalizeSessionSort } from '../logic/sessionSort';
+import { FILTERS_SYNC_KEY, normalizeFilters } from '../logic/rosterFilters';
 import { storeGet, storeSet } from '../storage';
 import { createUiSync, httpRemote, type Obj, type SyncKey, type SyncMeta, type SyncStatus, type UiSync } from './uiSync';
 
 export const SYNC_META_STORE_KEY = 'personae.sync.meta.v1';
 
-/** The two shared keys the phone renders, read out of the roster prefs. */
+/** Every shared key the phone renders, read out of the roster prefs. */
 export function sharedFromPrefs(prefs: RosterPrefs): Record<SyncKey, Obj> {
   return {
     'sections-v1': prefs.sections as unknown as Obj,
     'session-colors-v1': prefs.colours.sessions as Obj,
     // 0.9.0 C: the same document the desktop pane writes, so filing a session here files it there.
     'session-groups-v1': prefs.sessionGroups as unknown as Obj,
+    // 0.17.0 — SESSION sort { profile: mode }. Written as stored: the normaliser already ran on load
+    // and on adopt, so what travels is a legal document and the pane can read it unchanged.
+    'session-sort-v1': prefs.sessionSort as unknown as Obj,
+    // 0.17.0 — FILTERS. The stored value IS the wire shape (kind / activity / profiles / hidden).
+    'filters-v1': prefs.filters as unknown as Obj,
     // 0.15.0 — READ-ONLY. The phone cannot create an Apropos link (no `apropos.*` RPC), so this value is
     // only ever consumed: `buildPut` refuses to emit a key in `READ_ONLY_KEYS`.
     'apropos-v1': prefs.apropos as unknown as Obj,
@@ -33,6 +40,10 @@ export function applyShared(prefs: RosterPrefs, key: SyncKey, value: Obj): Roste
   // 0.9.0 C — the desktop's slice lands through the same normaliser a local load uses, so a malformed
   // heading from another client degrades to the flat list rather than to a crash.
   if (key === SESSION_GROUPS_SYNC_KEY) return { ...prefs, sessionGroups: normalizeSessionGroups(value) };
+  // 0.17.0 — a mode the pane no longer knows (or a hand-edited blob) drops to the default per profile;
+  // an unknown kind/activity axis drops to `all`. Neither can throw.
+  if (key === SESSION_SORT_SYNC_KEY) return { ...prefs, sessionSort: normalizeSessionSort(value) };
+  if (key === FILTERS_SYNC_KEY) return { ...prefs, filters: normalizeFilters(value) };
   // Adopted from the desktop; the marks redraw from it, and nothing here is ever pushed back.
   if (key === APROPOS_SYNC_KEY) return { ...prefs, apropos: normalizeApropos(value) };
   const colours = normalizeColours({ ...prefs.colours, sessions: value });

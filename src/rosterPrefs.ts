@@ -26,6 +26,12 @@ import {
 import { storeGet, storeSet } from './storage';
 import type { ColourModel } from './logic/rosterFeed';
 import { normalizeApropos, type AproposModel } from './logic/aproposMarks';
+import {
+  SESSION_SORT_STORE_KEY,
+  normalizeSessionSort,
+  type SessionSortModel,
+} from './logic/sessionSort';
+import { DEFAULT_FILTERS, FILTERS_STORE_KEY, normalizeFilters, type RosterFilters } from './logic/rosterFilters';
 
 export const EXPANDED_STORE_KEY = 'personae.expanded.v1';
 export const HIDDEN_STORE_KEY = 'personae.hidden.v1';
@@ -33,6 +39,9 @@ export const COLOURS_STORE_KEY = 'personae.colours.v1';
 export const LABELS_STORE_KEY = 'personae.labels.v1';
 /** Adopted from the desktop's `apropos-v1`; cached so the marks survive a cold start offline. */
 export const APROPOS_STORE_KEY = 'personae.apropos.v1';
+// 0.17.0 — `SESSION_SORT_STORE_KEY` and `FILTERS_STORE_KEY` (declared in the two `logic/` modules) are
+// the cold-start caches for the shared documents this release adds. A phone that starts offline must
+// come back with the user's own sort and filters rather than the defaults.
 
 /**
  * The palette. A fixed set (never a free colour picker): the plugin validates against its own
@@ -80,6 +89,18 @@ export type RosterPrefs = {
    * slice the desktop reads (and vice versa). See `src/logic/sessionGroups.ts`.
    */
   sessionGroups: SessionGroupsModel;
+  /**
+   * 0.17.0 — SESSION sort, per profile (`session-sort-v1`). A DIFFERENT vocabulary from
+   * `sections.sort` above: that one orders profile rows, this one orders the sessions underneath a
+   * profile. See `src/logic/sessionSort.ts`.
+   */
+  sessionSort: SessionSortModel;
+  /**
+   * 0.17.0 — the roster's filters (`filters-v1`): kind / activity / profiles / hidden, three
+   * independent axes. Defaults are the identity, so an untouched install lists exactly what 0.16.0
+   * listed. See `src/logic/rosterFilters.ts`.
+   */
+  filters: RosterFilters;
 };
 
 export const EMPTY_PREFS: RosterPrefs = {
@@ -90,6 +111,8 @@ export const EMPTY_PREFS: RosterPrefs = {
   labels: {},
   sessionGroups: {},
   apropos: {},
+  sessionSort: {},
+  filters: DEFAULT_FILTERS,
 };
 
 /**
@@ -170,7 +193,7 @@ export function normalizeLabels(value: unknown): Record<string, string> {
 
 /** One read of every key. A corrupt blob degrades to the default rather than crashing the roster. */
 export async function loadRosterPrefs(): Promise<RosterPrefs> {
-  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw, aproposRaw] = await Promise.all([
+  const [sectionsRaw, expandedRaw, hiddenRaw, coloursRaw, labelsRaw, groupsRaw, aproposRaw, sessionSortRaw, filtersRaw] = await Promise.all([
     storeGet(SECTIONS_STORE_KEY),
     storeGet(EXPANDED_STORE_KEY),
     storeGet(HIDDEN_STORE_KEY),
@@ -178,6 +201,8 @@ export async function loadRosterPrefs(): Promise<RosterPrefs> {
     storeGet(LABELS_STORE_KEY),
     storeGet(SESSION_GROUPS_STORE_KEY),
     storeGet(APROPOS_STORE_KEY),
+    storeGet(SESSION_SORT_STORE_KEY),
+    storeGet(FILTERS_STORE_KEY),
   ]);
   return {
     sections: parse(sectionsRaw, EMPTY_PREFS.sections, normalizeSections),
@@ -189,6 +214,9 @@ export async function loadRosterPrefs(): Promise<RosterPrefs> {
     sessionGroups: parse(groupsRaw, {}, normalizeSessionGroups),
     // Adopted, never authored: a 0.14.x install has no links and loads as "none", which marks nothing.
     apropos: parse(aproposRaw, {}, normalizeApropos),
+    // A 0.16.x install has neither key: no sort (activity) and no filters (the identity list).
+    sessionSort: parse(sessionSortRaw, {}, normalizeSessionSort),
+    filters: parse(filtersRaw, DEFAULT_FILTERS, normalizeFilters),
   };
 }
 
@@ -202,6 +230,8 @@ export async function saveRosterPrefs(prefs: RosterPrefs): Promise<void> {
     storeSet(LABELS_STORE_KEY, JSON.stringify(prefs.labels)),
     storeSet(SESSION_GROUPS_STORE_KEY, JSON.stringify(prefs.sessionGroups)),
     storeSet(APROPOS_STORE_KEY, JSON.stringify(prefs.apropos)),
+    storeSet(SESSION_SORT_STORE_KEY, JSON.stringify(prefs.sessionSort)),
+    storeSet(FILTERS_STORE_KEY, JSON.stringify(prefs.filters)),
   ]);
 }
 

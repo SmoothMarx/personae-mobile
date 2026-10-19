@@ -32,6 +32,8 @@
  * one irreversible verb in the whole roster).
  */
 
+import { SESSION_SORT_MODES, type SessionSortMode } from '../logic/sessionSort';
+
 export type MenuEntry = {
   key: string;
   /** A key into the string table, resolved by the screen (`menuLabel`). */
@@ -92,14 +94,22 @@ export function profileMenuEntries(input: ProfileMenuInput): MenuEntry[] {
 export type SessionMenuInput = {
   title: string;
   colour: string | null;
-  /** 0.9.0 C — is this session already in a group? The filing verb flips. */
-  inGroup?: boolean;
   /** 0.9.0 D — the groups this profile has, for `Group ▸ Move to group`. */
   groups?: { id: string; name: string }[];
   /** 0.9.0 D — is this session hidden from the pane's own list? */
   hidden?: boolean;
   /** 0.9.0 E — can this long press also open a selection? (The WhatsApp model.) */
   canSelect?: boolean;
+  /**
+   * 0.17.0 — the group this session is in RIGHT NOW (`null` = ungrouped), so `Move to group ▸` ticks
+   * it. Without this the picker offered the verb and never said which answer was current.
+   */
+  currentGroupId?: string | null;
+  /**
+   * 0.17.0 — the SESSION sort for this session's profile (`session-sort-v1`). Not the profile-row
+   * sort: a session belongs to a profile, and its menu chooses the order of that profile's sessions.
+   */
+  sortMode?: SessionSortMode;
 };
 
 /**
@@ -108,6 +118,9 @@ export type SessionMenuInput = {
  */
 export function sessionMenuEntries(input: SessionMenuInput): MenuEntry[] {
   const groups = input.groups ?? [];
+  /** 0.17.0 — the answer `Move to group ▸` ticks. `null` = ungrouped (the ABSENCE of a membership). */
+  const currentGroup = input.currentGroupId ?? null;
+  const sortMode: SessionSortMode = input.sortMode ?? 'activity';
   const entries: MenuEntry[] = [];
   // 1. Select — the inline verb. On the phone it opens the multiselect MODE (0.9.0 E) on the row
   //    that was held, which is the WhatsApp model the user chose.
@@ -176,34 +189,41 @@ export function sessionMenuEntries(input: SessionMenuInput): MenuEntry[] {
         },
       ],
     },
-    // 5. Group ▸ — filing, and only filing.
+    // 5. Group ▸ — filing, and only filing. 0.17.0: the pane's full shape — `Move to group ▸` is
+    //    ALWAYS there, Ungrouped is always its first answer, and the group the session is in is
+    //    ticked. (It used to appear only once a group existed, and nothing was ever ticked.)
     {
       key: 'group-session',
       label: 'group',
       icon: 'folder-outline',
       children: [
         { key: 'new-session-group', label: 'newSessionGroup', icon: 'add-circle-outline' },
-        ...(groups.length
-          ? [
-              {
-                key: 'move-to-group',
-                label: 'moveToGroup',
-                icon: 'arrow-forward-circle-outline',
-                children: [
-                  ...groups.map((group) => ({
-                    key: `move-group:${group.id}`,
-                    label: group.name,
-                    icon: 'folder-outline',
-                  })),
-                  ...(input.inGroup
-                    ? [{ key: 'move-group:', label: 'ungrouped', icon: 'ban-outline' } as MenuEntry]
-                    : []),
-                ],
-              },
-            ]
-          : []),
+        {
+          key: 'move-to-group',
+          label: 'moveToGroup',
+          icon: 'arrow-forward-circle-outline',
+          children: [
+            { key: 'move-group:', label: 'ungrouped', icon: 'ban-outline', checked: currentGroup === null },
+            ...groups.map((group) => ({
+              key: `move-group:${group.id}`,
+              label: group.name,
+              icon: 'folder-outline',
+              checked: currentGroup === group.id,
+            })),
+          ],
+        },
       ],
     },
+    // 5b. Sort sessions ▸ — 0.17.0. The pane's four modes (`session-sort-v1`), applied to THIS
+    //     session's profile. A different noun from `Sort ▸` on a profile row, which orders profiles.
+    {
+      key: 'sort-sessions-menu',
+      label: 'sortSessionsTitle',
+      icon: 'swap-vertical-outline',
+      children: sessionSortEntries(sortMode),
+    },
+    // 5c. Filters — 0.17.0. One entry on the roster and one here, opening the same sheet.
+    { key: 'filters', label: 'filters', icon: 'options-outline' },
     // 6. Appearance — the swatch palette, drawn in the sheet's own body. The desktop draws its
     //    picker in the menu body too (its SDK ships no submenu family), so this IS parity.
     { key: 'colour', label: 'sessionColour', icon: 'color-palette-outline' },
@@ -264,13 +284,64 @@ export function sectionMenuEntries(): MenuEntry[] {
   ];
 }
 
-/** Sort modes, as a submenu's children, for a profile's `Sort sessions ▸`. */
+/** Sort modes, as a submenu's children, for a profile's `Sort sessions ▸` (PROFILE row order). */
 export function sortEntries(current: 'activity' | 'name' | 'sessions' | 'manual' = 'activity'): MenuEntry[] {
   return [
     { key: 'sort-activity', label: 'sortActivity', icon: 'time-outline', checked: current === 'activity' },
     { key: 'sort-name', label: 'sortName', icon: 'text-outline', checked: current === 'name' },
     { key: 'sort-sessions', label: 'sortSessions', icon: 'list-outline', checked: current === 'sessions' },
   ];
+}
+
+// ─────────────────────────────── 0.17.0: SESSION sort + the group picker ──
+
+/**
+ * The four SESSION modes as a submenu's children — the pane's own order and keys, but a separate key
+ * namespace (`ssort-*`) from the profile-row `sort-*` above, so the two vocabularies can never be
+ * mistaken for one another at a call site.
+ */
+export function sessionSortEntries(current: SessionSortMode = 'activity'): MenuEntry[] {
+  const icons: Record<SessionSortMode, string> = {
+    activity: 'time-outline',
+    manual: 'reorder-three-outline',
+    name: 'text-outline',
+    messages: 'chatbubbles-outline',
+  };
+  const labels: Record<SessionSortMode, string> = {
+    activity: 'sessionSortActivity',
+    manual: 'sessionSortManual',
+    name: 'sessionSortName',
+    messages: 'sessionSortMessages',
+  };
+  return SESSION_SORT_MODES.map((mode) => ({
+    key: `ssort-${mode}`,
+    label: labels[mode],
+    icon: icons[mode],
+    checked: current === mode,
+  }));
+}
+
+/** The mode a `ssort-*` menu key selects, or `null` for any other key. */
+export function sessionSortFromKey(key: string): SessionSortMode | null {
+  if (!key.startsWith('ssort-')) return null;
+  const mode = key.slice('ssort-'.length);
+  return (SESSION_SORT_MODES as readonly string[]).includes(mode) ? (mode as SessionSortMode) : null;
+}
+
+const MOVE_GROUP_PREFIX = 'move-group:';
+
+/**
+ * Resolve a `Move to group ▸` pick.
+ *
+ * `undefined` = not a group pick at all; `null` = Ungrouped (the bare `move-group:` key); a string = a
+ * group id. This exists because the old call site read the pick off a bare `case 'move-group'` (which
+ * never matched a suffixed key) and then split the SESSION id on `:` — so the verb drew, and did
+ * nothing. Parsing the key in one exported function makes that un-repeatable and testable.
+ */
+export function groupPickId(key: string): string | null | undefined {
+  if (!key.startsWith(MOVE_GROUP_PREFIX)) return undefined;
+  const id = key.slice(MOVE_GROUP_PREFIX.length).trim();
+  return id || null;
 }
 
 /** Every LEAF key a menu can emit — the inventory the suite walks so nothing silently disappears. */

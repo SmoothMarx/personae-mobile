@@ -69,6 +69,21 @@ import {
   sessionGroupBlocks,
   toggleGroupCollapsed,
 } from '../logic/sessionGroups';
+// 0.17.0 — SESSION sort (per profile) and the roster's filters. Two more pure modules, so the screen
+// still decides nothing.
+import {
+  sessionSortModeFor,
+  setSessionSort,
+  type SessionSortMode,
+} from '../logic/sessionSort';
+import {
+  DEFAULT_FILTERS,
+  activeFilterCount,
+  filterProfileRows,
+  isDefaultFilters,
+  normalizeFilters,
+  type RosterFilters,
+} from '../logic/rosterFilters';
 import { linksFor, markFor } from '../logic/aproposMarks';
 import { profileSlug } from './plusMenu';
 import { profileEchoDisagreement } from '../logic/profileEcho';
@@ -387,6 +402,12 @@ export function useRoster() {
         perProfile: 10,
         sessionTypes,
         live: liveIds,
+        // 0.17.0 — the order a profile's sessions are drawn in, and whether the pane's hidden
+        // sessions are drawn at all. The sort's absence means `activity` (0.16.0's order); the hidden
+        // flag is the user's filter, whose default is off — which changes nothing 0.16.0 drew, because
+        // the gateway excludes hidden sessions from `session.list` unless asked.
+        sessionSort: prefs.sessionSort,
+        includeHiddenSessions: prefs.filters.hidden,
       }),
     [contacts, lastSeen, liveIds, loaded, prefs, recents, runs, search, sessionTypes],
   );
@@ -410,10 +431,25 @@ export function useRoster() {
 
   // The 'No group' label comes from the string table, so a language switch must recompute it.
   const language = useLanguage();
-  const groups = useMemo(
-    () => groupsFor(prefs.sections, model.rows, (row) => row.name, t.roster.groups.ungrouped),
+  /**
+   * 0.17.0 — FILTERS narrow PROFILE ROWS, before the sections partition them, so a group's count is
+   * what is actually drawn under it and an emptied group draws the "how to fill it" sentence rather
+   * than a heading over nothing. `isDefaultFilters` is the identity, so an untouched install takes the
+   * same path as 0.16.0 and `filterProfileRows` returns the rows untouched.
+   *
+   * SEARCH BYPASSES THEM, deliberately — the same rule the session-type filter already follows: a
+   * query is the user asking to SEE something, and a scope set before the question must not hide the
+   * answer (a profile whitelist that silently swallows a hit would read as a broken search).
+   */
+  const visibleRows = useMemo(
+    () => filterProfileRows(model.rows, query.trim() ? DEFAULT_FILTERS : prefs.filters, Date.now()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [model.rows, prefs.sections, language],
+    [model.rows, prefs.filters, query, language],
+  );
+  const groups = useMemo(
+    () => groupsFor(prefs.sections, visibleRows, (row) => row.name, t.roster.groups.ungrouped),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleRows, prefs.sections, language],
   );
 
   const listRows = useMemo<RosterListRow[]>(() => {
@@ -807,6 +843,52 @@ export function useRoster() {
     [mutate, prefs.sessionGroups],
   );
 
+  /**
+   * 0.17.0 — the SESSION sort verbs. One profile at a time, through `mutate`, so the choice is
+   * persisted AND pushed as `session-sort-v1` (its diff loop covers every `SYNC_KEY`, the two new ones
+   * included). A no-op returns the SAME prefs object, so re-picking the current mode writes nothing.
+   */
+  const sessionSortActions = useMemo(
+    () => ({
+      set: (profile: string, mode: SessionSortMode) =>
+        mutate((current) => {
+          const next = setSessionSort(current.sessionSort, profile, mode);
+          return next === current.sessionSort ? current : { ...current, sessionSort: next };
+        }),
+      modeFor: (profile: string) => sessionSortModeFor(prefs.sessionSort, profile),
+    }),
+    [mutate, prefs.sessionSort],
+  );
+
+  /**
+   * 0.17.0 — the filter verbs. `set` takes a partial patch so the sheet can flip one axis; the value is
+   * re-normalised on the way in, which is what keeps a half-built object from reaching the shared
+   * document. `clear` returns the SAME prefs when there is nothing to clear.
+   */
+  const filterActions = useMemo(
+    () => ({
+      set: (patch: Partial<RosterFilters>) =>
+        mutate((current) => {
+          const next = normalizeFilters({ ...current.filters, ...patch });
+          return JSON.stringify(next) === JSON.stringify(current.filters) ? current : { ...current, filters: next };
+        }),
+      /** Add or remove ONE profile from the whitelist (the sheet's multi-select). */
+      toggleProfile: (profile: string) =>
+        mutate((current) => {
+          const name = String(profile ?? '').trim();
+          if (!name) return current;
+          const has = current.filters.profiles.includes(name);
+          const profiles = has
+            ? current.filters.profiles.filter((entry) => entry !== name)
+            : [...current.filters.profiles, name];
+          return { ...current, filters: normalizeFilters({ ...current.filters, profiles }) };
+        }),
+      clear: () =>
+        mutate((current) => (isDefaultFilters(current.filters) ? current : { ...current, filters: DEFAULT_FILTERS })),
+    }),
+    [mutate],
+  );
+
   return {
     ready: ready && prefsReady,
     configured,
@@ -835,6 +917,14 @@ export function useRoster() {
     /** 0.9.0 C — the session groups themselves, and the verbs that write them. */
     sessionGroups: prefs.sessionGroups,
     sessionGroupActions,
+    /** 0.17.0 — the per-profile SESSION sort, and the verb that writes it. */
+    sessionSort: prefs.sessionSort,
+    sessionSortActions,
+    /** 0.17.0 — the roster's filters, the verbs that write them, and the badge count. */
+    filters: prefs.filters,
+    filterActions,
+    filtersActive: activeFilterCount(prefs.filters),
+    filtersDefault: isDefaultFilters(prefs.filters),
     prefs,
     /** Every profile from the server, in roster order — the "New session" picker's content. */
     contacts,

@@ -28,6 +28,7 @@ import { IDLE_ROLLUP, dotStateFor, profileRollup } from './lights';
 import { sessionTitle, toRow, type SessionRow } from './roster';
 import type { SectionsModel, SortMode } from './sections';
 import { UNASSIGNED, sectionOf } from './sections';
+import { sessionSortModeFor, sortSessions, type SessionSortMode } from './sessionSort';
 
 /** A session as the roster sees it — the rail tags every row with the profile it came from. */
 export type FeedSession = HermesSession & { profile?: string | null };
@@ -432,6 +433,12 @@ export type RosterProfileRow = {
   age: string;
   dot: Rollup;
   lastActiveMs: number | null;
+  /**
+   * 0.17.0 — how many sessions this profile HAS on the list, independent of whether the row is
+   * expanded. `sessions` is empty for a collapsed row (nothing is drawn under it), so it cannot answer
+   * the filters' "has / has not visible sessions" question; this can.
+   */
+  sessionCount: number;
   /** Conversations, newest first. Only the *expanded* set is rendered in full. */
   sessions: SearchHit[];
   /** Job runs (cron/webhook), shown under their own profile, marked automatic. */
@@ -538,6 +545,23 @@ export function buildRoster(input: {
    * reveals a hidden type rather than losing it.
    */
   sessionTypes?: SessionTypes | null;
+  /**
+   * 0.17.0 — SESSION sort, per profile (`session-sort-v1`). Absent means `activity`, which is the
+   * order 0.16.0 drew: additive by construction. Applied to the list BEFORE anything partitions it,
+   * which is what makes grouping and sorting independent.
+   */
+  sessionSort?: Record<string, SessionSortMode>;
+  /** 0.17.0 — a profile's saved session order (the pane's `session-order-v1`), used by `manual` only. */
+  sessionOrder?: Record<string, string[]>;
+  /**
+   * 0.17.0 — draw sessions the pane flags `hidden`.
+   *
+   * ABSENT MEANS TRUE, so every pre-0.17 call site keeps drawing exactly what it drew. The roster
+   * passes `prefs.filters.hidden`, whose default is `false` — and that default is still additive: the
+   * gateway's `session.list` excludes hidden rows unless `include_hidden` is asked for, so 0.16.0 was
+   * never handed one. The axis earns its place the moment a page DOES carry one.
+   */
+  includeHiddenSessions?: boolean;
 }): RosterModel {
   const now = input.now ?? Date.now();
   const expanded = input.expanded instanceof Set ? input.expanded : new Set(input.expanded ?? []);
@@ -586,7 +610,9 @@ export function buildRoster(input: {
     const all = byProfile[name] ?? [];
     // Every conversation, whatever the type filter says: this is the SEARCH corpus, so hiding a
     // type from the default view can never make it unreachable by search.
-    const visible = filterSessionTypes(all, types);
+    const visible = filterSessionTypes(all, types).filter(
+      (session) => input.includeHiddenSessions !== false || session.hidden !== true,
+    );
     const searching = Boolean(needle);
     const profileHit = Boolean(search?.profileHits.includes(name));
     const sessionHits = all.filter((session) => hitIds.has(`${name}\u0000${session.id}`));
@@ -598,11 +624,30 @@ export function buildRoster(input: {
 
     // A row's preview, age and light describe what is actually ON the list, so they come from the
     // visible set — except while searching, when a revealed hidden session is exactly the point.
+    // Note this stays in ACTIVITY order even when the list is drawn by another mode: the preview is
+    // the profile's latest session, not whichever row the sort put first.
     const shown = searching ? all : visible;
     const latest = shown[0];
     const alreadyOpen = expanded.has(name) || Boolean(search?.autoExpand.includes(name));
     const isHidden = hidden.has(name) && !searching;
-    const rowsForProfile = alreadyOpen ? (searching && !profileHit ? all : visible.slice(0, perProfile)) : [];
+    /**
+     * 0.17.0 — SORT, THEN PARTITION. The order is chosen per profile here, on the list the row is
+     * about to draw, and it happens BEFORE `sessionGroupBlocks` cuts the ids into headings
+     * (`src/roster/useRoster.ts`) — so a user can pick `name` and still get their Group boxes, with
+     * the sessions inside each box in name order. Sorting and grouping are independent by
+     * construction, not by convention.
+     *
+     * The slice comes AFTER the sort: with `messages`, "the ten most-used sessions" and "the ten
+     * newest, then sorted among themselves" are different answers, and the first is the one the mode
+     * promises.
+     */
+    const drawable = searching && !profileHit ? all : visible;
+    const ordered = sortSessions(
+      drawable,
+      sessionSortModeFor(input.sessionSort, name),
+      input.sessionOrder?.[name],
+    );
+    const rowsForProfile = alreadyOpen ? (searching && !profileHit ? ordered : ordered.slice(0, perProfile)) : [];
     const rowSessions: SearchHit[] = rowsForProfile.map((session) => {
       const hit = hitIds.get(`${name}\u0000${session.id}`);
       if (hit) return { ...hit, snippet: hit.snippet || firstLine(String(session.preview ?? '')) };
@@ -629,6 +674,7 @@ export function buildRoster(input: {
       age: latest ? formatAge(toMillis(latest.last_active ?? latest.started_at), now) : '',
       dot: profileRollup(shown, input.lastSeen?.[name] ?? 0, input.live ?? null),
       lastActiveMs: latest ? toMillis(latest.last_active ?? latest.started_at) : null,
+      sessionCount: visible.length,
       sessions: searching ? rowSessions : rowsForProfile.length ? rowSessions : [],
       automatic: (runsByProfile[name] ?? [])
         .filter(runVisible)

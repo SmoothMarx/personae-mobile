@@ -50,7 +50,11 @@ MAX_REV = 2 ** 53
 
 SHARED_KEYS: frozenset[str] = frozenset({
     "session-sort-v1", "session-order-v1", "sections-v1", "session-groups-v1",
-    "session-colors-v1", "hidden-v1", "apropos-v1"})
+    "session-colors-v1", "hidden-v1", "apropos-v1",
+    # 0.17.0 — roster filters (kind / activity / profiles / hidden). Kept in step with the installed
+    # copy at ~/.hermes/plugins/personae/dashboard/ui_state.py: this vendored file is what a fresh
+    # checkout would serve, and a missing key here is a 400 that silently drops a sync batch.
+    "filters-v1"})
 #: Named so the 400 can say WHY (they are per-device by design), not just "unknown".
 DEVICE_LOCAL_KEYS: frozenset[str] = frozenset({
     "expanded-v1", "search", "activity-toasts", "toasts", "scroll", "pane-width", "width",

@@ -85,8 +85,12 @@ import {
   sectionMenuEntries,
   sessionGroupMenuEntries,
   sessionMenuEntries,
+  groupPickId,
+  sessionSortFromKey,
   sortEntries,
 } from '../src/roster/menus';
+// 0.17.0 — the filter sheet, reachable from the header glyph and from a session's menu.
+import { FilterSheet } from '../src/roster/FilterSheet';
 import { plusMenuEntries, profileFromPickerKey, profilePickerEntries } from '../src/roster/plusMenu';
 import { useSettings } from '../src/SettingsContext';
 import { loadWizardState, shouldAutoOpen } from '../src/connect/wizardSession';
@@ -131,6 +135,8 @@ export default function RosterScreen() {
   /** 0.9.0 C — the session being filed into a group (the picker is this sheet's own child). */
   const [filingSession, setFilingSession] = useState<{ profile: string; id: string; title: string } | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState(false);
+  /** 0.17.0 — the filter sheet's visibility (one sheet, two doors: the header and the session menu). */
+  const [filtersOpen, setFiltersOpen] = useState(false);
   /** 0.16.0 W3 — the Activity sheet's own visibility. */
   const [activityOpen, setActivityOpen] = useState(false);
   const [prompt, setPrompt] = useState<PromptMode>('none');
@@ -274,6 +280,19 @@ export default function RosterScreen() {
         return t.roster.menu.sortName;
       case 'sortSessions':
         return t.roster.menu.sortSessions;
+      // ── 0.17.0: SESSION sort + filters ──
+      case 'sortSessionsTitle':
+        return t.roster.menu.sortSessionsTitle;
+      case 'sessionSortActivity':
+        return t.roster.menu.sessionSortActivity;
+      case 'sessionSortManual':
+        return t.roster.menu.sessionSortManual;
+      case 'sessionSortName':
+        return t.roster.menu.sessionSortName;
+      case 'sessionSortMessages':
+        return t.roster.menu.sessionSortMessages;
+      case 'filters':
+        return t.roster.menu.filters;
       case 'copyId':
         return t.roster.menu.copyId;
       case 'hide':
@@ -567,6 +586,28 @@ export default function RosterScreen() {
         >
           <Ionicons name="add" size={H.add} color={colors.text} />
         </Pressable>
+        {/* 0.17.0 — the FILTERS glyph. It replaces nothing: the count badge appears only when an axis
+            is off the default, and the same sheet is reachable from a session's long-press menu. */}
+        <Pressable
+          onPress={() => setFiltersOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={
+            roster.filtersActive ? `${t.roster.filters.open} · ${t.roster.filters.active(roster.filtersActive)}` : t.roster.filters.open
+          }
+          hitSlop={H.hitSlop}
+          style={({ pressed }) => [
+            styles.headerIcon,
+            { width: H.boxWidth, height: H.boxHeight },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="options-outline" size={H.add} color={roster.filtersActive ? colors.accent : colors.text} />
+          {roster.filtersActive ? (
+            <View style={styles.filterBadge}>
+              <Text style={styles.filterBadgeText}>{roster.filtersActive}</Text>
+            </View>
+          ) : null}
+        </Pressable>
         {/* 0.16.0 W3 — what is running right now, from data this screen already holds. */}
         <Pressable
           onPress={() => setActivityOpen(true)}
@@ -720,6 +761,21 @@ export default function RosterScreen() {
                 style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
               >
                 <Text style={styles.primaryText}>{t.roster.types.noneAction}</Text>
+              </Pressable>
+            </View>
+          ) : !roster.filtersDefault && !roster.query.trim() ? (
+            /* 0.17.0 — filters emptied the list. A blank screen here would read as "this box has no
+               profiles"; this state says what happened and offers the way back in one tap. */
+            <View style={styles.centered}>
+              <Text style={styles.emptyTitle}>{t.roster.filters.emptyTitle}</Text>
+              <Text style={styles.emptyBody}>{t.roster.filters.emptyBody}</Text>
+              <Pressable
+                onPress={() => roster.filterActions.clear()}
+                accessibilityRole="button"
+                accessibilityLabel={t.roster.filters.clear}
+                style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryText}>{t.roster.filters.clear}</Text>
               </Pressable>
             </View>
           ) : (
@@ -978,9 +1034,12 @@ export default function RosterScreen() {
             ? sessionMenuEntries({
                 title: sessionMenu.title,
                 colour: null,
-                inGroup: Boolean(roster.sessionGroups[sessionMenu.profile]?.members?.[sessionMenu.id] ?? null),
+                // 0.17.0 — the picker TICKS the group the session is actually in. `null` = ungrouped.
+                currentGroupId: roster.sessionGroups[sessionMenu.profile]?.members?.[sessionMenu.id] ?? null,
                 hidden: roster.isSessionHidden(sessionMenu.profile, sessionMenu.id),
                 groups: roster.sessionGroups[sessionMenu.profile]?.groups ?? [],
+                // 0.17.0 — the SESSION sort for this session's profile (`session-sort-v1`), ticked.
+                sortMode: roster.sessionSortActions.modeFor(sessionMenu.profile),
               })
             : []
         }
@@ -989,6 +1048,25 @@ export default function RosterScreen() {
         onPick={(key: string) => {
           const target = sessionMenu;
           if (!target) return;
+          /**
+           * 0.17.0 — the two parametrised picks, resolved BEFORE the switch: `move-group:<id>` (and
+           * the bare `move-group:` = Ungrouped) and `ssort-<mode>`. The old call site matched a bare
+           * `case 'move-group'` that a suffixed key can never hit, then split the SESSION id on `:` —
+           * the verb drew and did nothing. `groupPickId` is the single parser, and it is tested.
+           */
+          const groupId = groupPickId(key);
+          if (groupId !== undefined) {
+            roster.sessionGroupActions.file(target.profile, [target.id], groupId);
+            if (groupId === null) roster.say(t.roster.sessionGroups.ungrouped);
+            closeMenu();
+            return;
+          }
+          const sessionMode = sessionSortFromKey(key);
+          if (sessionMode) {
+            roster.sessionSortActions.set(target.profile, sessionMode);
+            closeMenu();
+            return;
+          }
           switch (key) {
             case 'open':
               roster.openSession(target.profile, target.id, target.title);
@@ -1033,14 +1111,16 @@ export default function RosterScreen() {
             case 'file-into-group':
               setFilingSession({ profile: target.profile, id: target.id, title: target.title });
               break;
-            case 'move-group':
-              // `move-group:` (nothing after the colon) means Ungrouped.
-              roster.sessionGroupActions.file(target.profile, [target.id], target.id.split(':')[1] || null);
-              closeMenu();
-              break;
+            // `move-group:*` is handled above, before the switch — a parametrised key never matches a
+            // bare case, which is how this verb used to draw and do nothing.
             case 'remove-from-group':
               roster.sessionGroupActions.file(target.profile, [target.id], null);
               closeMenu();
+              break;
+            // 0.17.0 — the same sheet the header glyph opens.
+            case 'filters':
+              closeMenu();
+              setFiltersOpen(true);
               break;
             case 'archive':
               void roster.archiveSession(target.profile, target.id);
@@ -1141,7 +1221,7 @@ export default function RosterScreen() {
       <ActionSheet
         visible={sortSheetOpen}
         title={t.roster.menu.sort}
-        entries={sortEntries()}
+        entries={sortEntries(roster.sections.sort.all ?? 'activity')}
         labelOf={menuLabel}
         onClose={() => setSortSheetOpen(false)}
         onPick={(key: string) => {
@@ -1149,6 +1229,18 @@ export default function RosterScreen() {
           roster.sectionActions.setSort('all', mode);
           setSortSheetOpen(false);
         }}
+      />
+
+      {/* ── 0.17.0: the filter sheet. ONE sheet, two doors: the header glyph and a session's menu. ── */}
+      <FilterSheet
+        visible={filtersOpen}
+        filters={roster.filters}
+        profiles={roster.contacts.map((contact) => ({ name: contact.name, label: contact.label }))}
+        activeCount={roster.filtersActive}
+        onChange={(patch) => roster.filterActions.set(patch)}
+        onToggleProfile={(name) => roster.filterActions.toggleProfile(name)}
+        onClear={() => roster.filterActions.clear()}
+        onClose={() => setFiltersOpen(false)}
       />
 
       {/* ── 0.9.0 C: the SESSION group heading's menu — deleting it never deletes a session ───── */}
@@ -1284,6 +1376,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bannerWrap: { gap: 2, paddingBottom: space.sm },
+  /** 0.17.0 — the count on the filters glyph. Absolute inside the icon's own box, so the header's
+   *  three other glyphs keep their alignment whatever the number is. */
+  filterBadge: {
+    position: 'absolute',
+    top: 1,
+    right: 1,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 3,
+    borderRadius: 8,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterBadgeText: { color: colors.accentText, fontSize: 10, fontWeight: '700' },
   bannerBody: { color: colors.faint, fontSize: font.small, paddingHorizontal: space.md },
   help: { color: colors.faint, fontSize: font.small, paddingHorizontal: space.md, paddingBottom: space.xs },
   emptyGroup: { paddingHorizontal: space.md, paddingBottom: space.md },
