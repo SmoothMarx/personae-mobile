@@ -9958,6 +9958,66 @@ async function main(): Promise<void> {
   });
 }
 
+
+// ─────────────────────────────────────── 0.16.0 profile sorting ──
+//
+// Pedro: "include a sorting option for latest activity, just like a messenger app. the profile with
+// the latest activity jumps to the top." The option existed; two things stopped it being true:
+//   (1) `manual` was never implemented — nothing read `sections.order`, so the mode the desktop writes
+//       on the first drag fell through to the activity comparator and the modes were interchangeable;
+//   (2) a profile's timestamp came only from the 60-row recents window, so a quiet profile had
+//       `lastActiveMs = null` and could never jump.
+{
+  const contacts = ['alpha', 'bravo', 'charlie'].map((name) => ({
+    name, label: name, isDefault: false, hasAvatar: false,
+  }));
+  const session = (id: string, profile: string, secs: number) => ({
+    id, profile, title: id, last_active: secs, started_at: secs, source: 'cli',
+  });
+
+  const build = (sortAll: string, order: string[] = []) =>
+    buildRoster({
+      contacts: contacts as any,
+      sessions: [
+        session('a1', 'alpha', 300),
+        session('b1', 'bravo', 900),
+        session('c1', 'charlie', 600),
+      ] as any,
+      expanded: new Set<string>(),
+      hidden: new Set<string>(),
+      colours: null,
+      sections: { sections: [], members: {}, order: { all: order }, collapsed: [], sort: { all: sortAll } } as any,
+      sort: { all: sortAll } as any,
+      search: null,
+      lastSeen: {},
+      loaded: {},
+      perProfile: 10,
+      sessionTypes: null,
+      live: null,
+    });
+
+  test('0.16.0 P1: activity puts the newest profile first', () => {
+    const rows = build('activity').rows.map((r: any) => r.name);
+    assert.deepEqual(rows, ['bravo', 'charlie', 'alpha'], '900 > 600 > 300');
+  });
+
+  test('0.16.0 P2: manual follows the saved order instead of falling through to activity', () => {
+    const rows = build('manual', ['alpha', 'bravo', 'charlie']).rows.map((r: any) => r.name);
+    assert.deepEqual(rows, ['alpha', 'bravo', 'charlie'], 'the dragged order wins');
+    const unknownFirst = build('manual', ['charlie']).rows.map((r: any) => r.name);
+    assert.deepEqual(unknownFirst, ['charlie', 'bravo', 'alpha'],
+      'a profile the order has never seen keeps activity order below the named ones');
+  });
+
+  test('0.16.0 P3: the recents window is wide enough for every profile to have a timestamp', () => {
+    const src = readFileSync(join(process.cwd(), 'src', 'roster', 'useRoster.ts'), 'utf8');
+    assert.match(src, /const RECENTS_LIMIT = 200;/, '60 left quiet profiles undatable, so they could never jump');
+    const feed = readFileSync(join(process.cwd(), 'src', 'logic', 'rosterFeed.ts'), 'utf8');
+    assert.match(feed, /lastActiveMs: latest \? toMillis\(latest\.last_active \?\? latest\.started_at\) : null/,
+      'the timestamp is still the newest visible session, not a guess');
+  });
+}
+
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;
   for (const item of tests) {

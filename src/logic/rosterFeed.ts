@@ -639,10 +639,32 @@ export function buildRoster(input: {
 
   const sort = input.sort ?? {};
   const mode: SortMode = sort.all ?? 'activity';
+  /**
+   * MANUAL IS A MODE, NOT A FALLTHROUGH (0.16.0).
+   *
+   * Until now nothing read `sections.order`, so `manual` — the mode the desktop writes the moment a
+   * profile is dragged — fell through to the activity comparator and silently behaved as `activity`.
+   * That made every mode interchangeable and made "why does it not follow my drag?" unanswerable.
+   * Order: named ids in their saved sequence, then everything the order has never seen, still by
+   * activity (a brand-new profile must not be parked at the bottom of a long saved order).
+   */
+  const manualOrder = input.sections?.order?.all ?? [];
+  const manualIndex = new Map(manualOrder.map((name, index) => [name, index]));
+  const byActivity = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+    (b.lastActiveMs ?? 0) - (a.lastActiveMs ?? 0);
+
   rows.sort((a, b) => {
     if (mode === 'name') return a.label.localeCompare(b.label, 'pt');
     if (mode === 'sessions') return b.sessions.length - a.sessions.length;
-    return (b.lastActiveMs ?? 0) - (a.lastActiveMs ?? 0);
+    if (mode === 'manual') {
+      const ai = manualIndex.get(a.name);
+      const bi = manualIndex.get(b.name);
+      if (ai !== undefined && bi !== undefined) return ai - bi;
+      if (ai !== undefined) return -1;
+      if (bi !== undefined) return 1;
+      return byActivity(a, b);
+    }
+    return byActivity(a, b);
   });
 
   return { rows, matches, autoExpand: search?.autoExpand ?? [], automaticSeen: runs.length, automaticHidden: runs.length - runs.filter(runVisible).length };

@@ -105,7 +105,16 @@ export type RosterListRow =
 
 const SEARCH_DEBOUNCE_MS = 320;
 const LAZY_PAGE = 25;
-const RECENTS_LIMIT = 60;
+/**
+ * 0.16.0 — 200, not 60.
+ *
+ * The activity sort is only as good as the newest session it can see for a profile, and this slice is
+ * the ONLY source of a profile's timestamp (`/api/profiles` carries none). At 60 box-wide, a quiet
+ * profile's newest conversation could sit outside the window, leaving `lastActiveMs` null — a zero that
+ * cannot jump, however the roster is sorted. 200 covers every profile several times over on this box
+ * (22 profiles) while staying a metadata-only page; the desktop asks 500 for the same reason.
+ */
+const RECENTS_LIMIT = 200;
 const RUNS_LIMIT = 20;
 
 export function useRoster() {
