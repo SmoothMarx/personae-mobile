@@ -154,3 +154,41 @@ Three things encoded deliberately:
 
 `USE_EXIT_NODE` was **not** implemented: the target here is a tailnet *peer*, not an exit node, so
 it buys nothing and the brief says it is not needed.
+
+## D15 — 2026-10-19 — What is shared state, what stays on the device
+
+**Decision.** The roster's *arrangement* is one document shared by every surface; the *view* is not.
+
+**Shared, read and written by both** (`session-sort-v1`, `filters-v1`, `sections-v1`,
+`session-groups-v1`, `session-colors-v1`): how a profile's sessions are ordered, which groups they sit
+in, what is filtered, and the colours. Pedro: *"they should sync together"*.
+
+**Adopted only** (`apropos-v1`): the phone cannot author a link — there is no `apropos.*` RPC — so it
+reads the marks and never writes the document. A client that cannot author a document must not be able
+to overwrite one, enforced in `READ_ONLY_KEYS` + a `buildPut` refusal rather than by convention.
+
+**Device-local, deliberately:** expanded rows, scroll position, search text, toasts, pane width, the
+gateway address/token, message visibility (Pedro's call: per phone), and — for now — profile labels.
+These describe what *this screen* is looking at or what *this device* can do; syncing them would make two
+surfaces fight over one truth.
+
+**Read state is neither.** `last_read_at` is core session state (`SessionDB.set_session_read`, stamped
+across the compression lineage), reached through `unread:false` on the session PATCH. Carrying it in the
+options document would create two writers for one fact.
+
+**Consequence accepted:** choosing a sort or a filter on the phone changes the desktop's list too. That
+follows from the ask; manual order stays saved even when a different mode is active.
+
+## D16 — 2026-10-19 — Sort, then partition
+
+**Decision.** Grouping and sorting are independent because they are *sequential*: a profile's sessions
+are sorted first (`sessionSort.ts`), and `sessionGroupBlocks` then partitions that already-ordered list.
+A group box therefore follows the chosen sort, and changing the grouping never changes the sort.
+
+**Also decided:** the two sort vocabularies stay separate — profile rows use
+`activity｜name｜sessions｜manual` in `sections-v1.sort`; sessions use `activity｜manual｜name｜messages` in
+`session-sort-v1`. Conflating them was the obvious mistake to make, so both modules blockquote the other.
+
+**Known cost:** `manual` session sort re-orders only if a saved order arrives, and `session-order-v1` is
+not synced yet. The mode is selectable and syncs; it is honest about doing nothing rather than pretending
+to sort.

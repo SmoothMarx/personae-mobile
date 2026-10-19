@@ -431,9 +431,18 @@ async function stateVerb(
  * 0.13.0 W2 — is this rejection the gateway's IN-MEMORY session map miss?
  *
  * `_sess_nowait` (`tui_gateway/server.py`) does `s = _sessions.get(sid)`; when the id is not resident
- * it answers JSON-RPC error code **4001** with the message **`session not found`**, and `_sess_building`
- * only builds an agent AFTER that lookup succeeds — so no RPC can warm a cold session. The gateway's
- * own log line states the contract: *the client should resume the stored session.*
+ * it answers JSON-RPC error code **4001** with the message **`session not found`**. `_sess_building`
+ * builds only AFTER that lookup succeeds, so a session-scoped RPC cannot warm a cold id by itself — the
+ * gateway's own log line states the contract: *the client should resume the stored session.*
+ *
+ * AND RESUME WARMS IT (corrected 2026-10-19; the earlier note here said "only `prompt.submit` builds",
+ * which was measured on the 0.13.0 core and is no longer true). A cold `session.resume` hydrates the
+ * transcript and then calls `_start_agent_build` (`server.py:3012`), and `_schedule_agent_build`
+ * (`:2935` — "Pre-warm a deferred session's agent off the response path (session.create + cold
+ * resume)") covers the deferred case. So the resume below is the warm-up; no extra verb is needed, and
+ * a retry that lands mid-build is absorbed by `_sess()` waiting on the build. What this client still
+ * does NOT do is observe `session.resume_progress` / `resume_history_ready`, so it can submit before
+ * hydration finishes — correct, just one build slower than it could be.
  *
  * Both halves are read, because either one alone can be the one that survives the wire: the code
  * (mapped onto `ApiError.status` by the socket's JSON-RPC error path) and the message (mapped onto
@@ -685,9 +694,10 @@ function createDashboardBackend(settings: Settings): Backend {
    *   * the **runtime lease** — the `session_id` argument of every session-scoped RPC.
    *
    * The gateway resolves a session-scoped RPC out of an IN-MEMORY map (`tui_gateway/server.py:1228-1244`
-   * — `_sessions.get(params["session_id"])`), and a miss is `4001 session not found`; no RPC can warm
-   * one (`prompt.submit` is gated on the same lookup, `methods_prompt.py:756`, and `_sess_building`
-   * only builds AFTER it succeeds). `session.resume` is the only thing that mints a resident session —
+   * — `_sessions.get(params["session_id"])`), and a miss is `4001 session not found`; `prompt.submit`
+   * is gated on the same lookup (`methods_prompt.py:756`) and `_sess_building` builds only AFTER it
+   * succeeds. `session.resume` is what mints a resident session AND warms it (`_start_agent_build` after
+   * hydration, `server.py:3012`) —
    * and it mints a NEW one: `ctx.mint()` (`methods_session.py:970` cold, `:947` deferred, `:990`
    * eager), so `_resume_response` (`:894-905`) answers `{"session_id": <the NEW runtime sid>,
    * "resumed": <the stored key>, "session_key": <the same stored key>}`. The reuse-live fast path

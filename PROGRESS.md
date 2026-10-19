@@ -4095,3 +4095,120 @@ in BOTH UTF-8 and UTF-16LE, the trap the skill names).
 
 The shipped APK was built from the tree at `e00acc1`. Everything after it is documentation and
 `logs/`, so the artifact still corresponds to the shipped source.
+
+---
+
+## 0.14.2 – 0.15.2 — the keyboard, the marks, the colour, and read state (2026-10-17/18)
+
+*Backfilled 2026-10-19: these six releases shipped without a record. Each entry names the measured
+cause, because every one of them was a case where the code's own comment was the bug.*
+
+**0.14.2 (vc19)** — a new session opened on the wrong id. `session.create` returns `session_id` (runtime,
+what RPCs are keyed by) *and* `stored_session_id` (what the REST/roster routes accept), and the app kept
+only the runtime one, so the thread answered `HTTP 404 · Session not found`. Mock gained both ids +
+lazy-row behaviour; regression `0.14.2 W1`. Also built `tests/e2e_mobile.py` — the first real-device
+harness (create → send → wait → rename → archive → search), asserting against `profiles/*/state.db`.
+
+**0.14.3 (vc20)** — message-visibility settings page (`src/logic/messageVisibility.ts`, filtering in
+`buildItems`/`flushRun`); scroll-to-bottom FAB; first attempt at lifting bottom sheets.
+
+**0.14.4 (vc21)** — sheets: `max(keyboard, inset)` → `keyboard + inset`. Still wrong, and measured wrong
+the next day (see 0.14.5).
+
+**0.14.5 (vc22)** — **a `<Modal>` is its own window**: the `Keyboard` events the app's window emits never
+reach it, so `useKeyboardHeight()` returned 0 inside the sheet and the padding never changed. Fix:
+`statusBarTranslucent` + `navigationBarTranslucent` + `KeyboardAvoidingView behavior="padding"`.
+Measured with `mInputShown=true`: sheet y **1927–2400 → 970–1443**, field and buttons above the IME's top
+edge at 1443. Dead manual-lift helpers (`sheetLift`, `sheetMaxHeightPx`, `useKeyboardHeight.ts`) deleted.
+Known limit: `autoFocus` still does not raise the IME inside the dialog; `onShow` + a 250 ms deferral
+were both measured `mInputShown=false`.
+
+**0.14.6 (vc23)** — the *thread composer* still cropped: the reported IME height **excludes** the
+navigation bar on this build, so `max(keyboardLift, insets.bottom)` lifted 832 px against a real 957 px
+keyboard. Composer bottom was 1473 with the keyboard starting at 1443. Adding the inset put it at 1412 —
+31 px clear. The 0.11.0 check that pinned the old rule was superseded with the numbers in it.
+
+**0.15.0 (vc24)** — Apropos links arrive: `apropos-v1` added to the sync as **read-only**
+(`READ_ONLY_KEYS` + `buildPut` refusal — no `apropos.*` RPC exists, so the phone cannot author a link).
+`↳` verified on device (`↳ Apropos: Cover Graphic for Plug-in`); `◆` untested (no Apropos group exists).
+Read watermark: the thread stamps `unread:false` on focus, so the core writes `last_read_at` across the
+lineage — proven live, `0.0 → 1792332292.17`. This is what finally made the desktop's emerald dot able to
+move.
+
+**0.15.1 (vc25)** — **the adopt-once trap**: `absorb()` compared the server's value against the persisted
+`pushed` record, i.e. "the server still holds what I last saw", never "this phone is showing it". Any lost
+local write left a key un-adoptable forever — measured as `apropos-v1` (new key) arriving while
+`session-groups-v1` (adopted once, months earlier) never reappeared, so a coloured desktop group stayed
+invisible on the phone. Fix: compare against `local()` from the prefs; add `refresh()` on foreground
+(the sync had no read-back path at all).
+
+**0.15.2 (vc26)** — group colour was carried since 0.9.0 C and painted nowhere; `SessionGroupHeader` now
+draws a swatch from the stored `hsl(...)` string.
+
+## 0.17.0 — sort, group, filter: one vocabulary on both surfaces (2026-10-19)
+
+Brief: `BRIEF-0.17.0.md`. Baseline `75b3b45` (0.16.0 checkpoint, 380/380). Builder: **cora**
+(`personae-0170.service`, 12m21s, session `20261019_104012_30712f`) for the mobile tree; the pane was
+done by the orchestrator (different repo — split by repo, never by file).
+
+### Why the release existed
+
+Pedro: *"let's copy the sorting, grouping and filtering options available in the 'sessions' pane, when
+right-clicking a session. Apply to both plug-in and android app, and they should sync together. The
+grouping and sorting are independent."* Before this, the phone had **no session sort at all** and never
+synced `session-sort-v1`; the pane's sort lived on the *profile* menu only.
+
+### What shipped
+
+- `src/logic/sessionSort.ts` — the pane's four modes (`activity｜manual｜name｜messages`), total order with
+  an id tiebreak, applied **before** `sessionGroupBlocks` partitions the list. That ordering is what makes
+  any grouping × any sorting true.
+- `src/logic/rosterFilters.ts` + `src/roster/FilterSheet.tsx` — `kind` / `activity` / `profiles[]` /
+  `hidden`, identity short-circuit so the default is byte-identical to 0.16.0.
+- `session-sort-v1` + `filters-v1` in `SYNC_KEYS` (read **and** write); `apropos-v1` still the only
+  read-only key.
+- `Sort sessions ▸` in the session long-press menu; `Group ▸` parity.
+- Fixed in passing: **`Move to group ▸ <group>` was a dead verb** — the handler matched a bare
+  `move-group` case that a suffixed `move-group:<id>` can never hit.
+- Server: `filters-v1` added to `ui_state.SHARED_KEYS` (installed copy **and** the vendored
+  `server/messenger/dashboard/ui_state.py`, which had drifted).
+- Pane (`plugin.js`, `sha256 7d4ee05d…5aa6`, backup `plugin.js.bak-0170`): `Sort sessions ▸` on the
+  **session** menu; FilterMenu moved from `useState` to a shared `$filters` atom written through
+  `persist` and adopted through `applyPref`; `filters-v1` added to `SYNC_SERVER_KEYS`.
+
+### Verified on the device (Pixel 8, `100.121.78.85:35453`)
+
+| Claim | Evidence |
+|---|---|
+| install | `versionCode=28`, `versionName=0.17.0`, in place |
+| profile activity sort | `max` ("just now") jumped above `default` |
+| `Sort sessions ▸` present | four modes, pane's own labels |
+| sort applies | `max` → Name: `547 tests → Analyze… → Development… → Judge… → Organize… → Review… → RSVP…` |
+| filters apply | `PERSONAL` **9 → 2** on *Active now* |
+| round-trip | server doc: `filters-v1.activity="activeNow"` rev 2, `session-sort-v1.max="name"` rev 4 — both written by the phone |
+
+Test writes were reset afterwards (`filters-v1` defaults, `max` → `activity`).
+
+### What could NOT be verified
+
+The pane. `plugin.js` passes `node --check`, both hashes match, but there is no `gui.log` on hq-windows to
+confirm the load, so the backup is the revert path until Pedro eyeballs it.
+
+### Known defects, named
+
+- **A group counts one member too few**: "Personae Android" draws `1 session` when two members are live,
+  because the *currently running* session is not claimed by the block. Hypothesis (unproven): the
+  active-session id trap.
+- **`manual` session sort is inert** without `session-order-v1`, which the phone does not sync.
+- **`hidden` filters sessions, never profiles** — hiding a profile would strand its own Unhide verb.
+- `PROGRESS.md` itself had no 0.14.2–0.15.2 or 0.17.0 record until this backfill.
+
+### The artifact
+
+`dist/personae-0.17.0.apk` — 131,801,005 bytes, `sha256 43f85e7f…d9e8`, versionCode 28, same release key.
+Suite **388/388**, `npm run typecheck` silent.
+
+| Commit | What |
+|---|---|
+| `75b3b45` | 0.16.0 checkpoint (manual sort, recents 200) — not a verified release |
+| `05dd087` | 0.17.0 — session sort, groups, filters, shared; APK built, device install pending |
