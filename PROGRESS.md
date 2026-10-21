@@ -4270,3 +4270,21 @@ The sync client latched itself off permanently on any non-contract response, and
 both early-returned while latched — which is how a group edited at the desk never reached the shared
 document while the pane looked healthy. Now: only a 404 latches; every other rejection backs off and
 retries; a successful pull clears the latch; focusing the window re-pulls.
+
+## 0.18.1 — the row knows which id it is actually showing (2026-10-19)
+
+Pedro: *"the last messages are not showing up for some reason, the last shown is a thinking box."*
+
+**Root cause.** That conversation was branched. The roster row is stored under the ancestor
+`20261017_123809_2565d4` (newest message 73 hours old) while every message since — including that very
+report — lives under its descendant `20261018_120011_821af8`, which core reports as **`resolved_id`**.
+`toHermesSession` (`src/api/backend.ts`) copies a fixed field list and **dropped `resolved_id` and the
+lineage ids**, so the phone knew only the ancestor: opening the row fetched three-day-old history,
+attached to no live runtime, and drew a Thinking box where the conversation was.
+
+**Fix.** The wire mapping keeps `resolved_id`, `_lineage_root_id`, `_lineage_ids`; `SessionRowModel`
+gains **`openId`** (`resolved_id || id`); a tap opens `openId` while `id` stays the storage identity for
+drafts, read state and group keys. Three checks (`0.18.1 O1-O3`), suite **404/404**, typecheck silent.
+
+`dist/personae-0.18.1.apk` (`sha256 da8034…590b`, versionCode 30) built; **install pending** — the phone
+was off the network (no listening adb port) at build time.

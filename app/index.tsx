@@ -506,7 +506,9 @@ export default function RosterScreen() {
           }}
           onOpen={() => {
             setSwipe(CLOSED_SWIPE);
-            roster.openSession(item.model.profile, item.model.id, item.model.title);
+            // 0.18.1 — open the LIVE continuation, not the ancestor the row is stored under (a branched
+            // or compacted conversation answers with stale history otherwise).
+            roster.openSession(item.model.profile, item.model.openId || item.model.id, item.model.title);
           }}
           onMenu={() =>
             openMenu({ kind: 'session', profile: item.model.profile, id: item.model.id, title: item.model.title })

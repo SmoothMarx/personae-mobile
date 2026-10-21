@@ -377,6 +377,17 @@ export type SidebarSlices = {
 function toHermesSession(row: DashboardSession): HermesSession {
   return {
     id: row.id,
+    // 0.18.1 — THE ROW'S OTHER IDENTITIES MUST SURVIVE THIS MAPPING.
+    //
+    // `session.list` projects a lineage onto its TIP and names that tip `resolved_id`; `row.id` can be
+    // the ancestor a conversation was branched/compacted FROM. This function used to copy a fixed field
+    // list and drop `resolved_id` (and the lineage ids) on the floor, so the phone knew only the
+    // ancestor: opening such a row fetched three-day-old history, attached to nothing, and drew a
+    // Thinking box where the live conversation was. Pedro, 2026-10-19: "the last messages are not
+    // showing up for some reason, the last shown is a thinking box".
+    resolved_id: row.resolved_id ?? null,
+    _lineage_root_id: (row as { _lineage_root_id?: string | null })._lineage_root_id ?? null,
+    _lineage_ids: (row as { _lineage_ids?: string[] | null })._lineage_ids ?? null,
     title: row.title ?? null,
     preview: row.preview ?? null,
     model: row.model ?? null,

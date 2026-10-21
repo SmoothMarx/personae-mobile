@@ -10944,6 +10944,40 @@ async function main(): Promise<void> {
   });
 }
 
+
+// ─────────────────────────── 0.18.1 opening the LIVE continuation ──
+//
+// Pedro, 2026-10-19: "the last messages are not showing up for some reason, the last shown is a
+// thinking box." The conversation he was reading had been branched: the row is stored under the
+// ANCESTOR id (`20261017_123809_2565d4`) while every message since lives under its descendant
+// (`20261018_120011_821af8`), which core reports as `resolved_id`. `toHermesSession` copied a fixed
+// field list and dropped it, so the phone knew only the ancestor — opening it fetched three-day-old
+// history and attached to nothing.
+{
+  const hit = (sessionId: string) => ({ sessionId, profile: 'default', snippet: '', source: 'metadata' as const });
+  const session = (over: Record<string, unknown>) => ({
+    id: 'ancestor', profile: 'default', title: 't', preview: 'p', source: 'tui',
+    started_at: 1, last_active: 2, message_count: 3, ...over,
+  }) as any;
+
+  test('0.18.1 O1: the row opens the resolved tip, not the ancestor', () => {
+    const [row] = sessionRowModels([hit('ancestor')], [session({ resolved_id: 'tip' })], null);
+    assert.equal(row.id, 'ancestor', 'storage identity stays the stored id');
+    assert.equal(row.openId, 'tip', 'but a tap opens the live continuation');
+  });
+
+  test('0.18.1 O2: a row with no lineage opens itself', () => {
+    const [row] = sessionRowModels([hit('solo')], [session({ id: 'solo' })], null);
+    assert.equal(row.openId, 'solo');
+  });
+
+  test('0.18.1 O3: the wire mapping keeps the identity core sends', () => {
+    const src = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
+    assert.match(src, /resolved_id: row\.resolved_id \?\? null/, 'resolved_id survives toHermesSession');
+    assert.match(src, /_lineage_ids:/, 'and the lineage chain does too');
+  });
+}
+
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;
   for (const item of tests) {

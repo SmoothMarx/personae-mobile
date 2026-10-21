@@ -720,6 +720,12 @@ export function buildRoster(input: {
 /** A session row's display model, with the colour that fills it and its own dot. */
 export type SessionRowModel = SessionRow & {
   profile: string;
+  /**
+   * The id a tap must OPEN. `id` is the row's identity for storage (drafts, read state, group keys);
+   * `openId` is the live continuation — `resolved_id` when core reports one, else the id itself. When a
+   * conversation is branched or compacted, opening `id` lands on the ancestor's dead history.
+   */
+  openId: string;
   state: DotState;
   color: string | null;
   /**
@@ -755,6 +761,8 @@ export function sessionRowModels(
         };
     return {
       ...base,
+      // 0.18.1 — the live continuation, when core names one.
+      openId: String((session as { resolved_id?: string | null } | undefined)?.resolved_id || hit.sessionId),
       profile: hit.profile,
       state: dotStateFor(session ?? null, live),
       color: coloursFor(colours, hit.profile, hit.sessionId),
