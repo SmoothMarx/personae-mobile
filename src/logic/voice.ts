@@ -30,6 +30,84 @@
 
 export type VoicePhase = 'idle' | 'recording' | 'cancelling';
 
+/**
+ * 0.19.1 — EVERY failure on the voice send path names its STAGE.
+ *
+ * This list is the contract, in order along the path. It is exported as a value (not just a type) so a
+ * test can pin the set: adding a step without a stage is how a failure becomes anonymous again. The
+ * screen attributes each throw to one of these, and the note/log carry the stage plus the underlying
+ * text — never a generic "record failed" that hides whether the microphone, the recorder, the file
+ * read, the attach or the submit was the one that broke.
+ */
+export const VOICE_STAGES = [
+  'permission',
+  'prepare',
+  'record',
+  'stop',
+  'uri',
+  'read',
+  'attach',
+  'submit',
+] as const;
+
+export type VoiceStage = (typeof VOICE_STAGES)[number];
+
+/** An Error that knows where it came from. `detail` is the underlying text, unprefixed. */
+export type VoiceStageFailure = Error & {
+  name: 'VoiceStageFailure';
+  stage: VoiceStage;
+  detail: string;
+};
+
+/** The underlying text of anything thrown. Never returns an empty string, so a log line stays legible. */
+export function voiceFailureDetail(value: unknown): string {
+  if (value instanceof Error) {
+    const technical = (value as { technical?: unknown }).technical;
+    const base = value.message || value.name || String(value);
+    if (typeof technical === 'string' && technical.trim() && !base.includes(technical.trim())) {
+      return `${base} (${technical.trim()})`;
+    }
+    return base;
+  }
+  const text = String(value ?? '').trim();
+  return text || 'unknown error';
+}
+
+/** Wrap any throw with its stage, preserving an already-attributed error's underlying detail. */
+export function voiceStageFailure(stage: VoiceStage, error: unknown): VoiceStageFailure {
+  const existing = voiceStageOf(error);
+  const detail = existing ? (error as VoiceStageFailure).detail : voiceFailureDetail(error);
+  const failure = new Error(detail) as VoiceStageFailure;
+  failure.name = 'VoiceStageFailure';
+  failure.stage = stage;
+  failure.detail = detail;
+  return failure;
+}
+
+/** The stage an error was attributed to, or `null` for a plain error (callers use a fallback stage). */
+export function voiceStageOf(value: unknown): VoiceStage | null {
+  if (!(value instanceof Error)) return null;
+  const stage = (value as { stage?: unknown }).stage;
+  return typeof stage === 'string' && (VOICE_STAGES as readonly string[]).includes(stage)
+    ? (stage as VoiceStage)
+    : null;
+}
+
+/** Run one step and attribute anything it throws to `stage`. */
+export async function runVoiceStage<T>(stage: VoiceStage, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw voiceStageFailure(stage, error);
+  }
+}
+
+/** The ONE log line for a voice failure: stage + underlying text. */
+export function voiceFailureLine(stage: VoiceStage, error: unknown): string {
+  const detail = voiceStageOf(error) ? (error as VoiceStageFailure).detail : voiceFailureDetail(error);
+  return `[voice] ${stage} failed: ${detail}`;
+}
+
 export type VoiceRecording = {
   phase: VoicePhase;
   /** When recording began, in epoch ms. `0` while idle. */

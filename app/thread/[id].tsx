@@ -88,17 +88,27 @@ import {
   beginRecording,
   elapsedMs,
   formatDuration,
+  isVoiceNote,
   releaseRecording,
+  runVoiceStage,
   slideLabel,
   updateSlide,
   voiceAttachment,
+  voiceFailureDetail,
+  voiceFailureLine,
   voiceNoteOf,
+  voiceStageFailure,
+  voiceStageOf,
   type VoiceRecording,
+  type VoiceStage,
 } from '../../src/logic/voice';
+import { log } from '../../src/logging';
 import { buildItems, type ThreadItem } from '../../src/logic/thread';
 import { horizontalInset } from '../../src/insets';
 import { threadTitle } from '../../src/logic/roster';
-import { distanceFromEnd, isPinned, scrollIntentFor, showsScrollButton } from '../../src/logic/scrollPin';
+import { distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../../src/logic/scrollPin';
+// 0.19.0 T2 — what is folded by default, and the one line a folded row says.
+import { isExpanded, summaryFor } from '../../src/logic/threadCollapse';
 import { useBackend } from '../../src/useBackend';
 import { useSettings } from '../../src/SettingsContext';
 import { colors, font, radius, space } from '../../src/theme';
@@ -119,6 +129,17 @@ type TurnResult = { ok: boolean; reason: string | null };
  * slow typing, so a request is never fired per keystroke.
  */
 const SLASH_DEBOUNCE_MS = 140;
+
+/**
+ * 0.19.0 T2 — the live tail's expansion keys.
+ *
+ * The streaming blocks are not `ThreadItem`s (they are the footer, built from `liveReasoning` /
+ * `liveTools`), so they carry a FIXED key of their own. Fixed, not derived, because the block must stay
+ * folded across every delta: a key built from the text or the delta count would look like a new item on
+ * every frame and snap shut under the reader's finger.
+ */
+const LIVE_REASONING_KEY = 'live-reasoning';
+const LIVE_TOOLS_KEY = 'live-tools';
 
 /** One row of the `/` menu, as the screen holds it: what to show, and the group it belongs to. */
 type SlashRow = { item: SlashItem; group: string };
@@ -278,6 +299,8 @@ export default function ThreadScreen() {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [voice, setVoice] = useState<VoiceRecording>(IDLE_RECORDING);
   const [voiceNow, setVoiceNow] = useState(0);
+  /** One stop/send at a time: a second tap while `stop()` is in flight must not double-stop. */
+  const voiceSending = useRef(false);
   /**
    * 0.11.0 R5 — the `/` menu: the query it answered, the rows, the splice index, and whether an answer
    * is still in flight. `null` = no menu. The sequence ref is the last-write-wins guard.
@@ -310,6 +333,17 @@ export default function ThreadScreen() {
    * turn-append path. Initial value: pinned, because a thread opens at its end.
    */
   const scrollState = useRef<{ pinned: boolean; appended: boolean }>({ pinned: true, appended: false });
+
+  /**
+   * 0.19.0 T1 — has the transcript landed, and has the ONE scroll an open is allowed been spent?
+   *
+   * Separate from `scrollState` on purpose: that ref answers "should an APPEND follow the reader",
+   * this one answers "where does the thread OPEN". `hydrated` is set once, when the load sets the rows
+   * for the first time — a later silent re-read (the one after a turn settles) must not re-arm it, or
+   * every finished turn would drag a scrolled-up reader back to the bottom. `scrolled` is spent on the
+   * first lay-out pass that measures a non-empty list.
+   */
+  const firstPaint = useRef<{ hydrated: boolean; scrolled: boolean }>({ hydrated: false, scrolled: false });
 
   /**
    * 0.14.0 W3 — THE intent's only writer. Called where a turn is APPENDED (the send/stream path, and
@@ -382,6 +416,10 @@ export default function ThreadScreen() {
           backend.sessionTitle(sessionId, profile).catch(() => null),
         ]);
         setMessages(Array.isArray(rows) ? rows : []);
+        // 0.19.0 T1 — the transcript has LANDED: the next lay-out pass that measures a non-empty list
+        // is the thread's first settled paint, and it opens at the end (`shouldScrollOnFirstPaint`).
+        // Set ONCE: a silent re-read after a turn must not re-arm the open-scroll.
+        if (!firstPaint.current.hydrated) firstPaint.current = { ...firstPaint.current, hydrated: true };
         // 0.14.0 W3 — the load is a scroll-to-the-end intent, set where the thread is filled in (and
         // NOT by a layout change): a thread that opens at its end still opens at its end.
         markTurnAppended();
@@ -648,6 +686,18 @@ export default function ThreadScreen() {
   }, []);
 
   /**
+   * 0.19.1 — ONE reporter for every voice failure. The note names the stage and the underlying text;
+   * the same line goes to the console and the export log, so a release APK is not a dead end.
+   */
+  const reportVoiceFailure = useCallback((fallbackStage: VoiceStage, error: unknown) => {
+    const stage = voiceStageOf(error) ?? fallbackStage;
+    const line = voiceFailureLine(stage, error);
+    console.warn(line);
+    log.error('ui', line);
+    setAttachNote(t.thread.voice.stageFailed(stage, voiceFailureDetail(error)));
+  }, []);
+
+  /**
    * 0.11.0 R1 + R7.e — the ONE place a turn is submitted, and the order inside it is load-bearing:
    *
    *   1. every staged item is ATTACHED first, and a non-image's `refText` is COLLECTED. This is the bug
@@ -671,6 +721,8 @@ export default function ThreadScreen() {
   const submitTurn = useCallback(
     async (input: { text: string; attachments: StagedAttachment[] }): Promise<TurnResult> => {
       const refs: string[] = [];
+      /** A voice turn's submit failure belongs on the voice note, with the stage that failed. */
+      const voiceTurn = input.attachments.some((item) => isVoiceNote(item.name));
       if (input.attachments.length) {
         try {
           for (const item of input.attachments) {
@@ -714,6 +766,9 @@ export default function ThreadScreen() {
            */
           onError: (error) => {
             errorRef.current = error;
+            // 0.19.1 — `prompt.submit` reports asynchronously (the handler returned long ago). For a
+            // voice turn that failure still names `submit` on the note instead of dying in the stream.
+            if (voiceTurn) reportVoiceFailure('submit', error);
           },
           onClose: ({ aborted }) => {
             if (aborted || errorRef.current) void finishTurn(aborted, errorRef.current);
@@ -726,33 +781,47 @@ export default function ThreadScreen() {
       clearDraftSession(sessionId);
       return { ok: true, reason: null };
     },
-    [backend, finishTurn, markTurnAppended, profile, sessionId],
+    [backend, finishTurn, markTurnAppended, profile, reportVoiceFailure, sessionId],
   );
 
   const beginVoice = useCallback(async () => {
-    if (voice.phase !== 'idle' || streaming) return;
+    if (voice.phase !== 'idle' || streaming || voiceSending.current) return;
     try {
-      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      const permission = await runVoiceStage('permission', () => AudioModule.requestRecordingPermissionsAsync());
       if (!permission.granted) {
-        setAttachNote(t.thread.voice.permissionDenied);
-        return;
+        throw voiceStageFailure('permission', 'microphone permission was not granted');
       }
-      await recorder.prepareToRecordAsync();
-      recorder.record();
+      await runVoiceStage('prepare', () => recorder.prepareToRecordAsync());
+      await runVoiceStage('record', () => recorder.record());
       setVoiceNow(Date.now());
       setVoice(beginRecording(IDLE_RECORDING, Date.now()));
     } catch (error) {
-      setAttachNote(t.thread.voice.recordFailed(String((error as Error)?.message ?? error)));
+      reportVoiceFailure('record', error);
     }
-  }, [recorder, streaming, voice.phase]);
+  }, [recorder, reportVoiceFailure, streaming, voice.phase]);
 
-  /** Stop the recorder without deciding what happens to the audio. Shared by send and cancel. */
-  const stopRecorder = useCallback(async () => {
-    setVoice(IDLE_RECORDING);
+  /**
+   * Stop the recorder and CAPTURE ITS URI IMMEDIATELY.
+   *
+   * `uri` is only valid after `stop()` has finalised the file, and it must be read BEFORE any state
+   * update (`setVoice`) that can commit a render (and, for a recorder the hook replaces, release the
+   * old native object). The old code set `voice` idle first, then read `recorder.uri` after an
+   * `await` — a call that could clear it before the read. This function returns the captured value,
+   * so `endVoice` never touches the recorder again.
+   */
+  const stopRecorder = useCallback(async (): Promise<string | null> => {
     try {
       await recorder.stop();
-    } catch {
-      /* a recorder that never started has nothing to stop */
+    } catch (error) {
+      throw voiceStageFailure('stop', error);
+    }
+    try {
+      // AFTER stop (the file is final), BEFORE setVoice / commitDraft / the read.
+      return recorder.uri;
+    } catch (error) {
+      throw voiceStageFailure('uri', error);
+    } finally {
+      setVoice(IDLE_RECORDING);
     }
   }, [recorder]);
 
@@ -788,58 +857,92 @@ export default function ThreadScreen() {
    */
   const endVoice = useCallback(
     async (options?: { cancel?: boolean }) => {
-      if (voice.phase === 'idle') return;
-      const outcome = releaseRecording(voice, Date.now());
-      await stopRecorder();
-      if (options?.cancel === true || outcome.kind === 'cancel') {
-        setAttachNote(
-          options?.cancel === true
-            ? t.thread.voice.cancelled
-            : outcome.kind === 'cancel' && outcome.reason === 'slid'
-              ? t.thread.voice.cancelled
-              : t.thread.voice.tooShort,
-        );
-        return;
-      }
-      const uri = recorder.uri;
-      if (!uri) {
-        setAttachNote(t.thread.voice.recordFailed('no file'));
-        return;
-      }
+      if (voice.phase === 'idle' || voiceSending.current) return;
+      voiceSending.current = true;
       try {
-        const base64 = (await dataUrlFromUri(uri, VOICE_MIME)).split(',')[1] ?? '';
+        const outcome = releaseRecording(voice, Date.now());
+        let uri: string | null;
+        try {
+          // The captured uri comes BACK from the stop, already read on the valid side of the state update.
+          uri = await stopRecorder();
+        } catch (error) {
+          setVoice(IDLE_RECORDING);
+          reportVoiceFailure('stop', error);
+          return;
+        }
+        if (options?.cancel === true || outcome.kind === 'cancel') {
+          setAttachNote(
+            options?.cancel === true
+              ? t.thread.voice.cancelled
+              : outcome.kind === 'cancel' && outcome.reason === 'slid'
+                ? t.thread.voice.cancelled
+                : t.thread.voice.tooShort,
+          );
+          return;
+        }
+        if (!uri) {
+          reportVoiceFailure('uri', 'the recorder returned no file uri');
+          return;
+        }
+        let dataUrl: string;
+        try {
+          dataUrl = await dataUrlFromUri(uri, VOICE_MIME);
+        } catch (error) {
+          reportVoiceFailure('read', error);
+          return;
+        }
+        const base64 = dataUrl.split(',')[1] ?? '';
+        if (!base64) {
+          // A file that exists but reads back as zero bytes is a READ failure, not an empty message.
+          reportVoiceFailure('read', 'the recording file was empty');
+          return;
+        }
         const stagedVoice = voiceAttachment(outcome.durationMs, base64);
-        // The caption typed before recording rides along, and is cleared like any other send.
+        // The caption typed before recording rides along. It is cleared ONLY after the turn lands, the
+        // same rule the text send follows: a failed attach must not take the user's sentence with it.
         const caption = draft.trim();
-        if (caption) commitDraft();
-        const turn = await submitTurn({
-          text: caption,
-          attachments: [
-            {
-              id: `voice-${Date.now()}`,
-              name: stagedVoice.name,
-              mime: VOICE_MIME,
-              sizeBytes: Math.floor((base64.length * 3) / 4),
-              kind: 'file',
-              dataUrl: stagedVoice.dataUrl,
-            },
-          ],
-        });
+        let turn: TurnResult;
+        try {
+          turn = await submitTurn({
+            text: caption,
+            attachments: [
+              {
+                id: `voice-${Date.now()}`,
+                name: stagedVoice.name,
+                mime: VOICE_MIME,
+                sizeBytes: Math.floor((base64.length * 3) / 4),
+                kind: 'file',
+                dataUrl: stagedVoice.dataUrl,
+              },
+            ],
+          });
+        } catch (error) {
+          // The submit itself threw before a turn existed. The turn state must not stay "streaming".
+          inFlight.current = false;
+          setStreaming(false);
+          setLive(null);
+          reportVoiceFailure('submit', error);
+          return;
+        }
         if (turn.ok) {
           // 0.13.0 W1 — CLEAR ON SUCCESS (new code, not a move): the note is reset after a turn that
-          // started, so a previous failure can never be read as the outcome of this one.
+          // started, so a previous failure can never be read as the outcome of this one. 0.19.1 — the
+          // caption (and its persisted draft) follows the same rule, after the attach/submit succeeded.
+          if (caption) commitDraft();
           setAttachNote(null);
         } else {
-          // 0.13.0 W1 — the REAL reason, rendered as data. The generic sentence below is the FALLBACK
-          // and only fires when the reason is empty — never in place of a reason that IS known.
+          // 0.13.0 W1 — the REAL reason, rendered as data. `submitTurn`'s only catch is the attach, so a
+          // non-empty reason is an ATTACH failure; the stage is named even when the reason was empty.
           const reason = (turn.reason ?? '').trim();
-          setAttachNote(reason ? t.thread.voice.recordFailed(reason) : t.thread.voice.recordFailed('the turn did not start'));
+          // The 0.13.0 fallback survives for an empty reason; the STAGE still names the attach.
+          const fallbackNote = reason ? t.thread.voice.recordFailed(reason) : t.thread.voice.recordFailed('the turn did not start');
+          setAttachNote(t.thread.voice.stageFailed('attach', reason || fallbackNote));
         }
-      } catch (error) {
-        setAttachNote(t.thread.voice.recordFailed(String((error as Error)?.message ?? error)));
+      } finally {
+        voiceSending.current = false;
       }
     },
-    [commitDraft, dataUrlFromUri, draft, recorder, stopRecorder, submitTurn, voice],
+    [commitDraft, dataUrlFromUri, draft, reportVoiceFailure, stopRecorder, submitTurn, voice],
   );
 
   /** 0.11.0 R3 — tap mode's cancel: the recording is DISCARDED and nothing is sent. */
@@ -1129,43 +1232,53 @@ export default function ThreadScreen() {
   );
 
   const renderItem = ({ item }: { item: ThreadItem }) => {
-    if (item.kind === 'tools') {
-      const open = expanded.has(item.key);
+    /**
+     * 0.19.0 T2 — THE MACHINERY FOLDS; THE CONVERSATION DOES NOT.
+     *
+     * `summaryFor` builds the row's ONE line (count + distinct names, or the kind and its size) and
+     * `isExpanded` answers open-or-shut from the default for this KIND and the taps recorded against
+     * this item's KEY. Both live in `src/logic/threadCollapse.ts`, so the rule is testable without a
+     * device. The `message` branch below is untouched: what either person said is always unfolded.
+     */
+    if (item.kind === 'tools' || item.kind === 'reasoning') {
+      const reasoning = item.kind === 'reasoning';
+      const summary = summaryFor(item) ?? { title: '', detail: null, live: false };
+      const open = isExpanded(item, expanded);
+      const accent = reasoning ? colors.amber : colors.accent;
       return (
-        <View style={styles.runCard}>
+        <View style={reasoning ? styles.reasoningCard : styles.runCard}>
           <Pressable
             onPress={() => toggle(item.key)}
             style={styles.runHead}
             accessibilityRole="button"
-            accessibilityLabel={open ? t.a11y.collapseDetails : t.a11y.expandDetails}
+            accessibilityState={{ expanded: open }}
+            accessibilityLabel={
+              open ? t.a11y.collapseSummary(summary.title) : t.a11y.expandSummary(summary.title)
+            }
           >
-            <Ionicons name="construct-outline" size={16} color={colors.accent} />
-            <Text style={styles.runText} numberOfLines={1}>
-              {t.thread.tools(item.count)}
-              {item.names.length ? ` · ${item.names.join(', ')}` : ''}
-            </Text>
-            <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.accent} />
+            <Ionicons name={reasoning ? 'bulb-outline' : 'construct-outline'} size={16} color={accent} />
+            <View style={styles.runHeadText}>
+              <Text
+                style={[styles.summaryTitle, reasoning && styles.summaryTitleReasoning]}
+                numberOfLines={1}
+              >
+                {summary.title}
+              </Text>
+              {summary.detail ? (
+                <Text style={styles.summaryDetail} numberOfLines={1}>
+                  {summary.detail}
+                </Text>
+              ) : null}
+            </View>
+            <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={accent} />
           </Pressable>
-          {open ? <View style={styles.runBody}>{item.calls.map(renderCall)}</View> : null}
-        </View>
-      );
-    }
-
-    if (item.kind === 'reasoning') {
-      const open = expanded.has(item.key);
-      return (
-        <View style={styles.reasoningCard}>
-          <Pressable
-            onPress={() => toggle(item.key)}
-            style={styles.runHead}
-            accessibilityRole="button"
-            accessibilityLabel={open ? t.a11y.collapseReasoning : t.a11y.expandReasoning}
-          >
-            <Ionicons name="bulb-outline" size={16} color={colors.amber} />
-            <Text style={[styles.runText, styles.reasoningTitle]}>{t.thread.reasoning}</Text>
-            <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.amber} />
-          </Pressable>
-          {open ? <MessageBody text={item.text} style={styles.reasoningBody} /> : null}
+          {open ? (
+            reasoning ? (
+              <MessageBody text={item.text} style={styles.reasoningBody} />
+            ) : (
+              <View style={styles.runBody}>{item.calls.map(renderCall)}</View>
+            )
+          ) : null}
         </View>
       );
     }
@@ -1217,22 +1330,64 @@ export default function ThreadScreen() {
     );
   };
 
+  /**
+   * 0.19.0 T2 — the live tail's fold state, resolved ONCE per render (the row asks three times: label,
+   * chevron, body). The keys are fixed, so a delta does not reset them.
+   */
+  const liveReasoningOpen = isExpanded({ kind: 'reasoning', key: LIVE_REASONING_KEY }, expanded);
+  const liveToolsOpen = isExpanded({ kind: 'tools', key: LIVE_TOOLS_KEY }, expanded);
+  /** The live tools block as a `ThreadItem`, so its summary line comes from the SAME template. */
+  const liveToolsItem: ThreadItem = {
+    kind: 'tools',
+    key: LIVE_TOOLS_KEY,
+    count: liveTools.length,
+    names: liveTools.map((tool) => tool.name).filter(Boolean),
+    calls: [],
+  };
+  const liveToolsSummary = summaryFor(liveToolsItem, true) ?? { title: '', detail: null, live: true };
+
   const footer = (
     <View>
       {/* 0.11.0 R7.b — the LIVE reasoning block. `reasoning.delta` was already on the wire
           (`agent_callbacks.py:135-138`) and the client's five-case switch dropped it, so reasoning only
-          ever appeared after a re-entry, read back from the stored transcript. It renders with the
-          existing reasoning card, and is shown OPEN while it streams: the user asked to see the reasoning
-          in real time. */}
+          ever appeared after a re-entry, read back from the stored transcript.
+
+          0.19.0 T2 — FOLDED WHILE IT STREAMS. It used to paint open ("the user asked to see the
+          reasoning in real time", 0.11.0), which is exactly the wall of text 0.19.0 puts away: a block
+          that is not the conversation stays shut, and its summary row says it is still arriving. The
+          row is tappable, so the reader who DOES want it open gets it open with one tap — the choice
+          moved from the default to the reader. */}
       {liveReasoning ? (
         <View style={styles.reasoningCard}>
-          <View style={styles.runHead}>
+          <Pressable
+            onPress={() => toggle(LIVE_REASONING_KEY)}
+            style={styles.runHead}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: liveReasoningOpen }}
+            accessibilityLabel={
+              liveReasoningOpen
+                ? t.a11y.collapseSummary(`${t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
+                : t.a11y.expandSummary(`${t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
+            }
+          >
             <Ionicons name="bulb-outline" size={16} color={colors.amber} />
-            <Text style={[styles.runText, styles.reasoningTitle]}>{t.thread.reasoning}</Text>
-          </View>
-          <Text style={styles.reasoningBody} numberOfLines={10}>
-            {liveReasoning}
-          </Text>
+            <View style={styles.runHeadText}>
+              <Text style={[styles.summaryTitle, styles.summaryTitleReasoning]} numberOfLines={1}>
+                {t.thread.reasoningSummary(liveReasoning.length)}
+              </Text>
+              <Text style={styles.summaryDetail} numberOfLines={1}>
+                {t.thread.inProgress}
+              </Text>
+            </View>
+            {/* The in-progress mark: the same spinner idiom the empty state uses, never an auto-open. */}
+            <ActivityIndicator size="small" color={colors.amber} />
+            <Ionicons name={liveReasoningOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.amber} />
+          </Pressable>
+          {liveReasoningOpen ? (
+            <Text style={styles.reasoningBody} numberOfLines={10}>
+              {liveReasoning}
+            </Text>
+          ) : null}
         </View>
       ) : null}
       {/* R1 — the user's own bubble carries the CAPTION, never the `@file:` refs, and exists only when
@@ -1247,12 +1402,34 @@ export default function ThreadScreen() {
       ) : null}
       {liveTools.length ? (
         <View style={styles.runCard}>
-          <View style={styles.runHead}>
+          {/* 0.19.0 T2 — folded while it runs: the row counts the calls and says it is in progress;
+              the args/results of each are one tap away, not painted at the reader as they arrive. */}
+          <Pressable
+            onPress={() => toggle(LIVE_TOOLS_KEY)}
+            style={styles.runHead}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: liveToolsOpen }}
+            accessibilityLabel={
+              liveToolsOpen
+                ? t.a11y.collapseSummary(`${liveToolsSummary.title} · ${t.thread.inProgress}`)
+                : t.a11y.expandSummary(`${liveToolsSummary.title} · ${t.thread.inProgress}`)
+            }
+          >
             <Ionicons name="pulse-outline" size={16} color={colors.green} />
-            <Text style={[styles.runText, styles.reasoningTitle]}>{t.thread.liveActivity}</Text>
-          </View>
-          <View style={styles.runBody}>
-            {liveTools.map((tool) => (
+            <View style={styles.runHeadText}>
+              <Text style={styles.summaryTitle} numberOfLines={1}>
+                {liveToolsSummary.title}
+              </Text>
+              <Text style={styles.summaryDetail} numberOfLines={1}>
+                {t.thread.inProgress}
+              </Text>
+            </View>
+            <ActivityIndicator size="small" color={colors.green} />
+            <Ionicons name={liveToolsOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.green} />
+          </Pressable>
+          {liveToolsOpen ? (
+            <View style={styles.runBody}>
+              {liveTools.map((tool) => (
               <View key={`live-${tool.id || tool.name}-${tool.phase}`} style={styles.call}>
                 <View style={styles.callHead}>
                   <Ionicons
@@ -1268,8 +1445,9 @@ export default function ThreadScreen() {
                 {tool.args ? <Text style={styles.callBody}>{tool.args}</Text> : null}
                 {tool.phase === 'complete' && tool.result ? <Text style={styles.callBody}>{tool.result}</Text> : null}
               </View>
-            ))}
-          </View>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
       {live ? (
@@ -1370,11 +1548,24 @@ export default function ThreadScreen() {
          * appended meets a reader who is pinned, so a content-size change with no append behind it (an
          * expanded tool-call block, a re-layout, a rotated row) asks for NOTHING. The intent is spent
          * here — one scroll per append — and the pin itself is measured from the list's own events.
+         *
+         * 0.19.0 T1 — and the OPEN. A thread's first settled paint (rows landed, and this pass actually
+         * measured them) goes to the end once whatever the pin says: the pin was measured against an
+         * empty list a frame earlier, so honouring it here is what opened threads in the middle. Still
+         * ONE call site with two reasons, because the two questions are asked in one place and neither
+         * can drift from the other.
          */
-        onContentSizeChange={() => {
-          const intent = scrollIntentFor(scrollState.current);
-          scrollState.current = { ...scrollState.current, appended: false };
-          if (intent === 'end') listRef.current?.scrollToEnd({ animated: true });
+        onContentSizeChange={(_width, height) => {
+          const openNow = shouldScrollOnFirstPaint({ ...firstPaint.current, contentHeight: height });
+          if (openNow) {
+            // The one scroll an open gets is spent here, and the reader IS at the end afterwards —
+            // so the pin is true and the load's appended intent is already honoured.
+            firstPaint.current = { ...firstPaint.current, scrolled: true };
+            setAwayFromEnd(false);
+          }
+          const intent = openNow ? 'end' : scrollIntentFor(scrollState.current);
+          scrollState.current = { ...scrollState.current, appended: false, ...(openNow ? { pinned: true } : {}) };
+          if (intent === 'end') listRef.current?.scrollToEnd({ animated: !openNow });
         }}
         onScroll={(event) => {
           const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -1689,6 +1880,13 @@ export default function ThreadScreen() {
       {awayFromEnd ? (
         <Pressable
           onPress={() => {
+            /**
+             * 0.19.0 T1 — tapping the button RE-PINS: the intent of the tap is "follow the thread
+             * again", so the pin is set here rather than waiting for the scroll event to arrive with
+             * the right number. (The event still measures it on the next frame; this only closes the
+             * gap in which a turn appended mid-animation would be judged against the old position.)
+             */
+            scrollState.current = { ...scrollState.current, pinned: true };
             listRef.current?.scrollToEnd({ animated: true });
             setAwayFromEnd(false);
           }}
@@ -1766,6 +1964,15 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
   },
   runText: { color: colors.muted, fontSize: font.small, flex: 1 },
+  /**
+   * 0.19.0 T2 — the folded row's text column. `flex: 1` here (NOT on the title) is what pushes the
+   * chevron to the trailing edge: `flex` on a Text inside a column would claim the column's height,
+   * which is the classic way this row collapses to nothing.
+   */
+  runHeadText: { flex: 1, gap: 2 },
+  summaryTitle: { color: colors.muted, fontSize: font.small },
+  summaryTitleReasoning: { color: colors.amber, fontWeight: '600' },
+  summaryDetail: { color: colors.faint, fontSize: font.small },
   runBody: { paddingHorizontal: space.md, paddingBottom: space.md, gap: space.sm },
   call: {
     borderTopWidth: 1,

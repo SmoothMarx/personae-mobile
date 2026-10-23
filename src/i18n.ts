@@ -282,12 +282,26 @@ const en = {
       tooShort: 'Too short — hold a little longer to send a voice note.',
       permissionDenied: 'The microphone permission was refused, so a voice note cannot be recorded.',
       recordFailed: (detail: string) => `The recording failed: ${detail}`,
+      // 0.19.1 — the ONE failure sentence: the stage is part of the message, never a generic label.
+      stageFailed: (stage: string, detail: string) => `The voice note failed at ${stage}: ${detail}`,
       playback: (name: string) => `Voice note ${name}`,
       sending: 'Voice note',
     },
     you: 'You',
     agent: 'Agent',
     tools: (n: number) => `${n} tool call${n === 1 ? '' : 's'}`,
+    /**
+     * 0.19.0 T2 — the folded row's ONE line. `names` arrives distinct and already clipped, and the
+     * template keeps the count and the names in one sentence so a row never reads as two labels.
+     */
+    toolSummary: (count: number, names: string) => {
+      const what = `${count} tool call${count === 1 ? '' : 's'}`;
+      return names ? `${what} · ${names}` : what;
+    },
+    /** `Thinking · 412 chars` — how much is folded away, never a preview of what it says. */
+    reasoningSummary: (chars: number) => `Thinking · ${chars} char${chars === 1 ? '' : 's'}`,
+    /** 0.19.0 T2 — a block that is STILL streaming stays folded, and its row says so. */
+    inProgress: 'in progress',
     showTools: 'Show details',
     hideTools: 'Hide details',
     reasoning: 'Thinking',
@@ -450,7 +464,13 @@ const en = {
      */
     messages: {
       sectionProcess: 'Agent process',
-      sectionProcessHelp: 'What the agent did on its way to an answer.',
+      /**
+       * 0.19.0 T2 — the distinction between a SWITCH and a FOLD, stated once here because the two
+       * switches below would otherwise read as duplicates of the folding: off = not drawn at all;
+       * on = drawn folded, and a tap opens that one row.
+       */
+      sectionProcessHelp:
+        'What the agent did on its way to an answer. Off means these rows are not drawn at all; on means they are drawn folded — tap a row in the conversation to open it.',
       sectionContext: 'System & context',
       sectionContextHelp: 'Rows about the conversation itself: compaction, notices, scaffolding.',
       reasoning: 'Thinking',
@@ -750,6 +770,12 @@ const en = {
     newSession: 'Create a new session',
     expandDetails: 'Show the details of this call',
     collapseDetails: 'Hide the details of this call',
+    /**
+     * 0.19.0 T2 — the folded summary row's own announcement. It names WHAT is folded (the row's own
+     * title), so a screen reader reads the state and the subject, not a bare "button".
+     */
+    expandSummary: (title: string) => `Folded: ${title}. Tap to open.`,
+    collapseSummary: (title: string) => `Open: ${title}. Tap to fold.`,
     expandReasoning: "Show the agent's thinking",
     collapseReasoning: "Hide the agent's thinking",
     pagePrev: 'Previous page',
@@ -1295,12 +1321,21 @@ const pt: PtStrings = {
       tooShort: 'Demasiado curta — mantém premido um pouco mais para enviar uma mensagem de voz.',
       permissionDenied: 'A permissão do microfone foi recusada, por isso não é possível gravar.',
       recordFailed: (detail: string) => `A gravação falhou: ${detail}`,
+      // 0.19.1 — uma única frase de falha: a etapa faz parte da mensagem, nunca um rótulo genérico.
+      stageFailed: (stage: string, detail: string) => `A mensagem de voz falhou em ${stage}: ${detail}`,
       playback: (name: string) => `Mensagem de voz ${name}`,
       sending: 'Mensagem de voz',
     },
     you: 'Tu',
     agent: 'Agente',
     tools: (n: number) => `${n} chamada${n === 1 ? '' : 's'} a ferramentas`,
+    // 0.19.0 T2 — a linha única do bloco fechado (nomes já distintos e já cortados).
+    toolSummary: (count: number, names: string) => {
+      const what = `${count} chamada${count === 1 ? '' : 's'} a ferramentas`;
+      return names ? `${what} · ${names}` : what;
+    },
+    reasoningSummary: (chars: number) => `Pensamento · ${chars} caracteres`,
+    inProgress: 'a decorrer',
     showTools: 'Ver detalhes',
     hideTools: 'Esconder detalhes',
     reasoning: 'Pensamento',
@@ -1441,7 +1476,9 @@ const pt: PtStrings = {
     // 0.14.3 — a página Mensagens (texto do aviso igual ao do inglês, é o pedido do Pedro).
     messages: {
       sectionProcess: 'Processo do agente',
-      sectionProcessHelp: 'O que o agente fez até chegar à resposta.',
+      // 0.19.0 T2 — interruptor vs. dobra: desligado não se desenha, ligado desenha-se fechado.
+      sectionProcessHelp:
+        'O que o agente fez até chegar à resposta. Desligado significa que estas linhas não são desenhadas; ligado significa que aparecem fechadas — toca numa linha da conversa para a abrir.',
       sectionContext: 'Sistema e contexto',
       sectionContextHelp: 'Linhas sobre a conversa em si: compactação, avisos, andaimes.',
       reasoning: 'Raciocínio',
@@ -1662,6 +1699,9 @@ const pt: PtStrings = {
     newSession: 'Criar uma sessão nova',
     expandDetails: 'Ver os detalhes desta chamada',
     collapseDetails: 'Esconder os detalhes desta chamada',
+    // 0.19.0 T2 — o anúncio da linha fechada: estado e assunto, nunca um "botão" sem nome.
+    expandSummary: (title: string) => `Fechado: ${title}. Toca para abrir.`,
+    collapseSummary: (title: string) => `Aberto: ${title}. Toca para fechar.`,
     expandReasoning: 'Ver o pensamento do agente',
     collapseReasoning: 'Esconder o pensamento do agente',
     pagePrev: 'Página anterior',

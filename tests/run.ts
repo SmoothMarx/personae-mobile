@@ -80,7 +80,21 @@ import {
   shouldProbeAvatar,
 } from '../src/logic/avatars';
 import { threadTitle } from '../src/logic/roster';
-import { PIN_THRESHOLD_PX, SCROLL_BUTTON_PX, distanceFromEnd, isPinned, scrollIntentFor, showsScrollButton } from '../src/logic/scrollPin';
+import { PIN_THRESHOLD_PX, SCROLL_BUTTON_PX, distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../src/logic/scrollPin';
+/**
+ * 0.19.0 T2 — the fold rule and the folded row's line. Pure, so this suite states the default, the
+ * per-item keying and the summary's composition without a phone in the loop.
+ */
+import {
+  SUMMARY_LINE_LIMIT,
+  SUMMARY_NAMES_LIMIT,
+  clipLine,
+  defaultExpanded,
+  distinctToolNames,
+  firstLineOf,
+  isExpanded,
+  summaryFor,
+} from '../src/logic/threadCollapse';
 import {
   DEFAULT_MESSAGE_VISIBILITY,
   VISIBILITY_SECTIONS,
@@ -337,10 +351,16 @@ import {
   formatDuration,
   isVoiceNote,
   releaseRecording,
+  runVoiceStage,
   slideLabel,
   updateSlide,
   voiceAttachment,
+  voiceFailureDetail,
+  voiceFailureLine,
   voiceNoteOf,
+  voiceStageFailure,
+  voiceStageOf,
+  VOICE_STAGES,
 } from '../src/logic/voice';
 import {
   ATTACHMENT_MAX_BYTES,
@@ -6806,6 +6826,82 @@ async function main(): Promise<void> {
 
   const threadSource = () => readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
 
+  // ════════════════════════════════════════════════════════════════════════════════════════
+  // 0.19.1 — the voice send path stops collapsing every failure into one anonymous sentence.
+  // Stage attribution is pure; the uri ordering is a source rule because there is no device here.
+  // ════════════════════════════════════════════════════════════════════════════════════════
+
+  test('0.19.1 V1: a throw at stage N is reported as N, with the underlying text on the note and log line', async () => {
+    assert.deepEqual(
+      [...VOICE_STAGES],
+      ['permission', 'prepare', 'record', 'stop', 'uri', 'read', 'attach', 'submit'],
+      'the eight stages are the contract, in path order',
+    );
+    for (const stage of VOICE_STAGES) {
+      const failure = voiceStageFailure(stage, new Error(`boom-${stage}`));
+      assert.equal(voiceStageOf(failure), stage, `${stage}: sync throw is attributed to its own stage`);
+      assert.equal(voiceFailureDetail(failure), `boom-${stage}`, `${stage}: the underlying text survives`);
+      assert.equal(voiceFailureLine(stage, failure), `[voice] ${stage} failed: boom-${stage}`);
+      await assert.rejects(
+        () => runVoiceStage(stage, async () => { throw new Error(`async-${stage}`); }),
+        (error: unknown) => {
+          assert.equal(voiceStageOf(error), stage, `${stage}: async throw is attributed to its own stage`);
+          assert.equal(voiceFailureDetail(error), `async-${stage}`, `${stage}: the async detail survives`);
+          assert.match(voiceFailureLine(stage, error), new RegExp(`${stage} failed: async-${stage}`));
+          return true;
+        },
+      );
+    }
+    // An already-staged error keeps its detail; the step doing the wrapping owns the stage.
+    const nested = voiceStageFailure('read', voiceStageFailure('stop', new Error('disk gone')));
+    assert.equal(voiceStageOf(nested), 'read');
+    assert.equal(voiceFailureDetail(nested), 'disk gone');
+    assert.equal(voiceStageOf(new Error('plain')), null, 'an unattributed error is not invented');
+    assert.equal(voiceFailureDetail(''), 'unknown error', 'a log line is never blank after the colon');
+    // The attach note is the same stage + detail, in both tables.
+    assert.equal(
+      stringsFor('en').thread.voice.stageFailed('attach', '4001 session not found'),
+      'The voice note failed at attach: 4001 session not found',
+    );
+    const pt = stringsFor('pt').thread.voice.stageFailed('read', 'disk');
+    assert.ok(pt.includes('read') && pt.includes('disk') && pt !== stringsFor('en').thread.voice.stageFailed('read', 'disk'));
+  });
+
+  test('0.19.1 V2: the recorder uri is captured AFTER stop and BEFORE any state update, and endVoice never re-reads it', () => {
+    const src = threadSource();
+    const stopAt = src.indexOf('const stopRecorder = useCallback');
+    const endAt = src.indexOf('0.11.0 R3.a', stopAt);
+    assert.ok(stopAt > 0 && endAt > stopAt, 'the stop helper is one identifiable region');
+    const stopBody = src.slice(stopAt, endAt);
+    const stopped = stopBody.indexOf('await recorder.stop()');
+    const uri = stopBody.indexOf('return recorder.uri;');
+    assert.ok(stopped > 0, 'stop is still awaited');
+    assert.ok(uri > stopped, 'the uri is read AFTER stop finalised the file');
+    // The read is on the valid side of the only call that can commit a render / release the recorder.
+    const between = stopBody.slice(stopped + 'await recorder.stop()'.length, uri);
+    for (const forbidden of ['setVoice(', 'setDraft(', 'commitDraft(', 'dataUrlFromUri(', 'submitTurn(']) {
+      assert.ok(!between.includes(forbidden), `nothing (${forbidden}) may run between stop and the uri read`);
+    }
+    assert.ok(!/catch \{\s*\/\* a recorder that never started/.test(stopBody), 'stop errors are no longer swallowed');
+    assert.match(stopBody, /voiceStageFailure\('stop'/);
+    assert.match(stopBody, /voiceStageFailure\('uri'/);
+
+    const sendAt = src.indexOf('const endVoice = useCallback');
+    const sendEnd = src.indexOf('0.11.0 R3 — tap mode', sendAt);
+    assert.ok(sendAt > 0 && sendEnd > sendAt, 'endVoice is one identifiable region');
+    const send = src.slice(sendAt, sendEnd);
+    assert.match(send, /uri = await stopRecorder\(\)/, 'endVoice consumes the value captured by stopRecorder');
+    assert.ok(!/recorder\.uri/.test(send), 'and never reads the recorder again after the stop');
+    assert.match(send, /reportVoiceFailure\('stop'/, 'a stop failure names stop');
+    assert.match(send, /reportVoiceFailure\('uri'/, 'a missing uri names uri');
+    assert.match(send, /reportVoiceFailure\('read'/, 'a failed / empty read names read');
+    assert.match(send, /stageFailed\('attach'/, 'an attach refusal names attach');
+    assert.match(send, /reportVoiceFailure\('submit'/, 'a synchronous submit throw names submit');
+    const submitAt = send.indexOf('await submitTurn(');
+    const clearAt = send.indexOf('commitDraft()');
+    assert.ok(submitAt > 0 && clearAt > submitAt, 'the caption/draft is cleared only AFTER the turn landed');
+  });
+
   test('0.11.0 R1: the ref travels with the turn — the WIRE text carries it, the screen does not', async () => {
     // The suite's ambient language is PT; the labels below are the EN ones, read in EN.
     await inLanguage('en', () => {
@@ -7494,8 +7590,14 @@ async function main(): Promise<void> {
     assert.match(src, /import \{ MessageBody \} from '\.\.\/\.\.\/src\/MessageBody'/, 'the renderer is imported');
     // H1: the sealed bubble — the main site.
     assert.match(src, /<MessageBody text=\{item\.text\} style=\{styles\.bubbleText\} \/>/);
-    // H1: the sealed reasoning body, inside the collapsible card.
-    assert.match(src, /\{open \? <MessageBody text=\{item\.text\} style=\{styles\.reasoningBody\} \/> : null\}/);
+    // H1: the sealed reasoning body, inside the collapsible card. 0.19.0 T2 folded the tools and the
+    // reasoning cards behind ONE summary row, so the ternary now spells out the tools branch too — the
+    // claim this line makes is unchanged: the body is drawn only while the card is open.
+    assert.match(
+      src,
+      /\{open \? \(\s*reasoning \? \(\s*<MessageBody text=\{item\.text\} style=\{styles\.reasoningBody\} \/>/,
+      'the reasoning body is drawn through MessageBody, and only inside the open branch',
+    );
     // H1: the live user bubble.
     assert.match(src, /<MessageBody text=\{live\.user\} style=\{styles\.bubbleText\} \/>/);
     // H1: the live agent bubble — with the placeholder and the empty-string case surviving VERBATIM,
@@ -10975,6 +11077,309 @@ async function main(): Promise<void> {
     const src = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
     assert.match(src, /resolved_id: row\.resolved_id \?\? null/, 'resolved_id survives toHermesSession');
     assert.match(src, /_lineage_ids:/, 'and the lineage chain does too');
+  });
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 0.19.0 T1 — THE THREAD OPENS AT ITS END.
+//
+// Pedro, 2026-10-22: "Make sure auto-scroll to bottom is on." The 0.14.0 rule is right and stays: a
+// turn this screen APPENDED follows a pinned reader, and a layout change never moves anyone. What was
+// missing is the FIRST PAINT — history hydrates after mount, so the pin the load's append met was the
+// pin of an EMPTY list, the intent was spent for nothing, and the thread settled in the middle of its
+// own history. The open is now its own rule (`shouldScrollOnFirstPaint`): one scroll, on the first
+// settled paint, whatever the pin says — and everything after it is 0.14.0's, untouched.
+// ════════════════════════════════════════════════════════════════════════════════════════
+{
+  test('0.19.0 T1: the open is ONE scroll, on the first settled paint, and never again', () => {
+    const state = (over: Partial<{ hydrated: boolean; scrolled: boolean; contentHeight: number }> = {}) => ({
+      hydrated: true,
+      scrolled: false,
+      contentHeight: 812,
+      ...over,
+    });
+
+    assert.equal(shouldScrollOnFirstPaint(state()), true, 'rows landed AND this pass measured them ⇒ the end');
+    assert.equal(
+      shouldScrollOnFirstPaint(state({ hydrated: false })),
+      false,
+      'before the transcript lands, the empty list is not an open — nothing to scroll to yet',
+    );
+    assert.equal(
+      shouldScrollOnFirstPaint(state({ contentHeight: 0 })),
+      false,
+      'a zero-height pass is the list BEFORE its rows are sized: it must not spend the one scroll',
+    );
+    assert.equal(shouldScrollOnFirstPaint(state({ contentHeight: Number.NaN })), false, 'an unmeasured pass is not an open');
+    assert.equal(shouldScrollOnFirstPaint(state({ contentHeight: -1 })), false);
+    assert.equal(shouldScrollOnFirstPaint(state({ scrolled: true })), false, 'ONCE: the one scroll an open is allowed is spent');
+
+    // The pin is NOT widened to fake the first paint, and the append rule still answers as it did.
+    assert.equal(PIN_THRESHOLD_PX, 48, 'the threshold 0.14.0 fixed, unchanged by this release');
+    assert.equal(scrollIntentFor({ pinned: true, appended: false }), 'none', 'a layout change still asks for nothing');
+
+    // MUTATION: remove the `scrolled` branch from `shouldScrollOnFirstPaint` → the `scrolled: true`
+    // assertion goes red (and every later content-size change would drag the reader down again).
+    // Returning `state.hydrated` outright → the zero-height and NaN assertions go red.
+    // Widening PIN_THRESHOLD_PX instead of adding this rule → the `48` assertion goes red.
+  });
+
+  test('0.19.0 T1: the screen asks the open rule FIRST, and `onContentSizeChange` still asks `scrollIntentFor`', () => {
+    const src = threadSource();
+    const consumer = src.slice(src.indexOf('onContentSizeChange={'), src.indexOf('onScroll={'));
+
+    assert.match(consumer, /shouldScrollOnFirstPaint\(/, 'the consumer asks the open rule');
+    assert.match(
+      consumer,
+      /scrollIntentFor\(scrollState\.current\)/,
+      'and STILL asks the 0.14.0 rule — it does not scroll unconditionally again',
+    );
+    assert.ok(
+      !/onContentSizeChange=\{\(\) => listRef\.current\?\.scrollToEnd/.test(consumer),
+      'the 0.14.0 unconditional one-liner stays dead',
+    );
+    assert.match(consumer, /appended: false/, 'the append intent is still spent, one scroll per append');
+    assert.ok(!consumer.includes('markTurnAppended'), 'the consumer never writes the intent it consumes');
+    assert.equal(
+      (src.match(/\.current\?\.scrollToEnd\(/g) ?? []).length,
+      2,
+      'still ONE auto-scroll call site + ONE button — the open did not add a third caller',
+    );
+
+    // The state is armed where the ROWS land, and only the first time (a silent re-read after a turn
+    // must not re-arm it, or a scrolled-up reader would be dragged down when a turn finishes).
+    assert.match(
+      src,
+      /if \(!firstPaint\.current\.hydrated\) firstPaint\.current = \{ \.\.\.firstPaint\.current, hydrated: true \}/,
+      'hydration is marked once, in the load that sets the messages',
+    );
+    assert.match(
+      src,
+      /firstPaint\.current = \{ \.\.\.firstPaint\.current, scrolled: true \}/,
+      'and the one scroll is spent when it is honoured',
+    );
+
+    // 0.14.3 keeps working: the button still measures with `showsScrollButton`, and a tap re-pins.
+    const button = src.slice(src.indexOf('{awayFromEnd ? ('), src.indexOf('accessibilityLabel={t.thread.scrollToEnd}'));
+    assert.match(button, /scrollState\.current = \{ \.\.\.scrollState\.current, pinned: true \}/, 'tapping the button re-pins');
+    assert.match(src, /showsScrollButton\(distanceFromEnd\(metrics\)\)/, 'the button still appears only away from the end');
+
+    // MUTATION: replace `scrollIntentFor(scrollState.current)` with a bare `'end'` in the consumer →
+    // the second assertion goes red. Delete the `shouldScrollOnFirstPaint(...)` guard → the first and
+    // the `scrolled: true` assertions go red. Move `hydrated: true` into an effect that runs on every
+    // render → the `if (!firstPaint.current.hydrated)` shape assertion goes red.
+  });
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 0.19.0 T2 — WHAT IS NOT THE CONVERSATION IS FOLDED.
+//
+// Pedro, 2026-10-22: "make the default for messages besides the conversation from both sides
+// collapsed… if it's not a conversation message (such as execute_code or thinking), it should be
+// collapsed by default." `tools` and `reasoning` open as ONE summary row (count/names, or size), the
+// conversation is untouched, the streaming tail stays shut with an in-progress mark, and the fold
+// memory is a Set of ITEM KEYS held in memory — never persisted, never one global boolean.
+// ════════════════════════════════════════════════════════════════════════════════════════
+{
+  const toolCall = (name: string, id: string) => ({ id, name, args: '', result: null, ok: true });
+  const toolsItem = (names: string[], count = names.length) => ({
+    kind: 'tools' as const,
+    key: 'tools-0',
+    count,
+    names,
+    calls: names.map((name, index) => toolCall(name, `call-${index}`)),
+  });
+  const reasoningItem = (text: string) => ({ kind: 'reasoning' as const, key: 'reasoning-0', text });
+  const messageItem = {
+    kind: 'message' as const,
+    key: 'msg-0',
+    role: 'user' as const,
+    text: 'the only thing that is conversation',
+    at: null,
+    attachments: [],
+  };
+
+  test('0.19.0 T2: the machinery is folded, the conversation is not — and an unknown kind is conversation', () => {
+    assert.equal(defaultExpanded({ kind: 'message' }), true, 'what either person said is always unfolded');
+    assert.equal(defaultExpanded({ kind: 'tools' }), false, 'tool calls open as a summary row');
+    assert.equal(defaultExpanded({ kind: 'reasoning' }), false, 'so does reasoning');
+    assert.equal(
+      defaultExpanded({ kind: 'a_kind_from_the_future' }),
+      true,
+      'a kind this module has never heard of is NOT hidden by a default — dropping content is worse than showing it',
+    );
+
+    const none: ReadonlySet<string> = new Set<string>();
+    assert.equal(isExpanded({ kind: 'tools', key: 'tools-0' }, none), false, 'a tool block opens shut');
+    assert.equal(isExpanded({ kind: 'reasoning', key: 'reasoning-0' }, none), false, 'so does a reasoning block');
+    assert.equal(isExpanded({ kind: 'message', key: 'msg-0' }, none), true);
+    assert.equal(isExpanded({ kind: 'tools', key: 'tools-0' }, new Set(['tools-0'])), true, 'one tap opens it');
+    assert.equal(
+      isExpanded({ kind: 'message', key: 'msg-0' }, new Set(['msg-0'])),
+      false,
+      'and a tap FLIPS the default — the set records taps, not "things that are open"',
+    );
+    assert.equal(isExpanded({ kind: 'a_kind_from_the_future', key: 'x' }, new Set(['x'])), false);
+
+    // MUTATION: `defaultExpanded` returning `item.kind === 'message'` → the unknown-kind assertion goes
+    // red. `isExpanded` returning `toggled.has(item.key)` alone (no flip of the default) → the
+    // message-flip assertion goes red. Both `!==` comparisons replaced by a whitelist of `message` →
+    // the unknown-kind assertion goes red.
+  });
+
+  test('0.19.0 T2: the taps are keyed by ITEM — one block opens alone, and streaming does not shut it', () => {
+    const toggled = new Set(['tools-1']);
+    assert.equal(isExpanded({ kind: 'tools', key: 'tools-0' }, toggled), false, 'the OTHER block stays folded');
+    assert.equal(isExpanded({ kind: 'tools', key: 'tools-1' }, toggled), true, 'the tapped one opens');
+    assert.equal(isExpanded({ kind: 'reasoning', key: 'reasoning-0' }, toggled), false, 'and a third kind is untouched');
+
+    // Streaming: more rows arrive, the SAME activity keeps its key, so the open block stays open.
+    const row = (id: string, name: string) =>
+      ({
+        id,
+        role: 'assistant',
+        content: '',
+        timestamp: 1,
+        tool_calls: [{ id: `c-${id}`, function: { name, arguments: '{}' } }],
+      }) as never;
+    const [firstItem] = buildItems([row('a', 'terminal')]);
+    const [laterItem] = buildItems([row('a', 'terminal'), row('b', 'execute_code')]);
+    assert.equal(firstItem.kind, 'tools');
+    assert.equal(laterItem.kind, 'tools');
+    assert.equal(firstItem.key, laterItem.key, 'the same run keeps its key as the turn streams');
+    const open = new Set([firstItem.key]);
+    assert.equal(isExpanded(laterItem, open), true, 'so an expanded block survives new items arriving');
+
+    // The screen holds exactly that: a Set of keys, written by the tap and by nothing else.
+    const src = threadSource();
+    assert.match(
+      src,
+      /const \[expanded, setExpanded\] = useState<ReadonlySet<string>>\(\(\) => new Set<string>\(\)\)/,
+      'screen state: a set of KEYS, in memory',
+    );
+    assert.equal((src.match(/setExpanded\(/g) ?? []).length, 1, 'ONE writer — the tap, inside toggle()');
+    assert.equal((src.match(/onPress=\{\(\) => toggle\(item\.key\)\}/g) ?? []).length, 1, 'and it is handed the ITEM key');
+    assert.ok(
+      !/expanded[\s\S]{0,80}(saveSettings|settingsStore|AsyncStorage)/.test(src),
+      'the fold is never persisted — a stored expansion would greet the reader with yesterday\'s open boxes',
+    );
+
+    // MUTATION: key the set on the KIND (`toggled.has(item.kind)`) → the two-block assertion goes red
+    // (opening one tool block would open every tool block). Persist `expanded` through the settings
+    // store → the persistence assertion goes red.
+  });
+
+  test('0.19.0 T2: the folded row says WHAT and HOW MUCH — distinct names, cut, and never a body', async () => {
+    assert.equal(summaryFor(messageItem), null, 'a conversation message has no summary row: it is a bubble');
+
+    await inLanguage('en', () => {
+      const three = summaryFor(toolsItem(['execute_code', 'terminal', 'execute_code']));
+      assert.ok(three);
+      assert.equal(three.title, '3 tool calls · execute_code, terminal', 'count + DISTINCT names, on ONE line');
+      assert.equal(three.detail, null, 'a tool block needs no second line');
+      assert.equal(three.live, false);
+
+      assert.equal(summaryFor(toolsItem(['terminal'], 1))?.title, '1 tool call · terminal', 'the singular comes from the table');
+      assert.equal(
+        summaryFor(toolsItem(['terminal'], 5))?.title,
+        '5 tool calls · terminal',
+        'the count is the ITEM\'s (5 calls of one name), never the names array\'s length',
+      );
+      assert.equal(summaryFor(toolsItem([], 2))?.title, '2 tool calls', 'no names, no dangling separator');
+
+      const many = summaryFor(toolsItem(['execute_code', 'terminal', 'read_file', 'write_file', 'grep_files']));
+      const names = (many?.title ?? '').slice((many?.title ?? '').indexOf(' · ') + 3);
+      assert.ok(names.length > 0, 'the names are still there, cut');
+      assert.ok(names.length <= SUMMARY_NAMES_LIMIT, `the names are cut to ${SUMMARY_NAMES_LIMIT} (got ${names.length})`);
+      assert.equal(names.endsWith('…'), true, 'and the cut is shown, so a name is never silently missing');
+
+      const thinking = summaryFor(reasoningItem('x'.repeat(412)));
+      assert.equal(thinking?.title, 'Thinking · 412 chars', 'how much is folded away');
+      const multi = summaryFor(reasoningItem('The plan is simple.\nThen a second line nobody needs to see.'));
+      assert.equal(multi?.detail, 'The plan is simple.', 'the subtitle is the FIRST line, not the body');
+      const long = summaryFor(reasoningItem(`${'a'.repeat(90)}\nsecond`));
+      assert.equal(long?.detail?.length, SUMMARY_LINE_LIMIT, 'a long first line is cut to the subtitle limit');
+      assert.equal(long?.detail?.endsWith('…'), true);
+      assert.equal(summaryFor(reasoningItem(''))?.title, 'Thinking · 0 chars', 'an empty block still summary-ises');
+      assert.equal(summaryFor(reasoningItem(''))?.detail, null, 'with no subtitle when there is nothing to show');
+    });
+
+    await inLanguage('pt', () => {
+      assert.equal(summaryFor(toolsItem(['terminal'], 1))?.title, '1 chamada a ferramentas · terminal');
+      assert.equal(summaryFor(reasoningItem('x'.repeat(412)))?.title, 'Pensamento · 412 caracteres');
+    });
+
+    // the primitives, at their edges
+    assert.deepEqual(distinctToolNames(['a', '', 'a', 'b']), ['a', 'b'], 'blank and repeated names collapse');
+    assert.deepEqual(distinctToolNames([]), []);
+    assert.equal(clipLine('abc', 3), 'abc', 'at the limit, untouched');
+    assert.equal(clipLine('abcd', 3), 'ab…', 'one over, cut and marked');
+    assert.equal(clipLine('  a \n b  ', 40), 'a b', 'whitespace folds, so a row stays one line');
+    assert.equal(firstLineOf('\n\n  first  \nsecond'), 'first');
+    assert.equal(firstLineOf('   '), '');
+
+    // the accessibility label names the row, in BOTH languages
+    const en = stringsFor('en').a11y.expandSummary('3 tool calls · terminal');
+    const pt = stringsFor('pt').a11y.expandSummary('3 tool calls · terminal');
+    assert.ok(en.includes('3 tool calls') && pt.includes('3 tool calls'), 'the subject is read out, not just "button"');
+    assert.notEqual(en, pt, 'and the state label is translated');
+
+    // MUTATION: use `item.calls.length` for the count → the `3 tool calls` assertion goes red (the
+    // fixture has three calls but two distinct names — swap the fixture to two calls and this line
+    // catches nesting). Drop `distinctToolNames` → the deduped assertion goes red. Drop `clipLine`
+    // from the names → the `endsWith('…')` assertion goes red. Return a summary for `message` → the
+    // `summaryFor(messageItem) === null` assertion goes red.
+  });
+
+  test('0.19.0 T2: the screen folds machinery behind ONE row — and the streaming tail stays shut', () => {
+    const src = threadSource();
+
+    assert.match(src, /if \(item\.kind === 'tools' \|\| item\.kind === 'reasoning'\)/, 'both folded kinds share ONE branch');
+    assert.match(src, /summaryFor\(item\)/, 'the row text is the pure summary');
+    assert.match(src, /isExpanded\(item, expanded\)/, 'the open state is the pure rule');
+    assert.match(src, /accessibilityState=\{\{ expanded: open \}\}/, 'the state is announced, not implied');
+    assert.match(src, /name=\{open \? 'chevron-up' : 'chevron-down'\}/, 'and drawn');
+
+    // the conversation is untouched — no fold on the bubble branch at all
+    const bubble = src.slice(src.indexOf("const mine = item.role === 'user';"), src.indexOf('const liveReasoningOpen'));
+    assert.ok(!bubble.includes('isExpanded'), 'a conversation bubble is never folded');
+    assert.match(bubble, /<MessageBody text=\{item\.text\} style=\{styles\.bubbleText\} \/>/, 'and is drawn exactly as before');
+
+    // the live tail: fixed keys (a delta must not look like a new item), gated bodies, in-progress mark
+    assert.match(src, /const LIVE_REASONING_KEY = 'live-reasoning'/);
+    assert.match(src, /const LIVE_TOOLS_KEY = 'live-tools'/);
+    assert.match(src, /\{liveReasoningOpen \? \(/, 'the streaming reasoning body is gated — it does not auto-open');
+    assert.match(src, /\{liveToolsOpen \? \(/, 'and so is the streaming tool list');
+    assert.match(src, /t\.thread\.inProgress/, 'the summary row says it is still arriving');
+    assert.match(src, /<ActivityIndicator size="small" color=\{colors\.amber\} \/>/, 'with the spinner, not an expansion');
+    assert.ok(
+      !/setExpanded[\s\S]{0,80}liveReasoning/.test(src),
+      'nothing on the delta path opens the block',
+    );
+
+    // MUTATION: `isExpanded(item, expanded)` → `expanded.has(item.key)` → the pure-rule assertion goes
+    // red (and the message default would be lost). `{liveReasoningOpen ? (` → `{true ? (` → the gating
+    // assertion goes red, which is the 0.11.0 behaviour the brief reverses. A key built from the live
+    // text → the fixed-key assertion goes red.
+  });
+
+  test('0.19.0 T2: the Messages page says off = not drawn, on = drawn folded — in both languages', () => {
+    const en = stringsFor('en').settings.messages.sectionProcessHelp;
+    const pt = stringsFor('pt').settings.messages.sectionProcessHelp;
+    assert.match(en, /not drawn at all/, 'the switch still means "do not draw it"');
+    assert.match(en, /folded/, 'and turning it ON means folded, not removed — no second switch, no duplicate');
+    assert.match(pt, /não são desenhadas/, 'the same sentence, in Portuguese');
+    assert.match(pt, /fechadas/);
+    assert.notEqual(en, pt);
+
+    // the five switches are unchanged: collapse changed how a shown kind appears, not what is shown
+    assert.deepEqual(
+      VISIBILITY_SECTIONS.flatMap((section) => section.kinds),
+      ['reasoning', 'tools', 'compaction', 'notices', 'scaffolding'],
+    );
+
+    // MUTATION: revert `sectionProcessHelp` to its 0.14.3 one-liner → the first two assertions go red.
+    // Drop either language → typecheck fails first, and the `notEqual` goes red if both hold one text.
   });
 }
 
