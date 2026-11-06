@@ -91,8 +91,10 @@ import {
   isVoiceNote,
   releaseRecording,
   runVoiceStage,
+  shouldResetStuckVoice,
   slideLabel,
   updateSlide,
+  voiceWatchdogDelayMs,
   voiceAttachment,
   voiceFailureDetail,
   voiceFailureLine,
@@ -298,6 +300,9 @@ export default function ThreadScreen() {
    */
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [voice, setVoice] = useState<VoiceRecording>(IDLE_RECORDING);
+  /** The LIVE phase for gesture callbacks, which can outlive the render that created them. */
+  const voiceRef = useRef<VoiceRecording>(IDLE_RECORDING);
+  voiceRef.current = voice;
   const [voiceNow, setVoiceNow] = useState(0);
   /** One stop/send at a time: a second tap while `stop()` is in flight must not double-stop. */
   const voiceSending = useRef(false);
@@ -784,22 +789,6 @@ export default function ThreadScreen() {
     [backend, finishTurn, markTurnAppended, profile, reportVoiceFailure, sessionId],
   );
 
-  const beginVoice = useCallback(async () => {
-    if (voice.phase !== 'idle' || streaming || voiceSending.current) return;
-    try {
-      const permission = await runVoiceStage('permission', () => AudioModule.requestRecordingPermissionsAsync());
-      if (!permission.granted) {
-        throw voiceStageFailure('permission', 'microphone permission was not granted');
-      }
-      await runVoiceStage('prepare', () => recorder.prepareToRecordAsync());
-      await runVoiceStage('record', () => recorder.record());
-      setVoiceNow(Date.now());
-      setVoice(beginRecording(IDLE_RECORDING, Date.now()));
-    } catch (error) {
-      reportVoiceFailure('record', error);
-    }
-  }, [recorder, reportVoiceFailure, streaming, voice.phase]);
-
   /**
    * Stop the recorder and CAPTURE ITS URI IMMEDIATELY.
    *
@@ -826,41 +815,23 @@ export default function ThreadScreen() {
   }, [recorder]);
 
   /**
-   * 0.11.0 R3.a — the HOLD mode's slide, WIRED.
-   *
-   * `updateSlide` was imported here and called NOWHERE: there was no move handler on the mic, so
-   * `slideLabel` never returned 'cancelling', `CANCEL_DX` was unreachable, and the bar's "Slide left to
-   * cancel, release to keep" promised a gesture that did nothing. `releaseRecording` already reads
-   * `slideDx` and treats a slide past `CANCEL_DX` as a cancel — the logic was finished; only the input
-   * was missing. `onMoveShouldSetPanResponder` only claims the touch once the thumb has actually
-   * travelled, so a plain hold is still a hold.
-   */
-  const slidePan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 4,
-        onPanResponderMove: (_event, gesture) => {
-          setVoice((current) => updateSlide(current, gesture.dx));
-        },
-        onPanResponderRelease: () => undefined,
-      }),
-    [],
-  );
-
-  /**
    * 0.11.0 R3.b — STOPPING SENDS, in both modes.
    *
    * Not staged into the strip: the user's report is that a recorded note does not go through, and a second
    * gesture between "I recorded it" and "it was sent" is exactly what he is complaining about. The strip
    * keeps its job for images and files, where choosing and sending are genuinely two acts.
+   *
+   * 0.19.2 — the phase is read from `voiceRef`, not from the render that created this callback. A pan
+   * responder can still hold the callback from before the recording started; a stale closure must not
+   * decide that a live recording is idle and drop the release.
    */
   const endVoice = useCallback(
     async (options?: { cancel?: boolean }) => {
-      if (voice.phase === 'idle' || voiceSending.current) return;
+      const current = voiceRef.current;
+      if (current.phase === 'idle' || voiceSending.current) return;
       voiceSending.current = true;
       try {
-        const outcome = releaseRecording(voice, Date.now());
+        const outcome = releaseRecording(current, Date.now());
         let uri: string | null;
         try {
           // The captured uri comes BACK from the stop, already read on the valid side of the state update.
@@ -900,7 +871,7 @@ export default function ThreadScreen() {
         const stagedVoice = voiceAttachment(outcome.durationMs, base64);
         // The caption typed before recording rides along. It is cleared ONLY after the turn lands, the
         // same rule the text send follows: a failed attach must not take the user's sentence with it.
-        const caption = draft.trim();
+        const caption = draftRef.current.trim();
         let turn: TurnResult;
         try {
           turn = await submitTurn({
@@ -942,8 +913,95 @@ export default function ThreadScreen() {
         voiceSending.current = false;
       }
     },
-    [commitDraft, dataUrlFromUri, draft, reportVoiceFailure, stopRecorder, submitTurn, voice],
+    [commitDraft, dataUrlFromUri, reportVoiceFailure, stopRecorder, submitTurn],
   );
+
+  /**
+   * 0.19.2 — a press is NEVER dropped on the floor.
+   *
+   * The old guard was a silent early return whenever the phase was not idle. From a stuck `recording`
+   * that made the mic dead forever: no note, no RPC, no error. A non-idle phase at a NEW press is a
+   * previous recording whose release never arrived, so stop/reset it (cancelling, not sending a
+   * phantom note), say so in one line, and then start the new one. `streaming`/a stop already in
+   * flight still cannot start a second recorder, but they too SAY so instead of returning silently.
+   */
+  const beginVoice = useCallback(async () => {
+    try {
+      if (shouldResetStuckVoice(voiceRef.current)) {
+        setAttachNote(t.thread.voice.stuckReset);
+        await endVoice({ cancel: true });
+        // endVoice writes its own cancelled/failure line; the recovery is the one that matters here.
+        setAttachNote(t.thread.voice.stuckReset);
+      }
+      if (streaming || voiceSending.current) {
+        // A second recorder cannot start while one is stopping — but the press still gets an answer.
+        setAttachNote(t.thread.voice.busy);
+      } else {
+        const permission = await runVoiceStage('permission', () => AudioModule.requestRecordingPermissionsAsync());
+        if (!permission.granted) {
+          throw voiceStageFailure('permission', 'microphone permission was not granted');
+        }
+        await runVoiceStage('prepare', () => recorder.prepareToRecordAsync());
+        await runVoiceStage('record', () => recorder.record());
+        setVoiceNow(Date.now());
+        setVoice(beginRecording(IDLE_RECORDING, Date.now()));
+      }
+    } catch (error) {
+      reportVoiceFailure('record', error);
+    }
+  }, [endVoice, recorder, reportVoiceFailure, streaming]);
+
+  /**
+   * 0.11.0 R3.a — the HOLD mode's slide, WIRED.
+   *
+   * `updateSlide` was imported here and called NOWHERE: there was no move handler on the mic, so
+   * `slideLabel` never returned 'cancelling', `CANCEL_DX` was unreachable, and the bar's "Slide left to
+   * cancel, release to keep" promised a gesture that did nothing. `releaseRecording` already reads
+   * `slideDx` and treats a slide past `CANCEL_DX` as a cancel — the logic was finished; only the input
+   * was missing. `onMoveShouldSetPanResponder` only claims the touch once the thumb has actually
+   * travelled, so a plain hold is still a hold.
+   *
+   * 0.19.2 — EVERY way the gesture can end goes through `endVoice`: a normal release, and the
+   * termination the responder system sends when another view takes the touch. Once the pan wins,
+   * `onPressOut` does NOT fire, so neither path may be a no-op again. `releaseRecording` decides
+   * send/cancel from the slide; these handlers add no opinion.
+   */
+  const slidePan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 4,
+        onPanResponderMove: (_event, gesture) => {
+          setVoice((current) => updateSlide(current, gesture.dx));
+        },
+        onPanResponderRelease: () => {
+          void endVoice();
+        },
+        onPanResponderTerminate: () => {
+          void endVoice();
+        },
+        // Explicit, not left to the responder default: another view MAY take over, and the terminate
+        // path above ends the recording when it does — handing over cannot leave the recorder running.
+        onPanResponderTerminationRequest: () => true,
+      }),
+    [endVoice],
+  );
+
+  /**
+   * 0.19.2 — THE WATCHMAN. While a recording is live (recording OR cancelling), one timer ends it at
+   * `MAX_DURATION_MS`; a release that never arrives is therefore just a late release, not an endless
+   * file. It is re-armed only when the phase/start changes, so slide ticks cannot extend it, and the
+   * cleanup below clears it on every exit: idle, a new recording, unmount, or effect re-run.
+   */
+  useEffect(() => {
+    const remaining = voiceWatchdogDelayMs(voice, Date.now());
+    if (remaining === null) return undefined;
+    const timer = setTimeout(() => {
+      // The maximum is a normal release: `releaseRecording` still decides send vs cancel.
+      void endVoice();
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [endVoice, voice.phase, voice.startedAt]);
 
   /** 0.11.0 R3 — tap mode's cancel: the recording is DISCARDED and nothing is sent. */
   const cancelVoice = useCallback(() => {

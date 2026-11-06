@@ -352,9 +352,12 @@ import {
   isVoiceNote,
   releaseRecording,
   runVoiceStage,
+  shouldEndVoiceAtMax,
+  shouldResetStuckVoice,
   slideLabel,
   updateSlide,
   voiceAttachment,
+  voiceWatchdogDelayMs,
   voiceFailureDetail,
   voiceFailureLine,
   voiceNoteOf,
@@ -6954,6 +6957,74 @@ async function main(): Promise<void> {
     const submitAt = send.indexOf('await submitTurn(');
     const clearAt = send.indexOf('commitDraft()');
     assert.ok(submitAt > 0 && clearAt > submitAt, 'the caption/draft is cleared only AFTER the turn landed');
+  });
+
+  test('0.19.2 V3: the watchman ends a recording AT the maximum, never after it', () => {
+    const t0 = 1_700_000_000_000;
+    const live = beginRecording(IDLE_RECORDING, t0);
+    assert.equal(voiceWatchdogDelayMs(IDLE_RECORDING, t0), null, 'idle has nothing to end');
+    assert.equal(voiceWatchdogDelayMs(live, t0), MAX_DURATION_MS, 'the timer is armed for the whole maximum');
+    assert.equal(shouldEndVoiceAtMax(live, t0 + MAX_DURATION_MS - 1), false, 'one ms early is still live');
+    assert.equal(shouldEndVoiceAtMax(live, t0 + MAX_DURATION_MS), true, 'AT the maximum it must end');
+    assert.equal(shouldEndVoiceAtMax(live, t0 + MAX_DURATION_MS * 3), true, 'past it still ends — never keeps running');
+    assert.equal(voiceWatchdogDelayMs(live, t0 + MAX_DURATION_MS * 3), 0, 'an overdue timer fires now, never negative');
+    // A slide/cancel phase is still a live recorder, so the maximum still applies.
+    assert.equal(shouldEndVoiceAtMax(updateSlide(live, CANCEL_DX), t0 + MAX_DURATION_MS), true);
+    // A clock that jumps backwards cannot buy more than one maximum.
+    assert.equal(voiceWatchdogDelayMs(live, t0 - 60_000), MAX_DURATION_MS);
+  });
+
+  test('0.19.2 V3: a non-idle phase is a STUCK recording, not a second note', () => {
+    assert.equal(shouldResetStuckVoice(IDLE_RECORDING), false, 'idle starts normally');
+    assert.equal(shouldResetStuckVoice(beginRecording(IDLE_RECORDING, 1)), true, 'a live recording is reset on a new press');
+    assert.equal(
+      shouldResetStuckVoice(updateSlide(beginRecording(IDLE_RECORDING, 1), CANCEL_DX)),
+      true,
+      'cancelling is stuck too — no release ended it',
+    );
+    const en = stringsFor('en').thread.voice;
+    const pt = stringsFor('pt').thread.voice;
+    assert.ok(en.stuckReset.trim().length > 20, 'the recovery is SAID, not silent');
+    assert.ok(pt.stuckReset.trim().length > 20, 'and it has its own PT sentence');
+    assert.notEqual(en.stuckReset, pt.stuckReset);
+    assert.ok(en.busy.trim().length > 20 && pt.busy.trim().length > 20, 'the not-startable case is visible too');
+  });
+
+  test('0.19.2 V4: both pan exits end the recording, and a non-idle begin HEALS instead of dropping the press', () => {
+    const src = threadSource();
+    const panAt = src.indexOf('const slidePan = useMemo');
+    const panEnd = src.indexOf('const cancelVoice', panAt);
+    assert.ok(panAt > 0 && panEnd > panAt, 'the pan responder is one identifiable region');
+    const pan = src.slice(panAt, panEnd);
+    assert.match(pan, /onPanResponderRelease: \(\) => \{\s*void endVoice\(\);\s*\}/, 'release ends it');
+    assert.match(pan, /onPanResponderTerminate: \(\) => \{\s*void endVoice\(\);\s*\}/, 'termination ends it');
+    assert.match(pan, /onPanResponderTerminationRequest: \(\) => true/, 'the termination request is explicit');
+    // The no-pan path stays exactly as it was: the Pressable owns that release.
+    assert.match(src, /onPressOut=\{micMode === 'hold' \? \(\) => void endVoice\(\) : undefined\}/);
+
+    const beginAt = src.indexOf('const beginVoice = useCallback');
+    const beginEnd = src.indexOf('const slidePan = useMemo', beginAt);
+    const begin = src.slice(beginAt, beginEnd);
+    assert.match(begin, /shouldResetStuckVoice\(voiceRef\.current\)/, 'a stuck phase is detected');
+    assert.match(begin, /await endVoice\(\{ cancel: true \}\)/, 'it is stopped through the one release path');
+    assert.match(begin, /t\.thread\.voice\.stuckReset/, 'and the recovery is visible');
+    assert.match(begin, /t\.thread\.voice\.busy/, 'the streaming/stop guard also says something');
+    assert.ok(
+      !/if \(voice\.phase !== 'idle'[^;]*\)\s*return;/.test(begin),
+      'the silent non-idle return is gone',
+    );
+  });
+
+  test('0.19.2 V4: the watchman timer is armed from the pure rule and cleared on every exit', () => {
+    const src = threadSource();
+    const timerAt = src.indexOf('const remaining = voiceWatchdogDelayMs');
+    const timerEnd = src.indexOf('const cancelVoice', timerAt);
+    assert.ok(timerAt > 0 && timerEnd > timerAt, 'the watchman effect is one identifiable region');
+    const effect = src.slice(timerAt, timerEnd);
+    assert.match(effect, /voiceWatchdogDelayMs\(voice, Date\.now\(\)\)/, 'the delay comes from the pure decision');
+    assert.match(effect, /if \(remaining === null\) return undefined;/, 'idle arms no timer');
+    assert.match(effect, /const timer = setTimeout\(\(\) => \{[\s\S]*?void endVoice\(\);[\s\S]*?\}, remaining\);/, 'the maximum releases it');
+    assert.match(effect, /return \(\) => clearTimeout\(timer\);/, 'cleanup covers idle, new recording, unmount, re-run');
   });
 
   test('0.11.0 R1: the ref travels with the turn — the WIRE text carries it, the screen does not', async () => {

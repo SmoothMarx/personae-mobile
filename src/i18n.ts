@@ -280,6 +280,9 @@ const en = {
       releaseToCancel: 'Release to cancel',
       cancelled: 'The voice note was cancelled.',
       tooShort: 'Too short — hold a little longer to send a voice note.',
+      // 0.19.2 — a non-idle phase at the next press is a stuck recording. Say what happened, then heal.
+      stuckReset: 'A previous recording was stuck — it was stopped, and a new one started.',
+      busy: 'Finish sending the current voice note before recording another.',
       permissionDenied: 'The microphone permission was refused, so a voice note cannot be recorded.',
       recordFailed: (detail: string) => `The recording failed: ${detail}`,
       // 0.19.1 — the ONE failure sentence: the stage is part of the message, never a generic label.
@@ -1319,6 +1322,9 @@ const pt: PtStrings = {
       releaseToCancel: 'Larga para cancelar',
       cancelled: 'A mensagem de voz foi cancelada.',
       tooShort: 'Demasiado curta — mantém premido um pouco mais para enviar uma mensagem de voz.',
+      // 0.19.2 — uma fase não idle no toque seguinte é uma gravação presa. Diz o que aconteceu e cura.
+      stuckReset: 'Uma gravação anterior ficou presa — foi parada e uma nova começou.',
+      busy: 'Termina o envio da mensagem de voz atual antes de gravar outra.',
       permissionDenied: 'A permissão do microfone foi recusada, por isso não é possível gravar.',
       recordFailed: (detail: string) => `A gravação falhou: ${detail}`,
       // 0.19.1 — uma única frase de falha: a etapa faz parte da mensagem, nunca um rótulo genérico.

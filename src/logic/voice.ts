@@ -152,6 +152,35 @@ export function elapsedMs(state: VoiceRecording, now: number): number {
   return Math.max(0, Math.min(MAX_DURATION_MS, now - state.startedAt));
 }
 
+/**
+ * 0.19.2 — the watchman's DECISION, as a pure number.
+ *
+ * `null` while idle (there is nothing to end); otherwise the ms until `MAX_DURATION_MS`, with `0`
+ * meaning the maximum is already reached. The screen arms one timer from this value, so a held thumb
+ * — or a release that never arrives — cannot keep the recorder alive past the maximum.
+ */
+export function voiceWatchdogDelayMs(state: VoiceRecording, now: number): number | null {
+  if (state.phase === 'idle') return null;
+  const startedAt = Number.isFinite(state.startedAt) ? state.startedAt : now;
+  const at = Number.isFinite(now) ? now : startedAt;
+  return MAX_DURATION_MS - elapsedMs({ ...state, startedAt }, at);
+}
+
+/** At or past the maximum, the recording must end now. Idle is never "due". */
+export function shouldEndVoiceAtMax(state: VoiceRecording, now: number): boolean {
+  const remaining = voiceWatchdogDelayMs(state, now);
+  return remaining !== null && remaining <= 0;
+}
+
+/**
+ * A phase that is not idle when a NEW hold arrives is a previous recording that no release ended —
+ * not a second note. The screen uses this to stop/release it and start the new one, instead of
+ * dropping the press on the floor.
+ */
+export function shouldResetStuckVoice(state: VoiceRecording): boolean {
+  return state.phase !== 'idle';
+}
+
 /** "0:07", "1:42" — never a raw millisecond count in a bubble. */
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.round((Number.isFinite(ms) ? ms : 0) / 1000));
