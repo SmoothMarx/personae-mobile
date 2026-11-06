@@ -4288,3 +4288,50 @@ drafts, read state and group keys. Three checks (`0.18.1 O1-O3`), suite **404/40
 
 `dist/personae-0.18.1.apk` (`sha256 da8034…590b`, versionCode 30) built; **install pending** — the phone
 was off the network (no listening adb port) at build time.
+
+## 0.19.1 — the answer stops disappearing when it carries its reasoning (2026-11-06)
+
+Pedro: *"I still do not get the response to show up at the end. it's not showing up."*
+
+**Cause — the final answer was dropped by the item builder, not by the scroll.** Every finished
+assistant row in this gateway carries `reasoning` / `reasoning_content` **beside** `content`
+(wire keys: `reasoning, reasoning_content, reasoning_details, codex_reasoning_items`), so
+`isReasoningMessage()` is true for the answer itself. `buildItems` therefore took the machinery branch
+for it, and the one branch that rescues prose from inside that branch was gated on `isToolMessage` —
+true only when the row *also* called a tool. A plain answer with thinking attached was reduced to a
+`reasoning` item and its text was never read again. Since 0.19.0 folds reasoning by default, the
+visible tail of a finished thread was a one-line "Thinking" row with nothing under it.
+
+**Measured before the fix** (`scripts/drop-probe.ts`, live dashboard `:9119`, 11 newest sessions):
+8 of the 10 sessions probed lost their final answer; the two that rendered were exactly the two whose
+last row carried no reasoning (Injusa 0 reasoning, Access Google Doc 0 reasoning). That is why it read
+as intermittent. After the fix: **11 of 11 `RENDERED=true`.**
+
+**Fix** (`src/logic/thread.ts`, `buildItems`): inside the machinery branch a row that is not a `tool`
+row and has prose is a bubble, whatever else it carries. Ordering: a row with calls keeps 0.4.0's
+order (bubble, then its block — reasoning then calls); the answer (reasoning, no calls) has its
+reasoning flushed **before** the bubble, because the model wrote it first. `pushBubble` / `sealRun`
+extracted so the two branches cannot drift. No change to visibility switches or the 0.19.0 fold rule.
+
+**Verified.** Two new checks (95, 96) pin the answer row with `reasoning_content`, the
+`[reasoning, message]` order, a reasoning-only row still producing no bubble, and the narrate+call
+order. Mutant confirmed red: re-adding `&& isToolMessage(message)` to the prose gate fails check 95
+with the exact shipped shape. `npx tsx tests/run.ts` → **415/415**; `npm run typecheck` silent.
+
+**Artifact.** `dist/personae-0.19.1.apk` (131,822,393 B, `sha256 d5e51e18…3854a`, versionCode 32,
+versionName 0.19.1 read back out of the built manifest). Install: served at
+`http://10.0.4.15:8099/personae-0.19.1.apk` (tap-install) because adb answered `offline` for
+`10.0.4.17` and `100.121.78.85` — the transport refused a stale key, not a routing problem.
+
+**Record gap this closes.** 0.19.0 shipped without a `PROGRESS.md` section and without an install
+line: `dist/personae-0.19.0.apk` (131,822,381 B, `sha256 a6b2f500…550f2`, versionCode 31, built
+2026-10-23 19:41 UTC, 413/413 in its commit) — the last *recorded* install was 0.18.0, so whether the
+phone ever ran 0.19.0 is unknown and was never verifiable from this file. Do not repeat that: a build
+with no install line is a build nobody can account for.
+
+## Not to be repeated
+
+- **A row's reasoning does not make its prose not prose.** Any gate that classifies a message as
+  "machinery" on reasoning must keep its `content` as a bubble; the two fields coexist on the wire.
+- **A `PROGRESS.md` record must be written in the same pass as the build**, with the install line, or
+  the next session plans against a release it cannot prove happened.

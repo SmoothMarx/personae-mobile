@@ -290,6 +290,29 @@ function flushRun(
  * rows collapsed into its own collapsible items (one `reasoning`, one `tools`) carrying real
  * payloads. Items that only exist as scaffolding (`display_kind === 'hidden'`) are dropped before
  * anything is joined, so they can neither render nor masquerade as a tool result.
+ *
+ * 0.19.1 — A ROW'S REASONING DOES NOT MAKE ITS PROSE DISAPPEAR.
+ *
+ * Every finished assistant row in this gateway carries `reasoning` / `reasoning_content` NEXT TO its
+ * `content` (the wire keys are `reasoning`, `reasoning_content`, `reasoning_details`,
+ * `codex_reasoning_items`), so `isReasoningMessage` is true for the answer itself. The machinery
+ * branch then swallowed it: the one rescue for prose inside that branch was gated on
+ * `isToolMessage` — true only when the row ALSO called a tool — so a plain answer with thinking
+ * attached was reduced to a `reasoning` item and its text was never read again. Measured against the
+ * live gateway on 2026-11-06: 8 of the 10 newest sessions lost their final answer this way, and the
+ * two that rendered were exactly the two whose last row carried no reasoning. Since 0.19.0 folds
+ * reasoning by default, the visible tail of a finished thread was a one-line "Thinking" row with
+ * nothing under it — which reads as "the response doesn't show up at the end".
+ *
+ * The rule is now the honest one: inside the machinery branch, a row that is not a `tool` row and
+ * has prose IS a bubble, whatever else it carries. Two orders, because they answer two different
+ * questions:
+ *
+ *   * row with calls ("narrates, then calls a tool") — bubble first, then its block, exactly as 0.4.0
+ *     drew it; that block opens with the reasoning and closes with the calls;
+ *   * row with reasoning and no calls (the answer) — its reasoning joins the run and is flushed
+ *     FIRST, because the model wrote that reasoning before the answer. The answer ends up under its
+ *     own collapsed Thinking row instead of above it.
  */
 export function buildItems(
   messages: HermesMessage[],
@@ -300,40 +323,8 @@ export function buildItems(
   let runIndex = 0;
   let messageIndex = 0;
 
-  // 0.14.3 — the ONE place a stored message becomes a row, so the Messages switches live here and
-  // every screen inherits them. A row the user switched off is dropped BEFORE anything is joined, so
-  // it can never smuggle itself into a run or a bubble.
-  const visible = sortMessages(messages).filter((message) => messageVisible(message, visibility));
-
-  for (const message of visible) {
-    if (isToolMessage(message) || isReasoningMessage(message)) {
-      // A *prose* row can also carry calls (an assistant that narrates and then calls a tool): the
-      // prose stays a normal bubble and the call still belongs to the run around it. A `role:'tool'`
-      // row is not prose — its content IS the result — so it never becomes a bubble.
-      const text = textOf(message);
-      if (message.role !== 'tool' && text.trim() && isToolMessage(message)) {
-        flushRun(run, items, runIndex, visibility);
-        if (run.length) runIndex += 1;
-        run = [];
-        const carried = parseMessageContent(message.content);
-        items.push({
-          kind: 'message',
-          key: message.id || `msg-${messageIndex}`,
-          role: roleOf(message),
-          text: carried.attachments.length ? carried.text : text,
-          at: toMillis(message.timestamp),
-          attachments: carried.attachments,
-        });
-        messageIndex += 1;
-      }
-      run.push(message);
-      continue;
-    }
-    flushRun(run, items, runIndex, visibility);
-    if (run.length) runIndex += 1;
-    run = [];
-    const text = textOf(message);
-    if (!text.trim() && message.display_kind === 'hidden') continue;
+  /** One message row as a bubble. The ONE place a stored row becomes a message item. */
+  const pushBubble = (message: HermesMessage, text: string): void => {
     // 0.9.0 G: a message's attachment part is not prose — it is pulled out of the text and drawn as
     // a thumbnail (images) or a file card, and only the caption is left in the bubble.
     const carried = parseMessageContent(message.content);
@@ -346,6 +337,44 @@ export function buildItems(
       attachments: carried.attachments,
     });
     messageIndex += 1;
+  };
+
+  /** Close the current run into its own items, then start a fresh one. */
+  const sealRun = (): void => {
+    flushRun(run, items, runIndex, visibility);
+    if (run.length) runIndex += 1;
+    run = [];
+  };
+
+  // 0.14.3 — the ONE place a stored message becomes a row, so the Messages switches live here and
+  // every screen inherits them. A row the user switched off is dropped BEFORE anything is joined, so
+  // it can never smuggle itself into a run or a bubble.
+  const visible = sortMessages(messages).filter((message) => messageVisible(message, visibility));
+
+  for (const message of visible) {
+    const text = textOf(message);
+    if (isToolMessage(message) || isReasoningMessage(message)) {
+      // A `role:'tool'` row is not prose — its content IS the result — so it never becomes a bubble.
+      const prose = message.role !== 'tool' && text.trim().length > 0;
+      if (!prose) {
+        run.push(message);
+        continue;
+      }
+      if (isToolMessage(message)) {
+        sealRun();
+        pushBubble(message, text);
+        run.push(message);
+        continue;
+      }
+      // An answer that carries its own reasoning: reasoning first (it was written first), then it.
+      run.push(message);
+      sealRun();
+      pushBubble(message, text);
+      continue;
+    }
+    sealRun();
+    if (!text.trim() && message.display_kind === 'hidden') continue;
+    pushBubble(message, text);
   }
   flushRun(run, items, runIndex, visibility);
   return items;

@@ -2532,6 +2532,60 @@ async function main(): Promise<void> {
     assert.equal(sortMessages([{ id: '1', timestamp: 5 }, { id: '2', timestamp: 3 }]).map((m) => m.id).join(), '2,1');
   });
 
+  test('0.19.1: an answer row that CARRIES reasoning still renders as a bubble, under its reasoning', () => {
+    // The shipped bug: `isReasoningMessage` is true for the final answer too (the gateway stores
+    // `reasoning`/`reasoning_content` beside `content`), the row took the machinery branch, and the
+    // only rescue for prose there was gated on `isToolMessage`. 8 of the 10 newest sessions on the
+    // live gateway lost their final answer; this row is that shape.
+    const items = buildItems([
+      { id: 'u', role: 'user', content: 'pergunta', timestamp: 100 },
+      {
+        id: 'a',
+        role: 'assistant',
+        content: 'A resposta final.',
+        reasoning_content: 'pensei muito',
+        timestamp: 200,
+      },
+    ] as never as Parameters<typeof buildItems>[0]);
+    assert.deepEqual(items.map((item) => item.kind), ['message', 'reasoning', 'message']);
+    assert.equal(items[2].kind === 'message' ? items[2].text : '', 'A resposta final.');
+    assert.equal(items[2].kind === 'message' ? items[2].role : '', 'assistant');
+
+    // MUTATION: put `&& isToolMessage(message)` back on the prose gate → the answer item is gone and
+    // the kinds read ['message','reasoning'] (this is the bug, exactly).
+    // MUTATION: flush the run AFTER pushing the bubble → the kinds read ['message','message',
+    // 'reasoning'] and the answer sits above its own thinking.
+  });
+
+  test('0.19.1: reasoning-only rows never become bubbles, and an answer with calls keeps its old order', () => {
+    // A row with thinking and NO prose is still machinery — nothing to draw as a bubble.
+    const reasoningOnly = buildItems([{ id: 'r', role: 'assistant', content: '', reasoning: 'só penso' }] as never as Parameters<
+      typeof buildItems
+    >[0]);
+    assert.deepEqual(reasoningOnly.map((item) => item.kind), ['reasoning']);
+    assert.equal(reasoningOnly.length, 1);
+
+    // A row that narrates AND calls a tool: bubble first, then its block — 0.4.0's order, kept. The
+    // block's own internal order is reasoning then calls (flushRun), so a narrating row reads
+    // sentence → Thinking → calls, exactly as it did before 0.19.1. Only the ANSWER case (no calls)
+    // puts the machinery above the bubble, because that reasoning is the thing the answer came out of.
+    const narrates = buildItems([
+      { id: 'n', role: 'assistant', content: 'vou ver', reasoning: 'talvez shell', tool_calls: [{ id: 'x', function: { name: 'terminal' } }] },
+    ] as never as Parameters<typeof buildItems>[0]);
+    assert.deepEqual(narrates.map((item) => item.kind), ['message', 'reasoning', 'tools']);
+    assert.equal(narrates[0].kind === 'message' ? narrates[0].text : '', 'vou ver');
+    assert.equal(narrates[2].kind === 'tools' ? narrates[2].count : 0, 1);
+
+    // MUTATION: drop the `message.role !== 'tool'` guard → a tool RESULT row with text becomes a
+    // bubble, and the run's call count collapses to zero.
+    const withResult = buildItems([
+      { id: 'n', role: 'assistant', content: '', tool_calls: [{ id: 'x', function: { name: 'terminal' } }] },
+      { id: 't', role: 'tool', tool_call_id: 'x', tool_name: 'terminal', content: 'saída' },
+    ] as never as Parameters<typeof buildItems>[0]);
+    assert.deepEqual(withResult.map((item) => item.kind), ['tools']);
+    assert.equal(withResult[0].kind === 'tools' ? (withResult[0].calls[0]?.result ?? null) : null, 'saída');
+  });
+
   // ─────────────────────────────────────────────────────── format ──
   test('format: dates are DD-MM-YYYY and times HH:MM', () => {
     const stamp = Date.UTC(2026, 0, 5, 9, 7, 0) / 1000;
