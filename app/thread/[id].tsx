@@ -18,7 +18,7 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -75,9 +75,11 @@ import { ActionSheet } from '../../src/roster/components';
 import { RequestCard } from '../../src/RequestCard';
 import { usePendingRequest } from '../../src/usePendingRequest';
 import { cancelAllResult, type PendingRequest } from '../../src/logic/requests';
-// 0.16.0 W2/W4 — the two sheets the thread header opens.
-import { AgentsSheet } from '../../src/AgentsSheet';
+// 0.16.0 W4 — the session sheet the title opens (0.21.0: sections, rename first).
 import { ModelSheet } from '../../src/ModelSheet';
+// 0.21.0 T3 — the ◆ action: create the child and DRAFT the reference (the seam cannot submit).
+import { startAproposChild } from '../../src/apropos';
+
 import { subtitleOf } from '../../src/logic/models';
 // 0.16.0 W5 — the live-run notification (progress line + Stop; NO inline approvals).
 import { dismissProgress, presentProgress } from '../../src/notifications';
@@ -181,6 +183,8 @@ export default function ThreadScreen() {
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
   const params = useLocalSearchParams<{ id: string; profile?: string; title?: string }>();
+  const router = useRouter();
+
   const sessionId = String(params.id || '');
   const profile = String(params.profile || '');
   const paramTitle = String(params.title || '');
@@ -364,7 +368,70 @@ export default function ThreadScreen() {
     scrollState.current = { ...scrollState.current, appended: true };
   }, []);
 
-  const header = threadTitle({ param: paramTitle, loaded: loadedTitle, id: sessionId });
+  /**
+   * 0.21.0 T2 — a rename made ON THIS SCREEN. The route param carries the title the screen was opened
+   * with and `threadTitle` prefers it, so after a rename that param is stale: this is the newer word
+   * and it wins, which is what repaints the header without leaving the screen (F4's promise, kept).
+   */
+  const [renamedTitle, setRenamedTitle] = useState('');
+  /** 0.21.0 T3 — one Apropos child at a time: a double tap must not mint two sessions. */
+  const [aproposBusy, setAproposBusy] = useState(false);
+
+  const header = threadTitle({ param: renamedTitle || paramTitle, loaded: loadedTitle, id: sessionId });
+  /**
+   * 0.21.0 T2 — what the Rename field starts with. An UNTITLED session (the header falls back to the id)
+   * pre-fills EMPTY: a field holding the id would invite "saving" an id as a name. `''` is also what
+   * makes `renameDecision` refuse an empty Save, which is the visible line the reader gets.
+   */
+  const currentTitle = header.isId ? '' : header.title;
+
+  /**
+   * 0.21.0 T3 — THE APROPOS DOOR.
+   *
+   * Pedro, on the header's `git-network-outline` button: *"isn't that the same button as activity in the
+   * main screen?"* It was — the thread's Agents sheet and the roster's Activity sheet answered the same
+   * question. In its place: a ◆ that starts a session ABOUT this one. The child is created through the
+   * app's only create path (`backend.createSession`, the same one `useRoster.createSession` calls), its
+   * title and reference line come from `src/logic/aproposDraft.ts`, and the reference is written to the
+   * composer's DRAFT store (`src/drafts.ts`) — never submitted. The user lands in the child with the
+   * reference in the field and decides what, if anything, to send.
+   */
+  const startApropos = useCallback(async () => {
+    if (aproposBusy || !sessionId) return;
+    setAproposBusy(true);
+    try {
+      const child = await startAproposChild(
+        {
+          createSession: (title, childProfile) => backend.createSession(title, childProfile),
+          drafts: draftStore,
+        },
+        { title: currentTitle, id: sessionId, profile },
+      );
+      if (!child) {
+        // No id came back: say so on the notice channel instead of opening a session that is not there.
+        setNotice(t.thread.aproposFailed);
+        return;
+      }
+      // A non-durable id (never persisted) cannot key a draft; say so rather than opening a child whose
+      // composer silently lost the reference.
+      if (!child.drafted) {
+        log.warn('ui', `the Apropos draft for ${child.id} was not stored (id not durable yet)`);
+      }
+      router.push({
+        pathname: '/thread/[id]',
+        params: {
+          id: child.id,
+          ...(profile ? { profile } : {}),
+          title: child.title,
+        },
+      });
+    } catch (error) {
+      setNotice(normalizeError(error).message);
+    } finally {
+      setAproposBusy(false);
+    }
+  }, [aproposBusy, backend, currentTitle, profile, router, sessionId]);
+
 
   /**
    * 0.16.0 W1 — the open question, if any. Rendered as a card pinned above the composer, and the
@@ -375,9 +442,11 @@ export default function ThreadScreen() {
    *  otherwise capture the request that was open at attach time). */
   const requestRef = useRef<PendingRequest | null>(null);
   requestRef.current = pendingRequest;
-  /** 0.16.0 W2 — the agents sheet's own visibility. Polling lives INSIDE it (only while open). */
-  const [agentsOpen, setAgentsOpen] = useState(false);
-  /** 0.16.0 W4 — the model sheet, opened from the header's subtitle. */
+  /**
+   * 0.21.0 T2 — the SESSION sheet, opened from the header title. 0.16.0 opened the model picker from
+   * the header subtitle; the title's sheet now holds the rename first and the model/effort blocks as
+   * collapsed sections, so there is one modal where there used to be one modal and three scrolls.
+   */
   const [modelOpen, setModelOpen] = useState(false);
   /** The subtitle's two halves, read from the server (`model.options` / `config.get reasoning`). */
   const [liveInfo, setLiveInfo] = useState<{ model: string; effort: string }>({ model: '', effort: '' });
@@ -1550,7 +1619,7 @@ export default function ThreadScreen() {
            * the model ALONE when no effort is set (never `model · `).
            */
           headerTitle: () => (
-            <Pressable onPress={() => setModelOpen(true)} accessibilityRole="button" accessibilityLabel={t.models.title}>
+            <Pressable onPress={() => setModelOpen(true)} accessibilityRole="button" accessibilityLabel={t.sessionSheet.title}>
               <Text style={styles.headerTitle} numberOfLines={1}>
                 {header.title}
               </Text>
@@ -1559,16 +1628,25 @@ export default function ThreadScreen() {
               </Text>
             </Pressable>
           ),
-          /* 0.16.0 W2 — the Agents panel's door. */
+          /**
+           * 0.21.0 T3 — the ◆: start a session ABOUT this one, with the reference already drafted.
+           *
+           * This replaces 0.16.0's `git-network-outline` door. That button opened the thread's Agents
+           * sheet, which duplicated the roster's Activity sheet (Pedro: *"isn't that the same button as
+           * activity in the main screen?"*). The thread no longer owns that door; the roster's Activity
+           * sheet keeps the job. The glyph is the diamond the roster already draws for Apropos members.
+           */
           headerRight: () => (
             <Pressable
-              onPress={() => setAgentsOpen(true)}
+              onPress={() => void startApropos()}
               accessibilityRole="button"
-              accessibilityLabel={t.agents.open}
+              accessibilityLabel={t.thread.apropos}
+              accessibilityState={{ busy: aproposBusy }}
+              disabled={aproposBusy}
               hitSlop={8}
-              style={{ paddingHorizontal: space.sm }}
+              style={{ paddingHorizontal: space.sm, opacity: aproposBusy ? 0.4 : 1 }}
             >
-              <Ionicons name="git-network-outline" size={20} color={colors.muted} />
+              <Text style={styles.aproposMark}>◆</Text>
             </Pressable>
           ),
         }}
@@ -1966,25 +2044,23 @@ export default function ThreadScreen() {
         </Pressable>
       ) : null}
 
-      {/* 0.16.0 W2 — the Agents panel. It polls only while VISIBLE (its own timer, 4 s). */}
-      <AgentsSheet
-        visible={agentsOpen}
-        sessionId={sessionId}
-        profile={profile}
-        backend={backend}
-        onClose={() => setAgentsOpen(false)}
-      />
-
-      {/* 0.16.0 W4 — the model & reasoning picker. A save only repaints the subtitle from the
-          server's ANSWER (`readLiveInfo`), never from the tap. */}
+      {/* 0.21.0 T2 — THE SESSION SHEET, opened from the title. Sections start COLLAPSED, rename is
+          first (`src/logic/sessionSheet.ts` holds the order and the one-open rule). A rename the server
+          accepted repaints the header here, from the SERVER's string, without leaving the screen; a
+          model/effort save only repaints the subtitle from the server's ANSWER (`readLiveInfo`). */}
       <ModelSheet
         visible={modelOpen}
         sessionId={sessionId}
         profile={profile}
+        title={currentTitle}
         backend={backend}
         onClose={() => {
           setModelOpen(false);
           void readLiveInfo();
+        }}
+        onRenamed={(next) => {
+          setRenamedTitle(next);
+          setLoadedTitle(next);
         }}
         onSaved={() => void readLiveInfo()}
       />
@@ -2000,7 +2076,21 @@ const makeStyles = (scale: TextScaleStep) =>
   /** 0.16.0 W4 — the header's two lines: the session's title, then `model · effort`. */
   headerTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600' },
   headerSubtitle: { color: colors.muted, fontSize: scalePx(scale, font.small) },
-  listContent: { padding: space.md, gap: space.sm },
+  /** 0.21.0 T3 — the Apropos door's mark: the same ◆ the roster draws for an Apropos member. */
+  aproposMark: { color: colors.muted, fontSize: scalePx(scale, font.title) },
+  /**
+   * 0.21.0 T1 — the gap between items is `space.lg` (16), up from `space.sm` (8).
+   *
+   * Pedro, 2026-11-11: *"the spacing between the bubbles is too tight, put some space between them."*
+   * The padding is untouched; only the space BETWEEN items moved.
+   *
+   * Why 16 is safe for the collapsed machinery rows 0.19.0 added: those rows are not bare lines — each
+   * is its own bordered card (`runCard` / `reasoningCard`: a background, a border and a radius). A run
+   * of them at 16 still reads as a list of distinct cards, which is what "floating fragments" would
+   * describe if the rows were plain text. The larger gap therefore groups the conversation by message
+   * without breaking the folded runs, so the brief's fallback (12) was not needed.
+   */
+  listContent: { padding: space.md, gap: space.lg },
   bubbleRow: { flexDirection: 'row' },
   bubbleRowMine: { justifyContent: 'flex-end' },
   bubbleRowTheirs: { justifyContent: 'flex-start' },

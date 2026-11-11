@@ -56,6 +56,11 @@ export type DraftStore = {
   text(sessionId: string): string;
   /** A keystroke. Returns false when the id is not durable (nothing was stored). */
   note(sessionId: string, text: string): boolean;
+  /**
+   * 0.21.0 T3 — write a draft for an id the SERVER just answered for (`session.create`). Same document,
+   * same merge rules, no durability guard: see `seed` below for why the guard does not apply here.
+   */
+  seed(sessionId: string, text: string): boolean;
   /** Write the pending change NOW (blur, unmount, before a send). */
   flush(): Promise<void>;
   /** Drop one draft and write at once. A send is a commit, not a keystroke. */
@@ -153,6 +158,27 @@ export function createDraftStore(deps: DraftStoreDeps): DraftStore {
     return true;
   }
 
+  /**
+   * 0.21.0 T3 — SEED, for the Apropos child.
+   *
+   * `note` refuses an id this app minted and has not read yet (`drafts.ts`'s `durable`), because such an
+   * id may not exist on the server at all. A session that `session.create` ANSWERED is the opposite case
+   * — but the app marks that id as a draft too (`markDraftSession`, so the first 404 renders an empty
+   * thread), so `note` would refuse the one write the whole action exists to make. The draft is therefore
+   * written through here: same document, same entry-wise merge, persisted at once, because the child's
+   * screen is opened a frame later and may even re-read storage before the debounce fired.
+   */
+  function seed(sessionId: string, text: string): boolean {
+    const id = String(sessionId ?? '').trim();
+    if (!id) return false;
+    const next = withDraft(model, id, text, now());
+    if (next === model) return false;
+    model = next;
+    dirty = true;
+    void flush();
+    return true;
+  }
+
   async function flush(): Promise<void> {
     cancelTimer();
     if (!dirty) return;
@@ -205,6 +231,7 @@ export function createDraftStore(deps: DraftStoreDeps): DraftStore {
     ready,
     text,
     note,
+    seed,
     flush,
     clear,
     adopt,

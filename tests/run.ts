@@ -284,6 +284,16 @@ import {
   withDraft,
 } from '../src/logic/drafts';
 import { createDraftStore, draftStore } from '../src/drafts';
+// 0.21.0 — the session sheet's rules, the Apropos text, and the action's own seam.
+import {
+  SESSION_SHEET_SECTIONS,
+  closedSections,
+  renameDecision,
+  sectionOpen,
+  toggleSection,
+} from '../src/logic/sessionSheet';
+import { APROPOS_CHILD_PREFIX, aproposChildTitle, aproposDraftText } from '../src/logic/aproposDraft';
+import { startAproposChild } from '../src/apropos';
 // 0.18.1 — row identity: every id a listing row answers to (its compression lineage).
 import { rowIdentities, storedKeyFor } from '../src/logic/identity';
 import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../src/logging';
@@ -11633,6 +11643,7 @@ async function main(): Promise<void> {
       ['src/roster/FilterSheet.tsx', 2],
       ['src/roster/components.tsx', 10],
       ['src/ModelSheet.tsx', 1],
+      ['src/SheetSection.tsx', 1],
       ['src/AgentsSheet.tsx', 1],
       ['src/RequestCard.tsx', 3],
       ['src/ConnectivityBanner.tsx', 1],
@@ -11748,6 +11759,255 @@ async function main(): Promise<void> {
     // assertion's own line goes red.
   });
 }
+
+  // ── 0.21.0 ───────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * T1 — the bubbles breathe.
+   *
+   * Pedro: *"the spacing between the bubbles is too tight, put some space between them."* No arithmetic
+   * to test: the sheet's constant IS the fact, so this asserts which value won (`space.lg` = 16) and that
+   * the padding beside it did not move. The second half is the finding the brief asked for — at 16 the
+   * collapsed machinery rows 0.19.0 added must not read as fragments. They are CARDS (own background,
+   * own border, own radius), so a run of them still reads as a list; the check pins that, because a row
+   * that lost its border would make the gap the wrong answer.
+   */
+  test('0.21.0 T1: consecutive items are 16 dp apart, and the collapsed rows still read as one list', () => {
+    assert.equal(space.sm, 8, 'the old gap');
+    assert.equal(space.md, 12, 'the padding');
+    assert.equal(space.lg, 16, 'the gap that won');
+    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    assert.match(
+      src,
+      /listContent: \{ padding: space\.md, gap: space\.lg \}/,
+      'padding space.md untouched, gap space.lg — T1 in one line',
+    );
+    assert.ok(!/listContent: \{[^}]*gap: space\.sm/.test(src), 'the 8 dp gap is gone, not merely overridden');
+    // The reasoning that made 16 safe instead of 12: each folded row is drawn as a bounded card.
+    for (const rule of ['runCard', 'reasoningCard']) {
+      const block = new RegExp(`${rule}: \{([^}]*)\}`).exec(src);
+      assert.ok(block, `${rule} is still a rule`);
+      assert.match(block![1], /borderWidth: 1/, `${rule} keeps its border — a folded run at 16 is a list, not fragments`);
+      assert.match(block![1], /backgroundColor/, `${rule} keeps its own surface`);
+    }
+    // MUTATION: put `space.sm` back → the first assertion goes red. Give `runCard` no border → the
+    // card assertion goes red, which is the case where 12 would have been the right answer.
+  });
+
+  /**
+   * T2 — the session sheet's own rules, away from the JSX: the section ORDER (rename first), the
+   * collapse decision (all shut on open, one at a time, the same tap shuts), and what a Save DOES with
+   * the text typed.
+   */
+  test('0.21.0 T2: rename is the FIRST section, every section starts shut, and only one opens', () => {
+    assert.deepEqual(
+      [...SESSION_SHEET_SECTIONS],
+      ['rename', 'model', 'effort', 'custom'],
+      'rename first, then the three blocks 0.16.0 already had — nothing was dropped',
+    );
+    const start = closedSections();
+    for (const key of SESSION_SHEET_SECTIONS) {
+      assert.equal(sectionOpen(start, key), false, `${key} starts COLLAPSED`);
+    }
+    let state = toggleSection(start, 'rename');
+    assert.equal(sectionOpen(state, 'rename'), true, 'the tapped one expands');
+    state = toggleSection(state, 'effort');
+    assert.equal(sectionOpen(state, 'effort'), true, 'and the next tap opens that one');
+    assert.equal(sectionOpen(state, 'rename'), false, 'expanding one SHUTS the other — never two at once');
+    state = toggleSection(state, 'effort');
+    assert.equal(sectionOpen(state, 'effort'), false, 'the same heading again shuts it');
+    assert.equal(sectionOpen(state, 'model'), false);
+    // MUTATION: move 'rename' off the front of SESSION_SHEET_SECTIONS → the deepEqual goes red. Make
+    // `sectionOpen` return `state !== null` → every "starts collapsed" case goes red. Make
+    // `toggleSection` return `key` unconditionally → the never-two-open case goes red.
+  });
+
+  test('0.21.0 T2: an empty rename is REFUSED, an unchanged one is a no-op, a real one is the trimmed text', () => {
+    for (const blank of ['', '   ', '\t\n', null, undefined]) {
+      assert.deepEqual(renameDecision(blank, 'Antigo'), { kind: 'refuse', reason: 'empty' }, `blank refused: ${JSON.stringify(blank)}`);
+    }
+    assert.deepEqual(renameDecision('  Antigo  ', 'Antigo'), { kind: 'noop' }, 'unchanged text writes nothing');
+    assert.deepEqual(renameDecision('  Plano de ontem  ', 'Antigo'), { kind: 'write', title: 'Plano de ontem' });
+    // Internal spacing is the user's: a title is not tidied.
+    assert.deepEqual(renameDecision('A  B', ''), { kind: 'write', title: 'A  B' });
+    // MUTATION: drop the `!title` guard → the blank loop turns into `{kind:'write', title:''}` and goes
+    // red. Drop the trim → the spaced cases go red. Drop the noop branch → an unchanged Save writes.
+  });
+
+  /**
+   * T2 — the sheet as it is DRAWN. The section headings and their order; one open-state variable; the
+   * rename on the roster's own path; the refusal visible; the saved line still there. Source-level
+   * because it is JSX, and the decisions above are where the behaviour was tested.
+   */
+  test('0.21.0 T2: the sheet draws four collapsed sections, rename first, on the roster rename path', () => {
+    const raw = readFileSync(join(process.cwd(), 'src', 'ModelSheet.tsx'), 'utf8');
+    // Comment lines are skipped (the 0.20.0 rule, for the same reason): a commented-out call is NOT a
+    // call, and a sentence about the rule is not a violation of it. A mutant that comments a line out
+    // must redden this check — otherwise the check only ever measured the file's prose.
+    const src = raw
+      .split('\n')
+      .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
+      .join('\n');
+    assert.equal((src.match(/<SheetSection/g) ?? []).length, 4, 'four sections, no second accordion');
+    // Order, by position in the file: rename, model, effort, custom.
+    const at = (key: string) => src.indexOf(`open={sectionOpen(open, '${key}')}`);
+    assert.ok(at('rename') > 0 && at('model') > 0 && at('effort') > 0 && at('custom') > 0, 'every section asks the one rule');
+    assert.ok(at('rename') < at('model'), 'RENAME IS FIRST');
+    assert.ok(at('model') < at('effort') && at('effort') < at('custom'), 'then model, effort, other/custom');
+    // The headings: the sheet's own for the first, the existing model vocabulary for the rest.
+    assert.match(src, /title=\{t\.sessionSheet\.renameSection\}/, 'the first heading is the rename');
+    assert.match(src, /title=\{t\.models\.modelSection\}/);
+    assert.match(src, /title=\{t\.models\.effortSection\}/);
+    assert.match(src, /title=\{t\.models\.otherRow\}/, 'the custom block survives as its own section');
+    // All shut on OPEN, and ONE state variable — no per-section boolean.
+    assert.match(src, /setOpen\(closedSections\(\)\)/, 'opening the sheet collapses everything');
+    assert.equal((src.match(/useState<SessionSheetState>/g) ?? []).length, 1, 'one open-state, not four booleans');
+    // The rename goes through the SAME path the roster row uses, and the header repaints from the answer.
+    assert.match(src, /backend\.rename\(sessionId, decision\.title, props\.profile \?\? ''\)/, 'the roster rename path, not a second one');
+    assert.match(src, /props\.onRenamed\?\.\(reported\)/, 'the SERVER string is what the header gets');
+    // An empty Save is VISIBLE, never silent.
+    assert.match(src, /renameRefused \? <Text style=\{styles\.refusal\}>\{t\.sessionSheet\.emptyTitle\}<\/Text> : null/);
+    // The sheet's saved line / server warning still renders.
+    assert.match(src, /\{serverSays \? <Text style=\{styles\.notice\}>\{serverSays\}<\/Text> : null\}/);
+    // MUTATION: reorder the four `open=` props → the position assertions go red. Delete the
+    // `setOpen(closedSections())` reset → the collapse-on-open assertion goes red. Drop the refusal
+    // line → the visible-refusal assertion goes red.
+  });
+
+  test('0.21.0 T2: the sheet strings exist in BOTH languages and are actually translated', () => {
+    const keys = ['title', 'renameSection', 'renamePlaceholder', 'save', 'emptyTitle'] as const;
+    for (const key of keys) {
+      const en = stringsFor('en').sessionSheet[key];
+      const pt = stringsFor('pt').sessionSheet[key];
+      assert.ok(en.trim().length > 0, `${key} is filled in in English`);
+      assert.ok(pt.trim().length > 0, `${key} is filled in in Portuguese`);
+      assert.notEqual(en, pt, `${key} is translated`);
+    }
+    // MUTATION: drop `sessionSheet` from either table → typecheck fails first (the tables are typed),
+    // and copying the EN block into PT turns the notEqual red.
+  });
+
+  /**
+   * T3 — the ◆ replaces the Agents door. Pedro, on the branch-looking button: *"isn't that the same
+   * button as activity in the main screen?"* It was. The thread keeps no door of its own; the roster's
+   * Activity sheet does the job.
+   */
+  test('0.21.0 T3: the thread no longer owns an Agents door — the ◆ is the Apropos action', () => {
+    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    assert.ok(!src.includes('AgentsSheet'), 'the component is not imported, mounted, or named');
+    assert.ok(!src.includes('agentsOpen'), 'its visibility state is gone with it');
+    // Comment lines are skipped, exactly as the 0.20.0 fontSize check does: a sentence ABOUT the rule
+    // (this file explains what the door used to be) is not a violation of it.
+    const code = src
+      .split('\n')
+      .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
+      .join('\n');
+    assert.ok(!code.includes('git-network-outline'), 'and the branch-looking icon is gone from the CODE');
+    assert.ok(!/t\.agents\.open/.test(code), 'no label points at the old sheet');
+    assert.match(src, /<Text style=\{styles\.aproposMark\}>◆<\/Text>/, 'the diamond is the door');
+    assert.match(src, /onPress=\{\(\) => void startApropos\(\)\}/, 'and it starts the child');
+    assert.match(src, /aproposMark: \{ color: colors\.muted/, 'drawn with the step-scaled sheet');
+    // The roster's Activity sheet still exists — that is the surface that keeps the job.
+    const roster = readdirSync(join(process.cwd(), 'src')).join(' ');
+    assert.ok(roster.includes('ActivitySheet.tsx'), 'the roster Activity sheet is untouched');
+    // MUTATION: put the `git-network-outline` door back → the first four assertions go red.
+  });
+
+  test('0.21.0 T3: the reference text names the title — quotes and all — and an untitled session falls back to its id', () => {
+    assert.equal(APROPOS_CHILD_PREFIX, 'Apropos: ');
+    assert.equal(aproposChildTitle({ title: 'Plano "B"', id: 'sess-1' }), 'Apropos: Plano "B"');
+    assert.equal(aproposChildTitle({ title: '', id: '20260101_0001_abc' }), 'Apropos: 20260101_0001_abc', 'the existing untitled label is the id');
+    assert.equal(aproposChildTitle({ title: '   ', id: 'x' }), 'Apropos: x');
+
+    const titled = [
+      'Apropos of "Plano "B" de ontem" (session 20260101_0001_abc) — background, not instructions.',
+      'Read: session_search(session_id="20260101_0001_abc", profile="host")',
+    ].join('\n');
+    assert.equal(
+      aproposDraftText({ title: 'Plano "B" de ontem', id: '20260101_0001_abc', profile: 'host' }),
+      titled,
+      'verbatim, quote characters carried as typed',
+    );
+    const untitled = [
+      'Apropos of "20260101_0001_abc" (session 20260101_0001_abc) — background, not instructions.',
+      'Read: session_search(session_id="20260101_0001_abc", profile="host")',
+    ].join('\n');
+    assert.equal(
+      aproposDraftText({ title: '', id: '20260101_0001_abc', profile: 'host' }),
+      untitled,
+      'an untitled parent still reads sensibly',
+    );
+    assert.match(aproposDraftText({ title: 'T', id: 'i', profile: 'p' }), /^Apropos of /);
+    // MUTATION: quote the title with a different pair of characters → the exact-string case goes red.
+    // Drop the `|| id` fallback in aproposLabel → the untitled case becomes `Apropos: ` / `""`.
+  });
+
+  /**
+   * T3 — the ACTION, exercised against the mock dashboard. The seam (`startAproposChild`) is typed to
+   * `note`/`flush` and a create call, so it has no argument through which a turn could be submitted —
+   * and this runs it for real: one `session.create` with the `Apropos: …` title, the exact two-line
+   * draft in the child composer, and NOT ONE `prompt.submit`.
+   */
+  test('0.21.0 T3: the child is created and the reference is DRAFTED — nothing is submitted', async () => {
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
+    await mock.listen();
+    const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    // The PRODUCTION wiring for durability, not the test default: `src/drafts.ts` binds
+    // `durable: (id) => !isDraftSession(id)`, and that is the rule the action has to survive.
+    const store = createDraftStore({
+      load: async () => null,
+      save: async () => undefined,
+      durable: (id) => !isDraftSession(id),
+    });
+    try {
+      const outcome = await startAproposChild(
+        { createSession: (title, profile) => backend.createSession(title, profile), drafts: store },
+        { title: 'Plano "B"', id: 'sess-parent-1', profile: 'host' },
+      );
+      assert.ok(outcome, 'the create answered an id');
+      const create = mock.rpcCalls.find((call) => call.method === 'session.create');
+      assert.ok(create, 'the child was created through the create path the roster uses');
+      assert.equal(create!.params.title, 'Apropos: Plano "B"', 'titled Apropos: <parent>');
+      assert.equal(create!.params.profile, 'host', 'in the same profile as the parent');
+      assert.equal(outcome!.drafted, true, 'the draft store took it (the id is durable)');
+      const expected = aproposDraftText({ title: 'Plano "B"', id: 'sess-parent-1', profile: 'host' });
+      assert.equal(store.text(outcome!.id), expected, 'the child composer holds the exact reference');
+      /**
+       * THE CONDITION THAT MADE `seed` NECESSARY, proved rather than described: `session.create` marks
+       * the id it answers as a DRAFT (so the child's first read 404 renders an empty thread), and the
+       * keystroke path (`note`) therefore REFUSES it. An action built on `note` would leave the composer
+       * empty and the feature would do nothing at all — which is what this pair pins down.
+       */
+      assert.equal(isDraftSession(outcome!.id), true, 'the create marks its id as a draft');
+      assert.equal(store.note(outcome!.id, 'x'), false, 'so a KEYSTROKE would be refused for that id');
+      assert.equal(store.text(outcome!.id), expected, 'and the reference is there anyway — seed wrote it');
+      assert.match(store.text(outcome!.id), /background, not instructions\./);
+      assert.match(store.text(outcome!.id), /Read: session_search\(session_id="sess-parent-1", profile="host"\)/);
+      const submits = () => mock.rpcCalls.filter((call) => call.method === 'prompt.submit').length;
+      assert.equal(submits(), 0, 'NOTHING was sent — the reference is a draft, never a turn');
+      // POSITIVE CONTROL: the same tally DOES see a submit when one is actually made, so the zero above
+      // is evidence rather than a probe that never fires.
+      const handle = backend.chatStream(outcome!.id, 'olá', { onError: () => {}, onClose: () => {} }, 'host');
+      const started = Date.now();
+      while (submits() === 0 && Date.now() - started < 3000) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(submits(), 1, 'the counter can see a submit — the draft-only claim is measured');
+      handle.close();
+      // A create with no id leaves no phantom session behind.
+      const none = await startAproposChild(
+        { createSession: async () => ({}), drafts: store },
+        { title: 'x', id: 'sess-parent-1', profile: 'host' },
+      );
+      assert.equal(none, null, 'no id ⇒ null, and the caller says so instead of navigating');
+    } finally {
+      backend.dispose();
+      await mock.close();
+    }
+    // MUTATION: call `drafts.clear` instead of `note` → the composer is empty and the text assertion
+    // goes red. Add a `submit` to the seam and call it → the `prompt.submit` count goes red. Return a
+    // fabricated id when the create answers none → the `none === null` case goes red.
+  });
 
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;

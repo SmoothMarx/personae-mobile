@@ -321,6 +321,13 @@ const en = {
     stop: 'Stop',
     thinking: 'Thinking…',
     scrollToEnd: 'Scroll to the end',
+    /**
+     * 0.21.0 T3 — the ◆ in the header. It starts a session ABOUT this one (an "Apropos" child), which
+     * is what the label says; it is not a network/agents control any more.
+     */
+    apropos: 'Apropos of this session',
+    /** 0.21.0 T3 — the ◆ could not create its child (no session came back from the create call). */
+    aproposFailed: 'The related session could not be created.',
     historical: 'history',
     streamed: 'live',
     emptyThread: 'No messages in this session. Write the first one.',
@@ -963,6 +970,18 @@ const en = {
     saved: (value: string) => `Server says: ${value}`,
   },
 
+  /**
+   * 0.21.0 T2 — the session sheet: the title's own modal. Rename is its first section; the model,
+   * effort and custom blocks are sections 2-4 (their labels come from `models`).
+   */
+  sessionSheet: {
+    title: 'Session',
+    renameSection: 'Rename session',
+    renamePlaceholder: 'Session title',
+    save: 'Save',
+    emptyTitle: 'A title is required — type one before saving.',
+  },
+
   common: {
     back: 'Back',
     close: 'Close',
@@ -1365,6 +1384,10 @@ const pt: PtStrings = {
     stop: 'Parar',
     thinking: 'A pensar…',
     scrollToEnd: 'Ir para o fim',
+    /** 0.21.0 T3 — o ◆ do cabeçalho: abre uma sessão A PROPÓSITO desta. */
+    apropos: 'A propósito desta sessão',
+    /** 0.21.0 T3 — o ◆ não conseguiu criar a sessão filha. */
+    aproposFailed: 'Não foi possível criar a sessão relacionada.',
     historical: 'histórico',
     streamed: 'em direto',
     emptyThread: 'Sem mensagens nesta sessão. Escreve a primeira.',
@@ -1886,6 +1909,15 @@ const pt: PtStrings = {
     loading: 'A carregar…',
     failed: 'Não foi possível ler a lista de modelos.',
     saved: (value: string) => `O servidor diz: ${value}`,
+  },
+
+  /** 0.21.0 T2 — a folha da sessão: o modal do título, com o renomear em primeiro. */
+  sessionSheet: {
+    title: 'Sessão',
+    renameSection: 'Mudar o nome da sessão',
+    renamePlaceholder: 'Nome da sessão',
+    save: 'Guardar',
+    emptyTitle: 'É preciso um nome — escreve um antes de guardar.',
   },
 
   common: {
