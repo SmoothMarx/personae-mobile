@@ -905,8 +905,12 @@ export default function RosterScreen() {
           setProfilePickOpen(false);
           const name = profileFromPickerKey(key);
           if (!name) return;
-          pendingProfile.current = name;
-          askFor('new-session', '');
+          /* 0.20.1 — NO NAME PROMPT. A new session is created the instant an owner is chosen and
+           * opens straight away; the name is a rename, which is already one long-press away on the
+           * row. Asking for a title before the thing exists makes the common case (start talking
+           * now, name it once you know what it is) the slow one. An empty title is the gateway's
+           * own "untitled" state: the backend omits `title` entirely when the string is blank. */
+          void roster.createSession(name, '');
         }}
       />
 
@@ -937,8 +941,7 @@ export default function RosterScreen() {
           switch (key) {
             case 'new-session':
               closeMenu();
-              pendingProfile.current = target.name;
-              askFor('new-session', '');
+              void roster.createSession(target.name, '');
               break;
             case 'rename':
               closeMenu();
@@ -1299,11 +1302,7 @@ export default function RosterScreen() {
             ? t.roster.groups.create
             : prompt === 'new-profile'
               ? t.plus.create
-              : /* 0.14.2 W1 — a CREATE is not a rename: this sheet's button said "Rename…" for every
-                 *  new session it opened. */
-                prompt === 'new-session'
-                ? t.roster.menu.newSession
-                : t.roster.menu.rename
+              : t.roster.menu.rename
         }
         onClose={() => {
           setPrompt('none');
@@ -1319,8 +1318,6 @@ export default function RosterScreen() {
             roster.label(pendingProfile.current, value || null);
           } else if (prompt === 'session-title' && pendingSession.current) {
             if (value) void roster.renameSession(pendingSession.current.profile, pendingSession.current.id, value);
-          } else if (prompt === 'new-session' && pendingProfile.current) {
-            void roster.createSession(pendingProfile.current, value);
           } else if (prompt === 'new-profile') {
             void roster.createProfile(value);
           } else if (prompt === 'session-group-rename' && pendingSessionGroup.current) {

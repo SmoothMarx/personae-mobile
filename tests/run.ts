@@ -9248,13 +9248,36 @@ async function main(): Promise<void> {
     }
   });
 
-  test('0.14.2 W1: the new-session sheet no longer labels its create button "Rename…"', () => {
+  /**
+   * SUPERSEDED 0.20.1 — this check used to pin the label of a sheet that no longer exists ("the
+   * new-session sheet no longer labels its create button \"Rename…\""). Pedro, 2026-11-11: "allow the
+   * user to quickly create a new session, don't ask for the name, just allow him to rename the
+   * session." The prompt is gone, so the check now pins the NEW contract — create is one tap and
+   * carries no title — and its name says so.
+   */
+  test('0.20.1: a new session is created on the tap, with no name prompt in front of it', () => {
     const src = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
-    assert.match(
+
+    assert.doesNotMatch(
       src,
-      /prompt === 'new-session'[\s\S]{0,200}t\.roster\.menu\.newSession/,
-      'a new session is CREATED by that button; "Rename…" belongs to the rename prompt only',
+      /askFor\('new-session'/,
+      'nothing may ask for a name before creating; the create happens on the tap',
     );
+    assert.doesNotMatch(
+      src,
+      /prompt === 'new-session'/,
+      'a dead prompt branch is a path that lies about what the app can do',
+    );
+
+    const creates = [...src.matchAll(/createSession\(([^)]*)\)/g)].map((m) => m[1]);
+    assert.ok(creates.length >= 2, `both create paths must survive the removal (found ${creates.length})`);
+    for (const args of creates) {
+      assert.match(
+        args,
+        /,\s*''\s*$/,
+        `create must carry no title — got createSession(${args})`,
+      );
+    }
   });
 
 
