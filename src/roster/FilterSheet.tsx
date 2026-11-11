@@ -12,7 +12,7 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -25,6 +25,8 @@ import {
   type RosterFilters,
 } from '../logic/rosterFilters';
 import { colors, font, radius, space } from '../theme';
+import { scalePx, type TextScaleStep } from '../textScale';
+import { useTextScale } from '../SettingsContext';
 
 export type FilterSheetProps = {
   visible: boolean;
@@ -53,6 +55,8 @@ const ACTIVITY_LABEL: Record<RosterFilterActivity, 'activityAll' | 'activityNow'
 };
 
 export function FilterSheet(props: FilterSheetProps): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const insets = useSafeAreaInsets();
   const { filters } = props;
 
@@ -182,6 +186,8 @@ export function FilterSheet(props: FilterSheetProps): React.ReactElement {
 }
 
 function Chip(props: { label: string; checked: boolean; onPress: () => void }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <Pressable
       onPress={props.onPress}
@@ -195,19 +201,20 @@ function Chip(props: { label: string; checked: boolean; onPress: () => void }): 
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end' },
   backdropPress: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: { maxHeight: '85%', backgroundColor: colors.panel, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.sm, padding: space.md },
-  title: { color: colors.text, fontSize: font.title, fontWeight: '600', flex: 1 },
+  title: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', flex: 1 },
   badge: { backgroundColor: colors.accent, borderRadius: radius.pill, minWidth: 20, paddingHorizontal: 6, alignItems: 'center' },
-  badgeText: { color: colors.accentText, fontSize: font.small, fontWeight: '700' },
+  badgeText: { color: colors.accentText, fontSize: scalePx(scale, font.small), fontWeight: '700' },
   close: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   scroll: { flexGrow: 0, flexShrink: 1 },
   body: { paddingHorizontal: space.md, paddingBottom: space.md, gap: space.xs },
-  section: { color: colors.faint, fontSize: font.small, letterSpacing: 1, marginTop: space.md },
-  hint: { color: colors.faint, fontSize: font.small },
+  section: { color: colors.faint, fontSize: scalePx(scale, font.small), letterSpacing: 1, marginTop: space.md },
+  hint: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.xs },
   chip: {
     paddingHorizontal: space.md,
@@ -218,11 +225,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panelAlt,
   },
   chipOn: { borderColor: colors.accent, backgroundColor: colors.bubbleUser },
-  chipText: { color: colors.muted, fontSize: font.small },
+  chipText: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   chipTextOn: { color: colors.text, fontWeight: '600' },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
-  profileLabel: { color: colors.text, fontSize: font.body, flexShrink: 1 },
-  profileName: { color: colors.faint, fontSize: font.small },
+  profileLabel: { color: colors.text, fontSize: scalePx(scale, font.body), flexShrink: 1 },
+  profileName: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.md, marginTop: space.sm },
   toggleText: { flex: 1, gap: 2 },
   footer: {
@@ -241,7 +248,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondaryText: { color: colors.text, fontSize: font.body, fontWeight: '600' },
+  secondaryText: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   primary: {
     flex: 1,
     height: 42,
@@ -250,6 +257,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryText: { color: colors.accentText, fontSize: font.body, fontWeight: '700' },
+  primaryText: { color: colors.accentText, fontSize: scalePx(scale, font.body), fontWeight: '700' },
   pressed: { opacity: 0.75 },
 });

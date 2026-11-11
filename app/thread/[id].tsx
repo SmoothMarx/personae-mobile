@@ -112,8 +112,9 @@ import { distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, s
 // 0.19.0 T2 — what is folded by default, and the one line a folded row says.
 import { isExpanded, summaryFor } from '../../src/logic/threadCollapse';
 import { useBackend } from '../../src/useBackend';
-import { useSettings } from '../../src/SettingsContext';
+import { useSettings, useTextScale } from '../../src/SettingsContext';
 import { colors, font, radius, space } from '../../src/theme';
+import { scalePx, type TextScaleStep } from '../../src/textScale';
 
 type Live = { user: string | null; text: string } | null;
 
@@ -152,6 +153,8 @@ type SlashRow = { item: SlashItem; group: string };
  * uses as its player source (`GET /api/files/stream`, inline disposition, HTTP Range).
  */
 function VoiceBubble(props: { source: string; label: string }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const player = useAudioPlayer({ uri: props.source });
   const status = useAudioPlayerStatus(player);
   const playing = Boolean(status?.playing);
@@ -175,6 +178,8 @@ function VoiceBubble(props: { source: string; label: string }) {
 }
 
 export default function ThreadScreen() {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const params = useLocalSearchParams<{ id: string; profile?: string; title?: string }>();
   const sessionId = String(params.id || '');
   const profile = String(params.profile || '');
@@ -1989,24 +1994,34 @@ export default function ThreadScreen() {
 
 const mono = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   /** 0.16.0 W4 — the header's two lines: the session's title, then `model · effort`. */
-  headerTitle: { color: colors.text, fontSize: font.title, fontWeight: '600' },
-  headerSubtitle: { color: colors.muted, fontSize: font.small },
+  headerTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600' },
+  headerSubtitle: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   listContent: { padding: space.md, gap: space.sm },
   bubbleRow: { flexDirection: 'row' },
   bubbleRowMine: { justifyContent: 'flex-end' },
   bubbleRowTheirs: { justifyContent: 'flex-start' },
-  bubble: { maxWidth: '86%', borderRadius: radius.lg, padding: space.md, gap: 4 },
+  /**
+   * 0.20.0 T1 — a message bubble uses the WHOLE content width.
+   *
+   * It was capped at 86%, which on a phone wastes ~14% of every long answer for nothing. the user:
+   * *"when using text bubbles, make sure to use the whole width of the screen."* `maxWidth` only CAPS a
+   * content-sized bubble, so a short message still hugs its text and the left/right alignment per role is
+   * unchanged — only a long one now fills the row. The SYSTEM cards keep their own 240 dp caps
+   * (`fileCard`, `voiceBar`): they are not message bubbles.
+   */
+  bubble: { maxWidth: '100%', borderRadius: radius.lg, padding: space.md, gap: 4 },
   bubbleMine: { backgroundColor: colors.bubbleUser, borderBottomRightRadius: radius.sm },
   bubbleTheirs: { backgroundColor: colors.bubbleAgent, borderBottomLeftRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
   bubbleOther: { backgroundColor: colors.panelAlt, borderWidth: 1, borderColor: colors.border },
-  bubbleRole: { color: colors.faint, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
-  bubbleText: { color: colors.text, fontSize: font.body },
-  bubbleMeta: { color: colors.faint, fontSize: 10, alignSelf: 'flex-end' },
+  bubbleRole: { color: colors.faint, fontSize: scalePx(scale, 11), fontWeight: '700', textTransform: 'uppercase' },
+  bubbleText: { color: colors.text, fontSize: scalePx(scale, font.body) },
+  bubbleMeta: { color: colors.faint, fontSize: scalePx(scale, 10), alignSelf: 'flex-end' },
   liveHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  liveTag: { color: colors.green, fontSize: 10, fontWeight: '700' },
+  liveTag: { color: colors.green, fontSize: scalePx(scale, 10), fontWeight: '700' },
   runCard: {
     borderRadius: radius.sm,
     backgroundColor: colors.panel,
@@ -2021,16 +2036,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  runText: { color: colors.muted, fontSize: font.small, flex: 1 },
+  runText: { color: colors.muted, fontSize: scalePx(scale, font.small), flex: 1 },
   /**
    * 0.19.0 T2 — the folded row's text column. `flex: 1` here (NOT on the title) is what pushes the
    * chevron to the trailing edge: `flex` on a Text inside a column would claim the column's height,
    * which is the classic way this row collapses to nothing.
    */
   runHeadText: { flex: 1, gap: 2 },
-  summaryTitle: { color: colors.muted, fontSize: font.small },
+  summaryTitle: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   summaryTitleReasoning: { color: colors.amber, fontWeight: '600' },
-  summaryDetail: { color: colors.faint, fontSize: font.small },
+  summaryDetail: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   runBody: { paddingHorizontal: space.md, paddingBottom: space.md, gap: space.sm },
   call: {
     borderTopWidth: 1,
@@ -2039,11 +2054,11 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   callHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  callName: { color: colors.text, fontSize: font.small, fontWeight: '700', flexShrink: 1 },
-  callLabel: { color: colors.faint, fontSize: 10, textTransform: 'uppercase', marginTop: 4 },
+  callName: { color: colors.text, fontSize: scalePx(scale, font.small), fontWeight: '700', flexShrink: 1 },
+  callLabel: { color: colors.faint, fontSize: scalePx(scale, 10), textTransform: 'uppercase', marginTop: 4 },
   callBody: {
     color: colors.muted,
-    fontSize: font.small,
+    fontSize: scalePx(scale, font.small),
     fontFamily: mono,
     backgroundColor: colors.bg,
     borderRadius: radius.sm,
@@ -2060,7 +2075,7 @@ const styles = StyleSheet.create({
   reasoningTitle: { color: colors.amber, fontWeight: '600' },
   reasoningBody: {
     color: colors.muted,
-    fontSize: font.small,
+    fontSize: scalePx(scale, font.small),
     paddingHorizontal: space.md,
     paddingBottom: space.md,
   },
@@ -2095,7 +2110,7 @@ const styles = StyleSheet.create({
   },
   stopButton: { backgroundColor: colors.red },
   centered: { alignItems: 'center', gap: space.sm, padding: space.xl },
-  emptyBody: { color: colors.muted, fontSize: font.body, textAlign: 'center' },
+  emptyBody: { color: colors.muted, fontSize: scalePx(scale, font.body), textAlign: 'center' },
   noticeCard: {
     margin: space.md,
     marginBottom: 0,
@@ -2106,8 +2121,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#2a2113',
     gap: 4,
   },
-  noticeText: { color: '#ffe6b3', fontSize: font.small, fontWeight: '600' },
-  noticeClose: { color: colors.faint, fontSize: 11 },
+  noticeText: { color: '#ffe6b3', fontSize: scalePx(scale, font.small), fontWeight: '600' },
+  noticeClose: { color: colors.faint, fontSize: scalePx(scale, 11) },
   errorCard: {
     margin: space.md,
     marginBottom: 0,
@@ -2118,8 +2133,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#2a1416',
     gap: 4,
   },
-  errorText: { color: '#ffd7d3', fontSize: font.body, fontWeight: '600' },
-  errorDetail: { color: '#f0a8a2', fontSize: font.small },
+  errorText: { color: '#ffd7d3', fontSize: scalePx(scale, font.body), fontWeight: '600' },
+  errorDetail: { color: '#f0a8a2', fontSize: scalePx(scale, font.small) },
   // ── 0.9.0 G: attachments ──
   paperclip: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
   stageStrip: { gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, alignItems: 'flex-start' },
@@ -2135,8 +2150,8 @@ const styles = StyleSheet.create({
   },
   stageThumb: { width: 76, height: 76, borderRadius: radius.sm, backgroundColor: colors.bg },
   stageFile: { width: 76, height: 76, borderRadius: radius.sm, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
-  stageName: { color: colors.text, fontSize: 10, maxWidth: 80 },
-  stageMeta: { color: colors.faint, fontSize: 10 },
+  stageName: { color: colors.text, fontSize: scalePx(scale, 10), maxWidth: 80 },
+  stageMeta: { color: colors.faint, fontSize: scalePx(scale, 10) },
   stageRemove: { position: 'absolute', top: 2, right: 2 },
   bubbleAttachments: { gap: 4, marginTop: 4 },
   /** A thumbnail at the bubble's own width — the bubble caps at 86%. */
@@ -2150,7 +2165,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
     maxWidth: 240,
   },
-  fileCardText: { color: colors.muted, fontSize: font.small, flexShrink: 1 },
+  fileCardText: { color: colors.muted, fontSize: scalePx(scale, font.small), flexShrink: 1 },
   cameraWrap: { flex: 1, backgroundColor: colors.bg },
   camera: { flex: 1, justifyContent: 'flex-end' },
   cameraBar: {
@@ -2163,7 +2178,7 @@ const styles = StyleSheet.create({
   },
   cameraButton: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md },
   cameraShoot: { backgroundColor: colors.accent },
-  cameraButtonText: { color: colors.accentText, fontWeight: '700', fontSize: font.body },
+  cameraButtonText: { color: colors.accentText, fontWeight: '700', fontSize: scalePx(scale, font.body) },
   // ── 0.9.0 H: voice ──
   micButton: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
   voiceBar: {
@@ -2175,8 +2190,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panelAlt,
   },
   voiceDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.red },
-  voiceElapsed: { color: colors.text, fontSize: font.body, fontVariant: ['tabular-nums'], fontWeight: '700' },
-  voiceHint: { color: colors.faint, fontSize: font.small, flex: 1 },
+  voiceElapsed: { color: colors.text, fontSize: scalePx(scale, font.body), fontVariant: ['tabular-nums'], fontWeight: '700' },
+  voiceHint: { color: colors.faint, fontSize: scalePx(scale, font.small), flex: 1 },
   voiceBubble: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2188,7 +2203,7 @@ const styles = StyleSheet.create({
   },
   voiceTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: colors.border, overflow: 'hidden' },
   voiceProgress: { height: 4, backgroundColor: colors.accentText },
-  voiceTime: { color: colors.accentText, fontSize: 11, fontVariant: ['tabular-nums'] },
+  voiceTime: { color: colors.accentText, fontSize: scalePx(scale, 11), fontVariant: ['tabular-nums'] },
   /** 0.11.0 R3 — the tap mode's controls: a red STOP square on the mic, and a cancel button on the bar. */
   micButtonStop: { backgroundColor: colors.red, borderRadius: radius.sm },
   voiceCancel: {
@@ -2208,8 +2223,8 @@ const styles = StyleSheet.create({
     paddingBottom: space.sm,
     gap: 2,
   },
-  slashTitle: { color: colors.faint, fontSize: 10, fontWeight: '700', textTransform: 'uppercase' },
-  slashNote: { color: colors.muted, fontSize: font.small },
+  slashTitle: { color: colors.faint, fontSize: scalePx(scale, 10), fontWeight: '700', textTransform: 'uppercase' },
+  slashNote: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   /** Bounded, so a long command list cannot push the composer off the screen. */
   slashList: { maxHeight: 180 },
   slashRow: {
@@ -2219,9 +2234,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   slashRowText: { flex: 1 },
-  slashRowLabel: { color: colors.text, fontSize: font.small, fontWeight: '600' },
-  slashMeta: { color: colors.faint, fontSize: 10 },
-  slashGroup: { color: colors.accent, fontSize: 10, fontWeight: '700' },
+  slashRowLabel: { color: colors.text, fontSize: scalePx(scale, font.small), fontWeight: '600' },
+  slashMeta: { color: colors.faint, fontSize: scalePx(scale, 10) },
+  slashGroup: { color: colors.accent, fontSize: scalePx(scale, 10), fontWeight: '700' },
   /** 0.14.3 — the floating scroll-to-end button: round, above the composer, above the keyboard. */
   scrollButton: {
     position: 'absolute',

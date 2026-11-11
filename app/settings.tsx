@@ -55,6 +55,7 @@ import {
   DEFAULT_SETTINGS,
   MIC_MODES,
   micModeEntry,
+  TEXT_SCALE_CHOICES,
   redactKey,
   splitProfiles,
   type Settings,
@@ -79,9 +80,10 @@ import {
   type RouteCandidate,
   type RouteProblem,
 } from '../src/routes';
-import { useSettings } from '../src/SettingsContext';
+import { useSettings, useTextScale } from '../src/SettingsContext';
 import { DEFAULT_MESSAGE_VISIBILITY, VISIBILITY_SECTIONS, type MessageVisibility } from '../src/logic/messageVisibility';
 import { colors, font, radius, space } from '../src/theme';
+import { scalePx, type TextScaleStep } from '../src/textScale';
 
 type TestResult = { label: string; probe: Probe; ms: number | null; detail: string };
 
@@ -92,6 +94,8 @@ type TestResult = { label: string; probe: Probe; ms: number | null; detail: stri
  */
 
 export default function SettingsScreen() {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { settings, ready, update } = useSettings();
   const router = useRouter();
   const [form, setForm] = useState<Settings>(DEFAULT_SETTINGS);
@@ -1209,6 +1213,35 @@ export default function SettingsScreen() {
         <Text style={styles.help}>{t.settings[micModeEntry(form.micMode).helpKey]}</Text>
       </View>
 
+      {/* 0.20.0 T2 — THE TEXT SIZE. Four steps, saving on tap like every other single-field setting on
+          this page. It is not cosmetic: each screen's sheet is rebuilt from the step, so the change is
+          on screen before the finger leaves the button — no reload, and nothing is remounted.
+          Device-local, like the mic: a phone's readable size says nothing to a desktop. */}
+      <View style={styles.field}>
+        <Text style={styles.label}>{t.settings.textScale}</Text>
+        <View style={styles.pillRow}>
+          {TEXT_SCALE_CHOICES.map((choice) => {
+            const active = form.textScale === choice.id;
+            return (
+              <Pressable
+                key={choice.id}
+                onPress={() => {
+                  setForm((prev) => ({ ...prev, textScale: choice.id }));
+                  update({ textScale: choice.id });
+                }}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={t.settings[choice.labelKey]}
+                style={({ pressed }) => [styles.pill, active && styles.pillActive, pressed && styles.pressed]}
+              >
+                <Text style={[styles.pillText, active && styles.pillTextActive]}>{t.settings[choice.labelKey]}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={styles.help}>{t.settings.textScaleHelp}</Text>
+      </View>
+
         </>
       ) : null}
 
@@ -1824,6 +1857,8 @@ function Field(props: {
   autoCorrect?: boolean;
   keyboardType?: 'default' | 'url';
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{props.label}</Text>
@@ -1851,6 +1886,8 @@ function Field(props: {
  * distinguishable at a glance instead of both looking like "it didn't work".
  */
 function DiagRow(props: { label: string; value: string }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={styles.diagRow}>
       <Text style={styles.diagLabel}>{props.label}</Text>
@@ -1859,9 +1896,10 @@ function DiagRow(props: { label: string; value: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   // ── 0.9.0 B: Settings as a page of rows ────────────────────────────────
-  pageTitle: { color: colors.text, fontSize: font.title, fontWeight: '700' },
+  pageTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '700' },
   pageRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1884,7 +1922,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  scopeChipText: { color: colors.muted, fontSize: 10, fontWeight: '600' },
+  scopeChipText: { color: colors.muted, fontSize: scalePx(scale, 10), fontWeight: '600' },
   // 0.9.1 S2: the body's back row is gone. `pageBack` / `pageBackText` — the styles that drew the
   // SECOND back affordance (a chevron, the word "Settings" and a chip, wired to `setPage('index')`) —
   // are deleted, not shadowed. The header's arrow replaced them; one glyph, one place, in every page.
@@ -1900,7 +1938,7 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { color: colors.text, fontSize: font.body, fontWeight: '700' },
+  label: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '700' },
   // ── 0.8.0 D: the session-type checkboxes (named `type*` — `checkRow`/`checkText` already exist) ──
   typeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm, paddingVertical: space.xs },
   typeBox: {
@@ -1915,8 +1953,8 @@ const styles = StyleSheet.create({
   },
   typeBoxOn: { backgroundColor: colors.accent, borderColor: colors.accent },
   typeText: { flex: 1, gap: 2 },
-  typeLabel: { color: colors.text, fontSize: font.body },
-  warning: { color: colors.amber, fontSize: font.small },
+  typeLabel: { color: colors.text, fontSize: scalePx(scale, font.body) },
+  warning: { color: colors.amber, fontSize: scalePx(scale, font.small) },
   composerActions: { flexDirection: 'row', gap: space.sm },
   logInput: { minHeight: 72, textAlignVertical: 'top' },
   logButton: { flexDirection: 'row', gap: 6 },
@@ -1931,7 +1969,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   segmentButtonActive: { borderColor: colors.accent, backgroundColor: colors.panelAlt },
-  segmentText: { color: colors.muted, fontSize: font.small, fontWeight: '600' },
+  segmentText: { color: colors.muted, fontSize: scalePx(scale, font.small), fontWeight: '600' },
   segmentTextActive: { color: colors.text },
   input: {
     borderWidth: 1,
@@ -1944,13 +1982,13 @@ const styles = StyleSheet.create({
   },
   inputInvalid: { borderColor: colors.red },
   multiline: { minHeight: 84, textAlignVertical: 'top' },
-  help: { color: colors.faint, fontSize: font.small },
+  help: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   inlineButton: { paddingHorizontal: space.sm, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.panelAlt },
-  inlineButtonText: { color: colors.accent, fontSize: font.small, fontWeight: '600' },
+  inlineButtonText: { color: colors.accent, fontSize: scalePx(scale, font.small), fontWeight: '600' },
   effectiveRow: { flexDirection: 'row', gap: space.sm, alignItems: 'baseline' },
-  effectiveLabel: { color: colors.faint, fontSize: 11, textTransform: 'uppercase', fontWeight: '700' },
-  effectiveValue: { color: colors.text, fontSize: font.small, flexShrink: 1 },
-  invalid: { color: colors.red, fontSize: font.small },
+  effectiveLabel: { color: colors.faint, fontSize: scalePx(scale, 11), textTransform: 'uppercase', fontWeight: '700' },
+  effectiveValue: { color: colors.text, fontSize: scalePx(scale, font.small), flexShrink: 1 },
+  invalid: { color: colors.red, fontSize: scalePx(scale, font.small) },
   danger: {
     alignSelf: 'flex-start',
     borderWidth: 1,
@@ -1959,7 +1997,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  dangerText: { color: colors.red, fontWeight: '700', fontSize: font.small },
+  dangerText: { color: colors.red, fontWeight: '700', fontSize: scalePx(scale, font.small) },
   primary: {
     height: 44,
     borderRadius: radius.sm,
@@ -1967,10 +2005,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryText: { color: colors.accentText, fontWeight: '700', fontSize: font.body },
+  primaryText: { color: colors.accentText, fontWeight: '700', fontSize: scalePx(scale, font.body) },
   testRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  testLabel: { color: colors.text, fontSize: font.small, width: 90, fontWeight: '600' },
-  testDetail: { color: colors.muted, fontSize: font.small, flex: 1 },
+  testLabel: { color: colors.text, fontSize: scalePx(scale, font.small), width: 90, fontWeight: '600' },
+  testDetail: { color: colors.muted, fontSize: scalePx(scale, font.small), flex: 1 },
   dot: { width: 8, height: 8, borderRadius: 4 },
 
   // ── 0.10.0 S1 — the connections dropdown's rows ─────────────────────────
@@ -1989,7 +2027,7 @@ const styles = StyleSheet.create({
   /** The SELECTED row — the one the status panel below is about. */
   connRowActive: { borderColor: colors.accent },
   connText: { flex: 1, gap: 2 },
-  connTitle: { color: colors.text, fontSize: font.body, fontWeight: '600' },
+  connTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   secondary: {
     alignSelf: 'flex-start',
     borderWidth: 1,
@@ -1998,7 +2036,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  secondaryText: { color: colors.accent, fontWeight: '600', fontSize: font.small },
+  secondaryText: { color: colors.accent, fontWeight: '600', fontSize: scalePx(scale, font.small) },
   routeRow: {
     borderWidth: 1,
     borderColor: colors.border,
@@ -2015,8 +2053,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: 2,
   },
-  roleChipText: { color: colors.text, fontSize: 11, fontWeight: '700' },
-  routePriority: { color: colors.faint, fontSize: 11, flex: 1 },
+  roleChipText: { color: colors.text, fontSize: scalePx(scale, 11), fontWeight: '700' },
+  routePriority: { color: colors.faint, fontSize: scalePx(scale, 11), flex: 1 },
   smallButton: {
     borderWidth: 1,
     borderColor: colors.border,
@@ -2024,7 +2062,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: 2,
   },
-  smallButtonText: { color: colors.accent, fontSize: 11, fontWeight: '600' },
+  smallButtonText: { color: colors.accent, fontSize: scalePx(scale, 11), fontWeight: '600' },
   dangerTextSmall: { color: colors.red },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs },
   pill: {
@@ -2035,15 +2073,15 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   pillActive: { borderColor: colors.accent, backgroundColor: colors.panelAlt },
-  pillText: { color: colors.muted, fontSize: font.small },
+  pillText: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   pillTextActive: { color: colors.accent, fontWeight: '700' },
   requiredRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.xs },
-  requiredText: { color: colors.text, fontSize: font.small, flexShrink: 1 },
+  requiredText: { color: colors.text, fontSize: scalePx(scale, font.small), flexShrink: 1 },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  checkText: { color: colors.muted, fontSize: font.small, flexShrink: 1 },
+  checkText: { color: colors.muted, fontSize: scalePx(scale, font.small), flexShrink: 1 },
   diagRow: { flexDirection: 'row', alignItems: 'baseline', gap: space.sm },
-  diagLabel: { color: colors.faint, fontSize: font.small, width: 160 },
-  diagValue: { color: colors.text, fontSize: font.small, flex: 1 },
+  diagLabel: { color: colors.faint, fontSize: scalePx(scale, font.small), width: 160 },
+  diagValue: { color: colors.text, fontSize: scalePx(scale, font.small), flex: 1 },
   disabled: { opacity: 0.5 },
   pressed: { opacity: 0.8 },
   advancedHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: space.md },
@@ -2058,11 +2096,11 @@ const styles = StyleSheet.create({
     gap: space.sm,
     maxHeight: '80%',
   },
-  sheetTitle: { color: colors.text, fontSize: font.body, fontWeight: '700' },
+  sheetTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '700' },
   /* 0.10.1 S1 — the rows' own gap, now that they live inside a scroller instead of being the
      sheet's direct children (the sheet's `gap: space.sm` no longer reaches them). */
   peerList: { gap: space.sm },
   peerRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
   peerText: { flex: 1, gap: 1 },
-  peerName: { color: colors.text, fontSize: font.body, fontWeight: '600' },
+  peerName: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
 });

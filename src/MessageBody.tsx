@@ -42,6 +42,8 @@ import { log } from './logging';
 import { parseBlocks, type BlockNode, type InlineNode } from './logic/markdown';
 import { imageFallbackNote, planImage } from './logic/imageData';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 /** The tallest an inline image may be — fixed, so a tall picture cannot push the composer away. */
 const IMAGE_MAX_HEIGHT = 240;
@@ -65,6 +67,9 @@ const MARKER_WIDTH = 22;
  *  column instead of widening the grid (which is what keeps the horizontal scroll predictable). */
 const TABLE_COL_WIDTH = 140;
 
+/** The sheet a block is painted with — built once per scale by `makeStyles` and threaded down. */
+type Sheet = ReturnType<typeof makeStyles>;
+
 type Props = {
   text: string;
   /** §7.3: while a turn is in flight the LAST block is painted as raw text, never parsed. */
@@ -76,6 +81,8 @@ type Props = {
 
 export function MessageBody(props: Props): React.ReactElement | null {
   const { text, streaming, selectable, style } = props;
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
 
   const blocks = useMemo(() => parseBlocks(text, streaming === true), [text, streaming]);
 
@@ -85,7 +92,7 @@ export function MessageBody(props: Props): React.ReactElement | null {
     return null;
   }
 
-  return <View>{blocks.map((block, index) => renderBlock(block, `b${index}`, style, selectable))}</View>;
+  return <View>{blocks.map((block, index) => renderBlock(block, `b${index}`, style, styles, scale, selectable))}</View>;
 }
 
 // ── inline ──────────────────────────────────────────────────────────────────────────────────────
@@ -96,7 +103,12 @@ function openUrl(href: string): void {
   void Linking.openURL(href);
 }
 
-function renderInline(nodes: InlineNode[], keyPrefix: string, selectable?: boolean): React.ReactNode[] {
+function renderInline(
+  nodes: InlineNode[],
+  keyPrefix: string,
+  styles: Sheet,
+  selectable?: boolean,
+): React.ReactNode[] {
   return nodes.map((node, index) => {
     const key = `${keyPrefix}-${index}`;
 
@@ -109,19 +121,19 @@ function renderInline(nodes: InlineNode[], keyPrefix: string, selectable?: boole
       case 'strong':
         return (
           <Text key={key} style={styles.strong}>
-            {renderInline(node.c, key, selectable)}
+            {renderInline(node.c, key, styles, selectable)}
           </Text>
         );
       case 'em':
         return (
           <Text key={key} style={styles.em}>
-            {renderInline(node.c, key, selectable)}
+            {renderInline(node.c, key, styles, selectable)}
           </Text>
         );
       case 'strike':
         return (
           <Text key={key} style={styles.strike}>
-            {renderInline(node.c, key, selectable)}
+            {renderInline(node.c, key, styles, selectable)}
           </Text>
         );
       case 'code':
@@ -138,7 +150,7 @@ function renderInline(nodes: InlineNode[], keyPrefix: string, selectable?: boole
             accessibilityRole="link"
             onPress={node.href ? () => openUrl(node.href) : undefined}
           >
-            {renderInline(node.c, key, selectable)}
+            {renderInline(node.c, key, styles, selectable)}
           </Text>
         );
       case 'image':
@@ -162,11 +174,12 @@ function inlineLeaf(
   key: string,
   style: StyleProp<TextStyle>,
   extra: StyleProp<TextStyle>,
+  styles: Sheet,
   selectable?: boolean,
 ): React.ReactElement {
   return (
     <Text key={key} style={[style, extra]} selectable={selectable}>
-      {renderInline(nodes, key, selectable)}
+      {renderInline(nodes, key, styles, selectable)}
     </Text>
   );
 }
@@ -177,6 +190,8 @@ function renderBlock(
   block: BlockNode,
   key: string,
   style: StyleProp<TextStyle>,
+  styles: Sheet,
+  scale: TextScaleStep,
   selectable?: boolean,
 ): React.ReactElement {
   switch (block.t) {
@@ -199,11 +214,11 @@ function renderBlock(
           </View>
         );
       }
-      return inlineLeaf(block.c, key, style, styles.paragraph, selectable);
+      return inlineLeaf(block.c, key, style, styles.paragraph, styles, selectable);
     }
 
     case 'h':
-      return inlineLeaf(block.c, key, style, [styles.heading, { fontSize: HEADING_SIZE[block.depth] }], selectable);
+      return inlineLeaf(block.c, key, style, [styles.heading, { fontSize: scalePx(scale, HEADING_SIZE[block.depth]) }], styles, selectable);
 
     case 'hr':
       return <View key={key} style={styles.hr} />;
@@ -211,7 +226,7 @@ function renderBlock(
     case 'quote':
       return (
         <View key={key} style={styles.quote}>
-          {block.c.map((child, index) => renderBlock(child, `${key}-${index}`, style, selectable))}
+          {block.c.map((child, index) => renderBlock(child, `${key}-${index}`, style, styles, scale, selectable))}
         </View>
       );
 
@@ -225,7 +240,7 @@ function renderBlock(
                 {block.t === 'ul' ? '•' : `${(block.start ?? 1) + index}.`}
               </Text>
               <View style={styles.listBody}>
-                {item.map((child, childIndex) => renderBlock(child, `${key}-${index}-${childIndex}`, style, selectable))}
+                {item.map((child, childIndex) => renderBlock(child, `${key}-${index}-${childIndex}`, style, styles, scale, selectable))}
               </View>
             </View>
           ))}
@@ -246,6 +261,8 @@ function renderBlock(
 // ── T2: a fenced code block — monospace, no wrap, a language label and a copy button ────────────
 
 function CodeBlock(props: { lang: string; value: string }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -301,6 +318,8 @@ function TableView(props: {
   style: StyleProp<TextStyle>;
   selectable?: boolean;
 }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { align, head, rows, style } = props;
   const grid: InlineNode[][][] = [head, ...rows];
 
@@ -315,6 +334,7 @@ function TableView(props: {
                 `row-${rowIndex}-${columnIndex}`,
                 style,
                 [styles.td, { textAlign: ALIGN[align[columnIndex] ?? 'l'] ?? 'left' }, rowIndex === 0 ? styles.th : null],
+                styles,
                 props.selectable,
               ),
             )}
@@ -335,6 +355,8 @@ function TableView(props: {
  * with one line saying why.
  */
 function ImageBlock(props: { src: string; alt: string }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const plan = useMemo(() => planImage(props.src, props.alt), [props.alt, props.src]);
   useEffect(() => {
     if (!plan.ok) log.warn('ui', imageFallbackNote(props.alt, plan));
@@ -355,7 +377,8 @@ function ImageBlock(props: { src: string; alt: string }): React.ReactElement {
 
 // ── styles ──────────────────────────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   paragraph: { marginTop: space.xs },
   heading: { fontWeight: '700', marginTop: space.sm },
   strong: { fontWeight: '700' },
@@ -363,7 +386,7 @@ const styles = StyleSheet.create({
   strike: { textDecorationLine: 'line-through' },
   inlineCode: {
     fontFamily: MONO,
-    fontSize: BODY * 0.9,
+    fontSize: scalePx(scale, BODY * 0.9),
     backgroundColor: colors.border,
     paddingHorizontal: 4,
     borderRadius: 2,
@@ -413,9 +436,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
-  codeLang: { color: colors.faint, fontSize: font.small },
-  codeCopy: { color: colors.accent, fontSize: font.small },
-  codeText: { fontFamily: MONO, fontSize: font.small + 1, lineHeight: 19, color: colors.text, padding: space.sm },
+  codeLang: { color: colors.faint, fontSize: scalePx(scale, font.small) },
+  codeCopy: { color: colors.accent, fontSize: scalePx(scale, font.small) },
+  codeText: { fontFamily: MONO, fontSize: scalePx(scale, font.small + 1), lineHeight: scalePx(scale, 19), color: colors.text, padding: space.sm },
 
   table: { marginTop: space.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, overflow: 'hidden' },
   tr: { flexDirection: 'row' },

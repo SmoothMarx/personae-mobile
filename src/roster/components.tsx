@@ -7,7 +7,7 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Image, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { t } from '../i18n';
@@ -22,6 +22,8 @@ import { rosterRowGeometry, searchBarMetrics, sessionRowGeometry } from './geome
 import { sheetMaxHeight, sheetPadding } from './sheet';
 import { SWATCHES } from '../rosterPrefs';
 import { colors, font, radius, space } from '../theme';
+import { scalePx, type TextScaleStep } from '../textScale';
+import { useTextScale } from '../SettingsContext';
 
 /** The row's numbers, derived from the reference and asserted in `tests/run.ts`. */
 const G = rosterRowGeometry();
@@ -70,6 +72,8 @@ export function dotLabel(rollup: Rollup): string {
 
 /** The light: a colour, and a number only from two upwards (R7). */
 export function Dot({ rollup, size = 8 }: { rollup: Rollup; size?: number }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const badge = showBadge(rollup);
   return (
     <View style={styles.dotWrap} accessible accessibilityLabel={dotLabel(rollup)}>
@@ -93,6 +97,8 @@ export function Dot({ rollup, size = 8 }: { rollup: Rollup; size?: number }) {
 
 /** 62 dp face (0.8.0 B: 54 + 15%), monogram until the avatar lands — never blocking the paint (F1). */
 export function Face(props: { url: string | null; monogram: string; size?: number; tint?: string | null }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const size = props.size ?? AVATAR_SIZE;
   const round = { width: size, height: size, borderRadius: size / 2 };
   return (
@@ -100,13 +106,15 @@ export function Face(props: { url: string | null; monogram: string; size?: numbe
       {props.url ? (
         <Image source={{ uri: props.url }} style={round} accessibilityIgnoresInvertColors />
       ) : (
-        <Text style={[styles.monogram, { fontSize: Math.max(11, Math.round(size * 0.42)) }]}>{props.monogram}</Text>
+        <Text style={[styles.monogram, { fontSize: scalePx(scale, Math.max(11, Math.round(size * 0.42))) }]}>{props.monogram}</Text>
       )}
     </View>
   );
 }
 
 export function SearchBar(props: { value: string; onChange: (value: string) => void; onClear: () => void; busy: boolean }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={styles.searchRow}>
       <Ionicons name="search-outline" size={16} color={colors.muted} />
@@ -140,6 +148,8 @@ export function SectionHeader(props: {
   onToggle: () => void;
   onMenu?: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={styles.sectionHeader}>
       <Pressable
@@ -194,6 +204,8 @@ export function SessionGroupHeader(props: {
   onToggle: () => void;
   onMenu: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={[styles.sectionHeader, styles.sessionGroupHeader]}>
       <Pressable
@@ -237,6 +249,8 @@ export function ProfileRow(props: {
   onOpenLast: () => void;
   onMenu: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { row } = props;
   const tint = row.color;
   return (
@@ -334,6 +348,8 @@ export function SessionRow(props: {
   ticked?: boolean;
   onTick?: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { model } = props;
   /** The latest props, so the gesture handlers created once are never stale. */
   const latest = useRef(props);
@@ -500,6 +516,8 @@ export function SessionRow(props: {
 
 /** The swatch row the colour verbs open: the palette, plus "no fill" as a real option. */
 export function SwatchPicker(props: { value: string | null; onPick: (colour: string | null) => void }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <View style={styles.swatchRow}>
       <Pressable
@@ -573,6 +591,8 @@ export function ActionSheet(props: {
   onClose: () => void;
   children?: React.ReactNode;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const insets = useSafeAreaInsets();
   /** 0.9.0 D — the submenu path, reset every time the sheet closes. */
   const [path, setPath] = useState<string[]>([]);
@@ -700,6 +720,8 @@ export function PromptSheet(props: {
   submitLabel: string;
   onClose: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const insets = useSafeAreaInsets();
   /** Same live cap as `ActionSheet` — both sheets share `styles.sheet`, so they share the rule. */
   const { height: viewportHeight } = useWindowDimensions();
@@ -767,7 +789,8 @@ export function PromptSheet(props: {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   sheetWindow: { flex: 1 },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   sheet: {
@@ -785,15 +808,15 @@ const styles = StyleSheet.create({
   /** 0.8.0 F: `flexGrow: 0` so a SHORT entry list does not stretch the sheet, and the live maxHeight
    *  is what a LONG one scrolls inside. */
   sheetScroll: { flexGrow: 0 },
-  sheetTitle: { color: colors.text, fontSize: font.body, fontWeight: '700', paddingBottom: space.sm },
+  sheetTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '700', paddingBottom: space.sm },
   /** 0.9.0 D: the submenu's own heading, inside the sheet. */
-  sheetSection: { color: colors.faint, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', paddingVertical: 4 },
+  sheetSection: { color: colors.faint, fontSize: scalePx(scale, 11), fontWeight: '700', textTransform: 'uppercase', paddingVertical: 4 },
   sheetRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, borderRadius: radius.sm },
-  sheetLabel: { color: colors.text, fontSize: font.body, flex: 1 },
+  sheetLabel: { color: colors.text, fontSize: scalePx(scale, font.body), flex: 1 },
   sheetLabelDanger: { color: colors.red },
   sheetLabelWrap: { flex: 1, gap: 2 },
   sheetLabelOff: { color: colors.faint },
-  sheetReason: { color: colors.amber, fontSize: font.small, lineHeight: 16 },
+  sheetReason: { color: colors.amber, fontSize: scalePx(scale, font.small), lineHeight: scalePx(scale, 16) },
   disabledRow: { opacity: 0.85 },
   promptInput: {
     borderWidth: 1,
@@ -814,7 +837,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primarySmText: { color: colors.accentText, fontWeight: '700', fontSize: font.body },
+  primarySmText: { color: colors.accentText, fontWeight: '700', fontSize: scalePx(scale, font.body) },
   secondarySm: {
     height: 40,
     minWidth: 90,
@@ -825,7 +848,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondarySmText: { color: colors.muted, fontWeight: '600', fontSize: font.body },
+  secondarySmText: { color: colors.muted, fontWeight: '600', fontSize: scalePx(scale, font.body) },
   dotWrap: { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 10 },
   dotBadge: {
     minWidth: 14,
@@ -838,7 +861,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dotBadgeText: { color: colors.text, fontSize: 9, fontWeight: '700' },
+  dotBadgeText: { color: colors.text, fontSize: scalePx(scale, 9), fontWeight: '700' },
   freshTick: { width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accent },
   face: {
     alignItems: 'center',
@@ -867,7 +890,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     backgroundColor: colors.panel,
   },
-  searchInput: { flex: 1, color: colors.text, fontSize: font.body, paddingVertical: 0 },
+  searchInput: { flex: 1, color: colors.text, fontSize: scalePx(scale, font.body), paddingVertical: 0 },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -878,16 +901,16 @@ const styles = StyleSheet.create({
   sectionToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   sectionName: {
     color: colors.faint,
-    fontSize: 11,
+    fontSize: scalePx(scale, 11),
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
-  sectionCount: { color: colors.faint, fontSize: 11, fontVariant: ['tabular-nums'] },
+  sectionCount: { color: colors.faint, fontSize: scalePx(scale, 11), fontVariant: ['tabular-nums'] },
   iconButton: { padding: 4, borderRadius: radius.sm },
   /** 0.9.0 C: the session group heading is indented ONE step further than a section heading. */
   sessionGroupHeader: { paddingLeft: space.md + SESSION_METRICS.dotX },
-  sessionGroupName: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  sessionGroupName: { color: colors.muted, fontSize: scalePx(scale, 12), fontWeight: '700' },
   /** A row's divider: full width, inset past the avatar (the reference's x = 78). */
   divider: { height: 1, backgroundColor: colors.border, marginLeft: ROW_METRICS.dividerInset },
   profileBody: {
@@ -901,11 +924,11 @@ const styles = StyleSheet.create({
   rowPressed: { backgroundColor: colors.panel },
   profileText: { flex: 1, gap: 2 },
   profileTitleLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  profileName: { color: colors.text, fontSize: G.titleSize, lineHeight: G.linePitch, fontWeight: '600', flexShrink: 1 },
+  profileName: { color: colors.text, fontSize: scalePx(scale, G.titleSize), lineHeight: G.linePitch, fontWeight: '600', flexShrink: 1 },
   hiddenName: { color: colors.muted, fontStyle: 'italic' },
   defaultChip: {
     color: colors.faint,
-    fontSize: 9,
+    fontSize: scalePx(scale, 9),
     textTransform: 'uppercase',
     borderWidth: 1,
     borderColor: colors.border,
@@ -913,9 +936,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   newPill: { paddingHorizontal: 5, paddingVertical: 1, borderRadius: radius.pill, backgroundColor: colors.accent },
-  newPillText: { color: colors.accentText, fontSize: 10, fontWeight: '700' },
-  profilePreview: { color: colors.muted, fontSize: G.previewSize, lineHeight: G.linePitch },
-  age: { color: colors.faint, fontSize: 11, width: G.ageWidth, textAlign: 'right' },
+  newPillText: { color: colors.accentText, fontSize: scalePx(scale, 10), fontWeight: '700' },
+  profilePreview: { color: colors.muted, fontSize: scalePx(scale, G.previewSize), lineHeight: G.linePitch },
+  age: { color: colors.faint, fontSize: scalePx(scale, 11), width: G.ageWidth, textAlign: 'right' },
   openLast: {
     marginLeft: ROW_METRICS.textX,
     marginRight: space.md,
@@ -927,7 +950,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     maxWidth: '70%',
   },
-  openLastText: { color: colors.accent, fontSize: font.small, fontWeight: '600' },
+  openLastText: { color: colors.accent, fontSize: scalePx(scale, font.small), fontWeight: '600' },
   sessionRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -946,8 +969,8 @@ const styles = StyleSheet.create({
   swipeWrap: { overflow: 'hidden' },
   swipeActions: { position: 'absolute', right: 0, top: 0, bottom: 0, flexDirection: 'row' },
   swipeButton: { alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 4 },
-  swipeButtonText: { color: colors.accentText, fontSize: 11, fontWeight: '700' },
-  swipeReason: { color: colors.accentText, fontSize: 9, textAlign: 'center', opacity: 0.9 },
+  swipeButtonText: { color: colors.accentText, fontSize: scalePx(scale, 11), fontWeight: '700' },
+  swipeReason: { color: colors.accentText, fontSize: scalePx(scale, 9), textAlign: 'center', opacity: 0.9 },
   /** A verb this surface cannot run: still visible, clearly off, carrying the reason. */
   swipeOff: { opacity: 0.5 },
   /** The row itself rides on this, so the actions stay hidden until it slides. */
@@ -957,11 +980,11 @@ const styles = StyleSheet.create({
   sessionRowTicked: { backgroundColor: colors.panel },
   groupSwatch: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
   sessionMark: { color: colors.accent },
-  sessionTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  sessionPreview: { color: colors.muted, fontSize: font.small },
+  sessionTitle: { color: colors.text, fontSize: scalePx(scale, 14), fontWeight: '600' },
+  sessionPreview: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   autoChip: {
     color: colors.faint,
-    fontSize: 9,
+    fontSize: scalePx(scale, 9),
     textTransform: 'uppercase',
     borderWidth: 1,
     borderColor: colors.border,

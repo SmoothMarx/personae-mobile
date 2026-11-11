@@ -54,9 +54,10 @@ import {
   transportSecurityNote,
   type RouteCandidate,
 } from '../src/routes';
-import { checkBaseUrl, DEFAULT_MIC_MODE, DEFAULT_NOTIFY, DEFAULT_SESSION_TYPES, DEFAULT_SETTINGS, MIC_MODES, healSurface, micModeEntry, normalizeMicMode, normalizeNotify, normalizeSessionTypes, splitProfiles, surfaceLabel, profilePrefix, surfaceForUrl, type Settings } from '../src/settings';
+import { checkBaseUrl, DEFAULT_MIC_MODE, DEFAULT_NOTIFY, DEFAULT_SESSION_TYPES, DEFAULT_SETTINGS, MIC_MODES, SETTINGS_STORE_KEY, TEXT_SCALE_CHOICES, healSurface, micModeEntry, normalizeMicMode, normalizeNotify, normalizeSessionTypes, splitProfiles, surfaceLabel, profilePrefix, surfaceForUrl, type Settings } from '../src/settings';
+import { DEFAULT_TEXT_SCALE, FONT_FLOOR_PX, TEXT_SCALE_IDS, TEXT_SCALE_STEPS, isTextScaleStep, normalizeTextScale, scalePx, scaledFont, type TextScaleStep } from '../src/textScale';
 import { loadSettings, saveSettings, loadLastSeen, saveLastSeen } from '../src/settingsStore';
-import { __resetStoreProbe } from '../src/storage';
+import { __resetStoreProbe, storeSet } from '../src/storage';
 import { candidateAddresses, dashboardAddressFor, pairPageUrl, parseConnectLink, settingsAfterPairing, PairingError, probeService, redeemPairing, REDEEM_PATH } from '../src/pairing';
 import { buildPut, createUiSync, EMPTY_META, type PutBody, type Remote, type SyncMeta } from '../src/sync/uiSync';
 import {
@@ -289,7 +290,7 @@ import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../s
 import { NO_CONNECTION, UNKNOWN as UNKNOWN_VERSION, systemLine, versionDetails, versionFrom, versionLabel } from '../src/logic/appVersion';
 import { contentToText, formatAge, formatDate, formatDateTime, formatHours, initialOf } from '../src/format';
 import { DEFAULT_LANGUAGE, EN_ONLY_SETTINGS_KEYS, getLanguage, setLanguage, stringsFor, t } from '../src/i18n';
-import { colors, radius, space } from '../src/theme';
+import { colors, font, radius, space } from '../src/theme';
 import { TYPICAL_BUTTON_INSET, TYPICAL_GESTURE_INSET, sheetPadding } from '../src/roster/sheet';
 import {
   CLOSED_SWIPE,
@@ -7834,10 +7835,14 @@ async function main(): Promise<void> {
     ]);
     const src = threadSource();
     // §6.5 — nothing else changed about a bubble: no new chrome, no avatar, no timestamp move.
-    assert.ok(!/bubbleText: \{/.test(src.replace(/bubbleText: \{ color: colors\.text, fontSize: font\.body \}/, '')), 'the bubble text style is untouched');
-    assert.match(src, /bubbleText: \{ color: colors\.text, fontSize: font\.body \}/);
+    // 0.20.0 T2 updated the SIZE half of this: it is now the text-scale helper, which is byte-identical
+    // at the default step (`scalePx(scale, font.body)` = 15). The colour is untouched, and there is
+    // still exactly ONE `bubbleText` declaration, so no chrome was added beside it.
+    assert.equal((src.match(/bubbleText: \{/g) ?? []).length, 1, 'exactly one bubble text style');
+    assert.match(src, /bubbleText: \{ color: colors\.text, fontSize: scalePx\(scale, font\.body\) \}/);
     assert.match(src, /bubbleRow: \{ flexDirection: 'row' \}/);
-    assert.match(src, /bubble: \{ maxWidth: '86%'/);
+    // 0.20.0 T1: the bubble uses the whole content width; it used to be capped at 86%.
+    assert.match(src, /bubble: \{ maxWidth: '100%'/);
     // and the composer is not this batch's business
     assert.match(src, /composerPlaceholder/);
   });
@@ -11505,6 +11510,219 @@ async function main(): Promise<void> {
 
     // MUTATION: revert `sectionProcessHelp` to its 0.14.3 one-liner → the first two assertions go red.
     // Drop either language → typecheck fails first, and the `notEqual` goes red if both hold one text.
+  });
+
+  // ── 0.20.0 ───────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * T1 — the bubble uses the whole content width.
+   *
+   * `maxWidth` only CAPS a content-sized bubble, so this is a one-number change with three things that
+   * must NOT move: the role alignment, the SYSTEM cards' own 240 dp caps, and the wrap (a bubble that
+   * filled the width by scrolling sideways would be worse than the 86% cap).
+   */
+  test('0.20.0 T1: a message bubble uses the whole width, and nothing about it scrolls sideways', () => {
+    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    assert.match(src, /bubble: \{ maxWidth: '100%', borderRadius: radius\.lg, padding: space\.md, gap: 4 \}/);
+    assert.ok(!/bubble: \{[^}]*maxWidth: '86%'/.test(src), 'the 86% cap is gone, not merely overridden');
+    // A bubble takes the width it is GIVEN: no fixed width, no clipping.
+    const bubbleRule = /bubble: \{([^}]*)\}/.exec(src);
+    assert.ok(bubbleRule, 'the bubble rule is still there');
+    assert.ok(!/width:/.test(bubbleRule[1]), 'no fixed width on the bubble');
+    assert.ok(!/overflow:/.test(bubbleRule[1]), 'and nothing clipped');
+    // The alignment per role is untouched.
+    assert.match(src, /bubbleRowMine: \{ justifyContent: 'flex-end' \}/);
+    assert.match(src, /bubbleRowTheirs: \{ justifyContent: 'flex-start' \}/);
+    // The SYSTEM cards keep their own deliberate caps: exactly the two, and they are not the bubble.
+    assert.equal((src.match(/maxWidth: 240/g) ?? []).length, 2, 'fileCard and voiceBar still cap at 240');
+    // The wrap, not a sideways scroll: the message list is a vertical FlatList, and the only horizontal
+    // scroller in this screen is a run's stage strip. One > 0 proves the probe can see one at all.
+    assert.match(src, /<FlatList\n/, 'the list is the vertical one');
+    assert.ok(!/horizontal\b[\s\S]{0,40}bubble/.test(src), 'no horizontal scroller anywhere near a bubble');
+    assert.equal((src.match(/<ScrollView horizontal/g) ?? []).length, 1, 'exactly one horizontal scroller — the stage strip');
+    // MUTATION: put `maxWidth: '86%'` back → the first two assertions go red. Give `bubble` a `width`
+    // → the third goes red. Raise a 240 to 300 → the count assertion goes red.
+  });
+
+  /**
+   * T2 — the arithmetic. `textScale.ts` is pure and total, and `'default'` is the IDENTITY, which is
+   * what makes this release additive: every size the app draws today is what it draws at the default.
+   */
+  test('0.20.0 T2: the text scale is total — four steps, and anything else is the default', () => {
+    assert.deepEqual({ ...TEXT_SCALE_STEPS }, { small: 0.9, default: 1, large: 1.12, xl: 1.25 });
+    assert.deepEqual([...TEXT_SCALE_IDS], ['small', 'default', 'large', 'xl']);
+    assert.equal(DEFAULT_TEXT_SCALE, 'default');
+    for (const step of TEXT_SCALE_IDS) {
+      assert.equal(normalizeTextScale(step), step, `a real step survives: ${step}`);
+      assert.ok(isTextScaleStep(step));
+    }
+    // EVERYTHING else — including values a future build might write, and the names Object inherits.
+    for (const junk of [
+      undefined, null, '', ' ', 'default ', 'DEFAULT', 'Small', 'huge', 'gigantic', 0, 1, 1.25, -1, true,
+      {}, [], ['xl'], { step: 'xl' }, 'toString', '__proto__', 'constructor',
+    ]) {
+      assert.equal(normalizeTextScale(junk), 'default', `junk lands on the default: ${String(junk)}`);
+      assert.ok(!isTextScaleStep(junk));
+    }
+    assert.ok(FONT_FLOOR_PX > 0);
+    // MUTATION: return `value as TextScaleStep` instead of the normaliser → the junk loop goes red.
+    // Add a fifth step to TEXT_SCALE_STEPS → the deepEqual goes red.
+  });
+
+  test('0.20.0 T2: at the default step every size is byte-identical — and the ramp grows from there', () => {
+    // THE ADDITIVE RULE, stated as numbers rather than as a promise: multiplier 1, rounded, is n.
+    assert.deepEqual(scaledFont('default'), { small: 12, body: 15, title: 17, large: 22 });
+    assert.deepEqual(scaledFont('default'), { ...font }, 'the default step IS theme.font');
+    for (let n = FONT_FLOOR_PX; n <= 64; n += 1) {
+      assert.equal(scalePx('default', n), n, `identity at the default for ${n}px`);
+    }
+    // The other three steps, against arithmetic worked out by hand from the theme ramp and the literals
+    // the sheets actually use (9, 10, 11, 12, 14, 15, 17, 22).
+    assert.deepEqual(scaledFont('small'), { small: 11, body: 14, title: 15, large: 20 });
+    assert.deepEqual(scaledFont('large'), { small: 13, body: 17, title: 19, large: 25 });
+    assert.deepEqual(scaledFont('xl'), { small: 15, body: 19, title: 21, large: 28 });
+    assert.equal(scalePx('large', 9), 10, '9 × 1.12 = 10.08 → 10');
+    assert.equal(scalePx('small', 9), 9, '9 × 0.9 = 8.1 → the FLOOR, never 8');
+    assert.equal(scalePx('small', 1), FONT_FLOOR_PX, 'and the floor holds for anything absurd');
+    // Rounded, not truncated: 13.5 is 14, and 10.8 is 11 (a truncating helper draws the app smaller).
+    assert.equal(scalePx('small', 15), 14);
+    assert.equal(scalePx('small', 12), 11);
+    // Monotonic, and never wider than a step: no size shrinks as the setting grows.
+    for (const n of [9, 10, 11, 12, 14, 15, 17, 22, 40]) {
+      const ramp = TEXT_SCALE_IDS.map((step) => scalePx(step, n));
+      assert.deepEqual(ramp, [...ramp].sort((a, b) => a - b), `monotonic at ${n}px`);
+      assert.ok(ramp[0] >= FONT_FLOOR_PX);
+    }
+    // MUTATION: `Math.floor` instead of `Math.round` → the 13.5 and 10.08 cases go red. Drop the floor
+    // → `scalePx('small', 9)` returns 8. Multiply by 1.0 but round to 1 decimal → the identity loop goes
+    // red (12 × 1 = 12 is fine, but a fractional result would not be an integer size).
+  });
+
+  /**
+   * T2 — the wiring, as a source contract. A sheet built at module scope cannot be re-scaled, so the
+   * suite holds every screen to the same shape: `makeStyles(scale)`, a memo keyed on the step, and no
+   * `fontSize:` anywhere that does not go through `scalePx`.
+   */
+  test('0.20.0 T2: every screen sheet is built FROM the step, and no fontSize literal is left frozen', () => {
+    const MIGRATED: [string, number][] = [
+      ['src/ActivitySheet.tsx', 2],
+      ['src/MessageBody.tsx', 4],
+      ['src/roster/FilterSheet.tsx', 2],
+      ['src/roster/components.tsx', 10],
+      ['src/ModelSheet.tsx', 1],
+      ['src/AgentsSheet.tsx', 1],
+      ['src/RequestCard.tsx', 3],
+      ['src/ConnectivityBanner.tsx', 1],
+      ['src/connect/Wizard.tsx', 2],
+      ['src/Avatar.tsx', 1],
+      ['app/thread/[id].tsx', 2],
+      ['app/index.tsx', 1],
+      ['app/settings.tsx', 3],
+    ];
+    // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
+    const tree: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        if (name === 'node_modules' || name.startsWith('.')) continue;
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.tsx?$/.test(name)) tree.push(full);
+      }
+    };
+    walk(join(process.cwd(), 'src'));
+    walk(join(process.cwd(), 'app'));
+    const holders = tree
+      .filter((full) => /StyleSheet\.create\(/.test(readFileSync(full, 'utf8')))
+      .map((full) => full.slice(process.cwd().length + 1))
+      .sort();
+    assert.deepEqual(holders, MIGRATED.map(([file]) => file).sort(), 'the migrated set is the whole set');
+
+    for (const [file, hooks] of MIGRATED) {
+      const src = readFileSync(join(process.cwd(), file), 'utf8');
+      assert.equal((src.match(/const makeStyles = \(scale: TextScaleStep\) =>/g) ?? []).length, 1, `${file}: one sheet factory`);
+      assert.ok(!/const styles = StyleSheet\.create\(/.test(src), `${file}: no module-scope sheet survives`);
+      assert.match(src, /import \{[^}]*useTextScale[^}]*\} from '[^']*SettingsContext'/, `${file}: reads the step`);
+      // ONE memo per component that draws text, keyed on the step — which is what makes a change apply
+      // without a reload or a remount: the provider re-renders, the memo recomputes, the sheet is new.
+      assert.equal(
+        (src.match(/const styles = useMemo\(\(\) => makeStyles\(scale\), \[scale\]\);/g) ?? []).length,
+        hooks,
+        `${file}: ${hooks} sheet memo(s)`,
+      );
+      // The brief's hard rule: EVERY `fontSize:` in the file goes through the helper. Comments are
+      // skipped so a sentence ABOUT the rule does not read as a violation.
+      const frozen = src
+        .split('\n')
+        .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
+        .filter((line) => line.includes('fontSize:') && !/fontSize:\s*scalePx\(scale,\s/.test(line));
+      assert.deepEqual(frozen, [], `${file}: no frozen fontSize`);
+    }
+    // MUTATION: `fontSize: font.body` back into any sheet → that file's `frozen` list goes red, and only
+    // that file's, because the rule is asserted per file. Drop one component's memo → its count goes red.
+    // Add a new sheet somewhere else in the app → the `holders` set goes red.
+  });
+
+  test('0.20.0 T2: the setting persists, and a stored value that is not a step loads as the default', async () => {
+    await saveSettings({ ...DEFAULT_SETTINGS, textScale: 'xl' });
+    assert.equal((await loadSettings()).textScale, 'xl', 'the chosen step survives a save/load');
+    await saveSettings({ ...DEFAULT_SETTINGS, textScale: 'small' });
+    assert.equal((await loadSettings()).textScale, 'small', 'and so does the smallest one');
+
+    // A blob from another build — or a hand-edited one — with a step that does not exist. The rest of
+    // the blob still loads: the fallback is per field, not a wipe.
+    await storeSet(SETTINGS_STORE_KEY, JSON.stringify({ baseUrl: 'http://10.0.0.4:9119', textScale: 'gigantic' }));
+    const loaded = await loadSettings();
+    assert.equal(loaded.textScale, 'default', 'an unknown step falls back to the default');
+    assert.equal(loaded.baseUrl, 'http://10.0.0.4:9119', 'and the rest of the blob is untouched');
+
+    // A pre-0.20.0 blob has no key at all: that install draws today's sizes, and nothing else changes.
+    await storeSet(SETTINGS_STORE_KEY, JSON.stringify({ baseUrl: 'http://10.0.0.4:9119' }));
+    assert.equal((await loadSettings()).textScale, 'default');
+    await saveSettings({ ...DEFAULT_SETTINGS });
+    // MUTATION: `textScale: parsed.textScale as TextScaleStep` → the 'gigantic' case loads as 'gigantic'
+    // and the assertion goes red. Drop the field from saveSettings → the round-trip loads 'default'.
+  });
+
+  test('0.20.0 T2: four labelled steps in BOTH languages, and the switch repaints without a reload', () => {
+    // The four choices ARE the four steps, in the order the row draws them.
+    assert.deepEqual(TEXT_SCALE_CHOICES.map((choice) => choice.id), [...TEXT_SCALE_IDS]);
+    const keys = ['textScale', 'textScaleHelp', 'textScaleSmall', 'textScaleDefault', 'textScaleLarge', 'textScaleXl'] as const;
+    // One declared exception: `'Normal'` is the same word in both languages — the default step is named
+    // the same thing, and inventing a different Portuguese word for it would be worse prose, not better
+    // translation. Every OTHER label must differ, which is what proves both tables were written.
+    const SAME_BY_DESIGN = new Set(['textScaleDefault']);
+    for (const key of keys) {
+      const en = stringsFor('en').settings[key];
+      const pt = stringsFor('pt').settings[key];
+      assert.ok(en.trim().length > 0, `${key} is filled in in English`);
+      assert.ok(pt.trim().length > 0, `${key} is filled in in Portuguese`);
+      if (SAME_BY_DESIGN.has(key)) assert.equal(en, 'Normal');
+      else assert.notEqual(en, pt, `${key} is actually translated`);
+    }
+    assert.match(stringsFor('en').settings.textScaleHelp, /straight away/, 'the help says it applies at once');
+    assert.match(stringsFor('pt').settings.textScaleHelp, /Muda logo/);
+    for (const choice of TEXT_SCALE_CHOICES) {
+      assert.ok(stringsFor('en').settings[choice.labelKey].length > 0);
+      assert.ok(stringsFor('pt').settings[choice.labelKey].length > 0);
+    }
+
+    // The module-level statement the screen makes. `update()` is what the provider already uses for every
+    // other single-field setting; `textScale` rides it, so the tree re-renders in place.
+    const settingsScreen = readFileSync(join(process.cwd(), 'app', 'settings.tsx'), 'utf8');
+    assert.match(settingsScreen, /update\(\{ textScale: choice\.id \}\)/, 'the row saves itself on tap');
+    assert.match(settingsScreen, /const active = form\.textScale === choice\.id;/, 'and ticks the current one');
+    // A reload is exactly what this does NOT do: nothing here remounts the navigator or reloads the app.
+    assert.ok(!/Updates\.reloadAsync|DevSettings\.reload/.test(settingsScreen), 'no reload');
+    // The provider is ABOVE the navigator, so every screen is inside it.
+    const layout = readFileSync(join(process.cwd(), 'app', '_layout.tsx'), 'utf8');
+    assert.ok(layout.indexOf('<SettingsProvider') !== -1, 'the provider is mounted');
+    assert.ok(
+      layout.indexOf('<SettingsProvider') < layout.indexOf('<Stack'),
+      'and it wraps the navigator, so a change reaches every screen',
+    );
+    // MUTATION: drop the PT strings → typecheck fails on `PtStrings`, and the notEqual goes red if the
+    // two languages hold one text. Change `update` to `setForm` only → the row stops persisting and this
+    // assertion's own line goes red.
   });
 }
 

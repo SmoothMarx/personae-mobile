@@ -24,6 +24,7 @@ import {
 import { normalizeMessageVisibility } from './logic/messageVisibility';
 import { normalizeRouteUrl, normalizeRoutes, orderRoutes, routesFromBaseUrl } from './routes';
 import { storeDelete, storeGet, storeSet } from './storage';
+import { normalizeTextScale } from './textScale';
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback;
@@ -92,6 +93,9 @@ export async function loadSettings(): Promise<Settings> {
     notifications: normalizeNotify(parsed.notifications),
     // 0.11.0 R3: same rule again — a blob with no `micMode` loads on the default ('tap').
     micMode: normalizeMicMode(parsed.micMode),
+    // 0.20.0 T2: and a blob with no `textScale` — or one carrying something that is not a step —
+    // loads on 'default', which is byte-identical to the sizes every earlier build drew.
+    textScale: normalizeTextScale(parsed.textScale),
     everReachedGateway: asBoolean(parsed.everReachedGateway, false),
     lastTriggerResult: asString(parsed.lastTriggerResult, ''),
     lastErrorKind: asString(parsed.lastErrorKind, ''),
@@ -135,6 +139,7 @@ export async function saveSettings(settings: Settings): Promise<void> {
     sessionTypes: settings.sessionTypes,
     notifications: settings.notifications,
     micMode: settings.micMode,
+    textScale: settings.textScale,
     everReachedGateway: settings.everReachedGateway,
     lastTriggerResult: settings.lastTriggerResult,
     lastErrorKind: settings.lastErrorKind,

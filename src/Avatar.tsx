@@ -8,7 +8,7 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { t } from './i18n';
@@ -20,6 +20,8 @@ import {
   shouldProbeAvatar,
 } from './logic/avatars';
 import { colors } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 /** Process-wide: one fetch per profile per size per session, memory + AsyncStorage behind it. */
 const cache = createAvatarCache({ store: asyncStorageAvatarStore(AsyncStorage) });
@@ -78,6 +80,8 @@ export type AvatarProps = {
 
 /** 28 px, circular, cached, never blocking the rail; the monogram is the fallback (F1). */
 export function Avatar({ name, label, source, size = AVATAR_SIZE }: AvatarProps) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const monogram = monogramFor(name, label);
   const round = { width: size, height: size, borderRadius: size / 2 };
   return (
@@ -90,7 +94,7 @@ export function Avatar({ name, label, source, size = AVATAR_SIZE }: AvatarProps)
       {source ? (
         <Image source={{ uri: source }} style={round} accessibilityIgnoresInvertColors />
       ) : (
-        <Text style={[styles.monogram, { fontSize: Math.max(10, Math.round(size * 0.42)) }]}>
+        <Text style={[styles.monogram, { fontSize: scalePx(scale, Math.max(10, Math.round(size * 0.42))) }]}>
           {monogram}
         </Text>
       )}
@@ -98,7 +102,8 @@ export function Avatar({ name, label, source, size = AVATAR_SIZE }: AvatarProps)
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   wrap: {
     alignItems: 'center',
     justifyContent: 'center',

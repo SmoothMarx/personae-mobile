@@ -238,6 +238,9 @@ export const DEVICE_LOCAL_SETTING_IDS = [
   // 0.11.0 R3: the microphone's GESTURE is the phone's own — a tap-versus-hold choice says nothing to a
   // desktop, and portable would mean writing a new key into the server's preference document for it.
   'micMode',
+  // 0.20.0 T2: how big the text is drawn is a property of THIS phone — its screen, how far it is held
+  // from the eyes, and the eyes. A desktop's choice must not shrink the phone's text, or the other way.
+  'textScale',
   // 0.9.1 S4.1: `language` was listed here ("kept local so a phone in one language cannot switch a
   // desktop"). The setting no longer EXISTS — English is what the app speaks and nothing can change it
   // — and a device-local setting that can no longer be set is a lie on a page whose whole job is saying

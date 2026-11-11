@@ -16,7 +16,7 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -44,6 +44,8 @@ import {
   type AgentTone,
 } from './logic/agents';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace' });
 /** One poll per 4 s, and only while the sheet is open. */
@@ -60,6 +62,8 @@ export type AgentsSheetProps = {
 type Detail = { id: string; text: string; available: boolean; truncated: boolean };
 
 export function AgentsSheet(props: AgentsSheetProps): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { visible, sessionId, backend } = props;
   const profile = props.profile ?? '';
   const insets = useSafeAreaInsets();
@@ -273,7 +277,8 @@ function toneColor(tone: AgentTone): string {
   return colors.amber;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end' },
   backdropPress: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: {
@@ -284,7 +289,7 @@ const styles = StyleSheet.create({
     paddingTop: space.md,
   },
   head: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.md, paddingBottom: space.sm },
-  title: { color: colors.text, fontSize: font.title, fontWeight: '600', flex: 1 },
+  title: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', flex: 1 },
   list: { maxHeight: 320 },
   row: {
     flexDirection: 'row',
@@ -295,16 +300,16 @@ const styles = StyleSheet.create({
   },
   rowText: { flexShrink: 1, minWidth: 0, flex: 1 },
   dot: { width: 9, height: 9, borderRadius: 5 },
-  task: { color: colors.text, fontSize: font.body },
-  meta: { color: colors.muted, fontSize: font.small, marginTop: 2 },
-  elapsed: { color: colors.faint, fontSize: font.small },
+  task: { color: colors.text, fontSize: scalePx(scale, font.body) },
+  meta: { color: colors.muted, fontSize: scalePx(scale, font.small), marginTop: 2 },
+  elapsed: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   centered: { padding: space.lg, alignItems: 'center' },
-  emptyTitle: { color: colors.text, fontSize: font.body, fontWeight: '600' },
-  emptyBody: { color: colors.muted, fontSize: font.small, textAlign: 'center', marginTop: space.xs },
+  emptyTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
+  emptyBody: { color: colors.muted, fontSize: scalePx(scale, font.small), textAlign: 'center', marginTop: space.xs },
   detail: { borderTopWidth: 1, borderTopColor: colors.border, padding: space.md, gap: space.sm },
   detailHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
-  detailTitle: { color: colors.muted, fontSize: font.small, flexShrink: 1 },
-  link: { color: colors.accent, fontSize: font.small },
+  detailTitle: { color: colors.muted, fontSize: scalePx(scale, font.small), flexShrink: 1 },
+  link: { color: colors.accent, fontSize: scalePx(scale, font.small) },
   tail: {
     maxHeight: 220,
     backgroundColor: colors.bg,
@@ -313,12 +318,12 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     padding: space.sm,
   },
-  tailText: { color: colors.text, fontFamily: MONO, fontSize: font.small, lineHeight: 17 },
+  tailText: { color: colors.text, fontFamily: MONO, fontSize: scalePx(scale, font.small), lineHeight: scalePx(scale, 17) },
   steerRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   steerInput: {
     flex: 1,
     color: colors.text,
-    fontSize: font.body,
+    fontSize: scalePx(scale, font.body),
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.sm,
@@ -327,7 +332,7 @@ const styles = StyleSheet.create({
     minHeight: 38,
   },
   primary: { backgroundColor: colors.accent, borderRadius: radius.sm, paddingHorizontal: space.md, paddingVertical: space.sm },
-  primaryText: { color: colors.accentText, fontSize: font.body, fontWeight: '600' },
+  primaryText: { color: colors.accentText, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   destructive: {
     borderWidth: 1,
     borderColor: colors.red,
@@ -335,7 +340,7 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
     alignItems: 'center',
   },
-  destructiveText: { color: colors.red, fontSize: font.body, fontWeight: '600' },
-  notice: { color: colors.muted, fontSize: font.small, paddingHorizontal: space.md, paddingTop: space.sm },
+  destructiveText: { color: colors.red, fontSize: scalePx(scale, font.body), fontWeight: '600' },
+  notice: { color: colors.muted, fontSize: scalePx(scale, font.small), paddingHorizontal: space.md, paddingTop: space.sm },
   pressed: { opacity: 0.7 },
 });

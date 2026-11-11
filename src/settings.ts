@@ -14,6 +14,7 @@
 import { t } from './i18n';
 import { DEFAULT_MESSAGE_VISIBILITY, type MessageVisibility } from './logic/messageVisibility';
 import type { RouteCandidate } from './routes';
+import { DEFAULT_TEXT_SCALE, normalizeTextScale, type TextScaleStep } from './textScale';
 
 /**
  * Which HTTP surface this connection speaks.
@@ -111,6 +112,27 @@ export function micModeEntry(mode: MicMode) {
   return MIC_MODES.find((entry) => entry.id === mode) ?? MIC_MODES[0];
 }
 
+/**
+ * 0.20.0 T2 — how big text is drawn, on this phone.
+ *
+ * the user asked for a text size that actually applies; the arithmetic and the floor live in
+ * `src/textScale.ts`, and this is only the four choices as DATA so the settings row and the stored value
+ * cannot disagree about which steps exist. The default is `'default'` (multiplier 1 = today's sizes), and
+ * a stored value that is not one of these four loads as the default.
+ *
+ * DEVICE-LOCAL, like `micMode`: a phone's readable size is a property of the phone (screen, eyes,
+ * distance), and it is declared in `DEVICE_LOCAL_SETTING_IDS` (`src/settingsPages.ts`).
+ */
+export const TEXT_SCALE_CHOICES: readonly {
+  id: TextScaleStep;
+  labelKey: 'textScaleSmall' | 'textScaleDefault' | 'textScaleLarge' | 'textScaleXl';
+}[] = [
+  { id: 'small', labelKey: 'textScaleSmall' },
+  { id: 'default', labelKey: 'textScaleDefault' },
+  { id: 'large', labelKey: 'textScaleLarge' },
+  { id: 'xl', labelKey: 'textScaleXl' },
+];
+
 export type Settings = {
   /** Origin of the chosen surface, e.g. http://10.0.0.15:9119 . Empty = not configured. */
   baseUrl: string;
@@ -174,6 +196,13 @@ export type Settings = {
   /** How the mic button works on this phone: tap to start/stop, or hold to record. Device-local. */
   micMode: MicMode;
 
+  // ── how big text is drawn (0.20.0 T2) ───────────────────────────────────────
+  /**
+   * The text-size step every screen's stylesheet is built from. Device-local, and `'default'` means
+   * "the sizes the app has always drawn" — a fresh install and any unrecognised stored value land here.
+   */
+  textScale: TextScaleStep;
+
   // ── diagnostics (persisted; read-only on screen) ─────────────────────────────
   /** Has the whole chain (tunnel + route + gateway) ever worked on this phone? */
   everReachedGateway: boolean;
@@ -221,6 +250,8 @@ export const DEFAULT_SETTINGS: Settings = {
   messageVisibility: DEFAULT_MESSAGE_VISIBILITY,
   // 0.11.0 R3: the behaviour the user asked for is the default (a tap in 'hold' mode is a refusal).
   micMode: DEFAULT_MIC_MODE,
+  // 0.20.0 T2: the default step is multiplier 1 — every size the app draws today.
+  textScale: DEFAULT_TEXT_SCALE,
   everReachedGateway: false,
   lastTriggerResult: '',
   lastErrorKind: '',

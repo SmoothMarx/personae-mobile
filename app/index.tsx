@@ -92,11 +92,12 @@ import {
 // 0.17.0 — the filter sheet, reachable from the header glyph and from a session's menu.
 import { FilterSheet } from '../src/roster/FilterSheet';
 import { plusMenuEntries, profileFromPickerKey, profilePickerEntries } from '../src/roster/plusMenu';
-import { useSettings } from '../src/SettingsContext';
+import { useSettings, useTextScale } from '../src/SettingsContext';
 import { loadWizardState, shouldAutoOpen } from '../src/connect/wizardSession';
 import { useRoster, type RosterListRow } from '../src/roster/useRoster';
 import { useBackend } from '../src/useBackend';
 import { colors, font, radius, space } from '../src/theme';
+import { scalePx, type TextScaleStep } from '../src/textScale';
 
 type MenuState =
   | { kind: 'none' }
@@ -118,6 +119,8 @@ type PromptMode =
   | 'session-group-rename';
 
 export default function RosterScreen() {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const roster = useRoster();
@@ -1357,11 +1360,12 @@ function promptTitle(mode: PromptMode): string {
   return t.roster.menu.newSession;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   centered: { alignItems: 'center', gap: space.sm, padding: space.xl },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm },
-  headerTitle: { flex: 1, color: colors.text, fontSize: font.large, fontWeight: '700' },
+  headerTitle: { flex: 1, color: colors.text, fontSize: scalePx(scale, font.large), fontWeight: '700' },
   /**
    * 0.9.0 F (item 9) — "Make the + and settings buttons bigger, but with a transparent background."
    * The size comes from `headerMetrics()` (ONE constant, superseded 1.1 → 1.25); the background is
@@ -1392,13 +1396,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  filterBadgeText: { color: colors.accentText, fontSize: 10, fontWeight: '700' },
-  bannerBody: { color: colors.faint, fontSize: font.small, paddingHorizontal: space.md },
-  help: { color: colors.faint, fontSize: font.small, paddingHorizontal: space.md, paddingBottom: space.xs },
+  filterBadgeText: { color: colors.accentText, fontSize: scalePx(scale, 10), fontWeight: '700' },
+  bannerBody: { color: colors.faint, fontSize: scalePx(scale, font.small), paddingHorizontal: space.md },
+  help: { color: colors.faint, fontSize: scalePx(scale, font.small), paddingHorizontal: space.md, paddingBottom: space.xs },
   emptyGroup: { paddingHorizontal: space.md, paddingBottom: space.md },
-  emptyGroupText: { color: colors.faint, fontSize: font.small, fontStyle: 'italic' },
+  emptyGroupText: { color: colors.faint, fontSize: scalePx(scale, font.small), fontStyle: 'italic' },
   footer: { padding: space.md, gap: space.sm },
-  notice: { color: colors.green, fontSize: font.small },
+  notice: { color: colors.green, fontSize: scalePx(scale, font.small) },
   errorCard: {
     margin: space.md,
     padding: space.md,
@@ -1408,10 +1412,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#2a1416',
     gap: space.sm,
   },
-  errorText: { color: '#ffd7d3', fontSize: font.body, fontWeight: '600' },
-  errorDetail: { color: '#f0a8a2', fontSize: font.small },
-  emptyTitle: { color: colors.text, fontSize: font.title, fontWeight: '700' },
-  emptyBody: { color: colors.muted, fontSize: font.body, textAlign: 'center' },
+  errorText: { color: '#ffd7d3', fontSize: scalePx(scale, font.body), fontWeight: '600' },
+  errorDetail: { color: '#f0a8a2', fontSize: scalePx(scale, font.small) },
+  emptyTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '700' },
+  emptyBody: { color: colors.muted, fontSize: scalePx(scale, font.body), textAlign: 'center' },
   primary: {
     height: 40,
     minWidth: 120,
@@ -1421,10 +1425,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryText: { color: colors.accentText, fontWeight: '700', fontSize: font.body },
-  sheetSection: { color: colors.faint, fontSize: font.small, paddingVertical: space.sm },
+  primaryText: { color: colors.accentText, fontWeight: '700', fontSize: scalePx(scale, font.body) },
+  sheetSection: { color: colors.faint, fontSize: scalePx(scale, font.small), paddingVertical: space.sm },
   sheetRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, borderRadius: radius.sm },
-  sheetLabel: { color: colors.text, fontSize: font.body, flex: 1 },
+  sheetLabel: { color: colors.text, fontSize: scalePx(scale, font.body), flex: 1 },
   rowPressed: { backgroundColor: colors.panelAlt },
   // ── 0.9.0 E: the selection bar ──
   selectBar: {
@@ -1437,11 +1441,11 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border,
     backgroundColor: colors.panel,
   },
-  selectCount: { color: colors.muted, fontSize: font.small, fontWeight: '600' },
+  selectCount: { color: colors.muted, fontSize: scalePx(scale, font.small), fontWeight: '600' },
   selectVerbs: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4 },
   selectButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.sm },
   selectButtonOff: { opacity: 0.6 },
-  selectButtonText: { color: colors.text, fontSize: 12, fontWeight: '600' },
+  selectButtonText: { color: colors.text, fontSize: scalePx(scale, 12), fontWeight: '600' },
   selectDanger: { color: colors.red },
   pressed: { opacity: 0.8 },
 });

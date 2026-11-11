@@ -6,12 +6,14 @@
  * self-dismisses — the notice stays until the state actually changes.
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Diagnostic } from './ConnectivityContext';
 import { t } from './i18n';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 export function ConnectivityBanner(props: {
   diagnostic: Diagnostic;
@@ -19,6 +21,8 @@ export function ConnectivityBanner(props: {
   onRecheck: () => void;
   onOpenSettings: () => void;
 }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { diagnostic, busy } = props;
 
   if (diagnostic.stage === 'connecting' || busy) {
@@ -56,7 +60,8 @@ export function ConnectivityBanner(props: {
   return null;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -70,8 +75,8 @@ const styles = StyleSheet.create({
   info: { borderColor: colors.border, backgroundColor: colors.panel },
   warn: { borderColor: colors.red, backgroundColor: colors.panel },
   body: { flex: 1, gap: 2 },
-  text: { color: colors.text, fontSize: font.small, flexShrink: 1 },
-  detail: { color: colors.faint, fontSize: 11 },
+  text: { color: colors.text, fontSize: scalePx(scale, font.small), flexShrink: 1 },
+  detail: { color: colors.faint, fontSize: scalePx(scale, 11) },
   button: {
     borderWidth: 1,
     borderColor: colors.border,
@@ -79,6 +84,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.sm,
     paddingVertical: 4,
   },
-  buttonText: { color: colors.accent, fontSize: font.small, fontWeight: '600' },
+  buttonText: { color: colors.accent, fontSize: scalePx(scale, font.small), fontWeight: '600' },
   pressed: { opacity: 0.8 },
 });

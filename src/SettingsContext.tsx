@@ -10,6 +10,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { DEFAULT_LANGUAGE, useLanguage, type Language } from './i18n';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 import { loadSettings, saveSettings } from './settingsStore';
+import { normalizeTextScale, type TextScaleStep } from './textScale';
 
 type SettingsContextValue = {
   settings: Settings;
@@ -84,4 +85,19 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
 export function useSettings(): SettingsContextValue {
   return useContext(SettingsContext);
+}
+
+/**
+ * 0.20.0 T2 — the text-size step in effect.
+ *
+ * This is the whole wiring story: the provider already re-renders every consumer when `settings`
+ * changes, so reading the step through this hook means a screen's `makeStyles(scale)` memo recomputes
+ * the moment the setting is saved — no reload, and no remount of the tree (which is what a
+ * "restart to apply" setting would have cost).
+ *
+ * Total by construction: the stored value is normalised when it is loaded, and normalised again here, so
+ * a screen can never receive `undefined` and compute NaN sizes.
+ */
+export function useTextScale(): TextScaleStep {
+  return normalizeTextScale(useContext(SettingsContext).settings.textScale);
 }

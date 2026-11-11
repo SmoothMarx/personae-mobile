@@ -27,6 +27,8 @@ import {
   type WorkerLine,
 } from './logic/activity';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 export type ActivitySheetProps = {
   visible: boolean;
@@ -39,6 +41,8 @@ export type ActivitySheetProps = {
 };
 
 export function ActivitySheet(props: ActivitySheetProps): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { visible, backend, sessions } = props;
   const profile = props.profile ?? '';
   const insets = useSafeAreaInsets();
@@ -176,6 +180,8 @@ function ActivityLine(props: {
   onPress: () => void;
   children?: React.ReactNode;
 }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { row } = props;
   return (
     <Pressable
@@ -198,31 +204,32 @@ function ActivityLine(props: {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end' },
   backdropPress: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: { maxHeight: '85%', backgroundColor: colors.panel, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   head: { flexDirection: 'row', alignItems: 'center', padding: space.md },
-  title: { color: colors.text, fontSize: font.title, fontWeight: '600', flex: 1 },
+  title: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', flex: 1 },
   body: { paddingHorizontal: space.md },
   section: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.sm },
-  sectionTitle: { color: colors.faint, fontSize: font.small, letterSpacing: 1 },
+  sectionTitle: { color: colors.faint, fontSize: scalePx(scale, font.small), letterSpacing: 1 },
   earlierTitle: { marginTop: space.lg },
   countBadge: { backgroundColor: colors.panelAlt, borderRadius: radius.pill, paddingHorizontal: 6 },
-  countText: { color: colors.muted, fontSize: font.small },
+  countText: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   row: { paddingVertical: space.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
   rowHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  rowTitle: { color: colors.text, fontSize: font.body, flex: 1 },
-  rowElapsed: { color: colors.faint, fontSize: font.small },
-  rowDoing: { color: colors.muted, fontSize: font.small, marginTop: 2 },
-  doneWord: { color: colors.green, fontSize: font.small, marginTop: 2 },
+  rowTitle: { color: colors.text, fontSize: scalePx(scale, font.body), flex: 1 },
+  rowElapsed: { color: colors.faint, fontSize: scalePx(scale, font.small) },
+  rowDoing: { color: colors.muted, fontSize: scalePx(scale, font.small), marginTop: 2 },
+  doneWord: { color: colors.green, fontSize: scalePx(scale, font.small), marginTop: 2 },
   worker: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs, paddingLeft: space.md },
   workerDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.amber },
-  workerText: { color: colors.muted, fontSize: font.small, flexShrink: 1, flex: 1 },
-  workerStatus: { color: colors.faint, fontSize: font.small },
+  workerText: { color: colors.muted, fontSize: scalePx(scale, font.small), flexShrink: 1, flex: 1 },
+  workerStatus: { color: colors.faint, fontSize: scalePx(scale, font.small) },
   empty: { paddingVertical: space.md },
-  emptyTitle: { color: colors.text, fontSize: font.body, fontWeight: '600' },
-  emptyBody: { color: colors.muted, fontSize: font.small, marginTop: 2 },
-  notice: { color: colors.amber, fontSize: font.small, paddingHorizontal: space.md },
+  emptyTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
+  emptyBody: { color: colors.muted, fontSize: scalePx(scale, font.small), marginTop: 2 },
+  notice: { color: colors.amber, fontSize: scalePx(scale, font.small), paddingHorizontal: space.md },
   pressed: { opacity: 0.7 },
 });

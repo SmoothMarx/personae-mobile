@@ -396,6 +396,13 @@ const en = {
     micHoldHelp: 'Press and keep holding, slide left to cancel, release to send.',
     micTap: 'Tap to start and stop',
     micTapHelp: 'Tap the mic to start recording; tap the red square to send, or cancel the recording.',
+    // ── 0.20.0 T2: how big the text is, on THIS phone ──
+    textScale: 'Text size',
+    textScaleHelp: 'How big the text is drawn. It changes straight away, and it stays on this phone only.',
+    textScaleSmall: 'Small',
+    textScaleDefault: 'Normal',
+    textScaleLarge: 'Large',
+    textScaleXl: 'Extra large',
     profilesFound: 'profiles found',
     logTitle: 'Support log',
     logHelp:
@@ -1415,6 +1422,13 @@ const pt: PtStrings = {
     micHoldHelp: 'Prime e mantém, desliza para a esquerda para cancelar, larga para enviar.',
     micTap: 'Tocar para começar e parar',
     micTapHelp: 'Toca no microfone para gravar; toca no quadrado vermelho para enviar, ou cancela a gravação.',
+    // ── 0.20.0 T2: o tamanho do texto, NESTE telefone ──
+    textScale: 'Tamanho do texto',
+    textScaleHelp: 'O tamanho com que o texto é desenhado. Muda logo, e fica só neste telefone.',
+    textScaleSmall: 'Pequeno',
+    textScaleDefault: 'Normal',
+    textScaleLarge: 'Grande',
+    textScaleXl: 'Muito grande',
     profilesFound: 'perfis encontrados',
     logTitle: 'Registo de diagnóstico',
     logHelp:

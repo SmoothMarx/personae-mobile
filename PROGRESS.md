@@ -4329,6 +4329,57 @@ line: `dist/personae-0.19.0.apk` (131,822,381 B, `sha256 a6b2f500…550f2`, vers
 phone ever ran 0.19.0 is unknown and was never verifiable from this file. Do not repeat that: a build
 with no install line is a build nobody can account for.
 
+## 0.20.0 — full-width bubbles, and a text size that actually applies (2026-11-11)
+
+Two items from `BRIEF-0.20.0.md`. **Not a release:** no version bump, no APK — 0.19.1 / versionCode 32
+is what is on disk, and the tree is deliberately left dirty for the version decision.
+
+**T1 — the bubble uses the whole content width.** `app/thread/[id].tsx`: `bubble.maxWidth` `'86%'` →
+`'100%'`. `maxWidth` only caps a content-sized bubble, so short messages still hug their text and the
+per-role alignment (`flex-end` / `flex-start`) is unchanged. The two SYSTEM cards keep their own
+deliberate `maxWidth: 240` (`fileCard`, `voiceBar`) — they are not message bubbles. The wrap is
+untouched: the list is the vertical `FlatList`, and the only horizontal scroller on that screen is a
+run's stage strip.
+
+**T2 — the text size is structural, not cosmetic.** `src/theme.ts`'s `font` is read at import time, so
+a setting layered on top of it could never re-scale a sheet that was already built. What shipped:
+
+- `src/textScale.ts` — `TEXT_SCALE_STEPS` (`small 0.9 / default 1 / large 1.12 / xl 1.25`),
+  `normalizeTextScale` (total: anything that is not a step, including inherited names like `toString`,
+  is `'default'`), `scalePx(step, n)` (rounds, never below **`FONT_FLOOR_PX = 9`** — the smallest size
+  the app already draws, so 9 × 0.9 lands on 9 and not 8), and `scaledFont(step)`.
+- The setting: `textScale` in `src/settings.ts` (+ `TEXT_SCALE_CHOICES`), normalised on load in
+  `settingsStore.ts`, persisted on save, declared DEVICE-LOCAL in `settingsPages.ts`. A blob with no
+  key, or with a step that does not exist, loads as `'default'` — the sizes every earlier build drew.
+- The wiring: `useTextScale()` in `SettingsContext.tsx` and `makeStyles(scale)` + a
+  `useMemo(() => makeStyles(scale), [scale])` per component. The provider already re-renders on a
+  settings change, so the memo recomputes and the tree repaints **without a reload and without a
+  remount**. The row is on Agent Preferences (four pills, current one ticked, saves on tap), labelled
+  in EN and PT.
+
+**Sheets migrated: 13, not 14.** The brief counts 14 `StyleSheet.create` hits; the 14th
+(`src/settingsLayout.ts:111`) is a sentence *about* a stylesheet in a comment, not a sheet — the file
+holds geometry numbers and has no `StyleSheet.create` call. All 13 real sites are converted:
+`app/index.tsx`, `app/settings.tsx`, `app/thread/[id].tsx`, `src/ActivitySheet.tsx`,
+`src/AgentsSheet.tsx`, `src/Avatar.tsx`, `src/ConnectivityBanner.tsx`, `src/MessageBody.tsx`,
+`src/ModelSheet.tsx`, `src/RequestCard.tsx`, `src/connect/Wizard.tsx`, `src/roster/FilterSheet.tsx`,
+`src/roster/components.tsx`. `MessageBody`'s two pure helpers (`renderInline`, `renderBlock`) cannot use
+a hook, so the sheet is threaded to them as a parameter; everything else is a component with its own
+memo. Numeric `lineHeight` literals paired with a scaled `fontSize` go through `scalePx` too, or an
+XL step would draw 15 px text into a 16 px line box.
+
+**Verified.** `npx tsx tests/run.ts` → **425/425** (419 + 6 new); `npm run typecheck` silent.
+The new checks: the normaliser against 22 junk values; the arithmetic (identity at `default` for every
+size 9–64, the four rounded ramps, the floor, monotonicity); the setting's round-trip and its
+`'gigantic'` → `'default'` fallback; both languages; T1's width plus the untouched caps; and a
+per-file source contract — every `fontSize:` in every migrated file goes through `scalePx(scale, …)`,
+the set of files holding `StyleSheet.create` is exactly the migrated set, and each file holds its
+expected number of step-keyed memos. **Mutants: 8 of 8 caught by name** (cast-instead-of-normalise,
+`floor`, floor removed, `86%` restored, one frozen `fontSize`, a memo keyed on `[]`, a loader that
+always defaults, a PT label copied from EN), each with typecheck clean so nothing was caught by
+collateral damage — except M1 and M4, which also reddened one unrelated pre-existing check apiece
+(declared collateral, listed in the run).
+
 ## Not to be repeated
 
 - **A row's reasoning does not make its prose not prose.** Any gate that classifies a message as

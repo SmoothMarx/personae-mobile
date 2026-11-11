@@ -30,7 +30,7 @@ import { File, Paths } from 'expo-file-system';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { createBackend } from '../api/backend';
@@ -79,8 +79,9 @@ import {
   type ProbeVerdict,
 } from '../pairing';
 import { checkBaseUrl } from '../settings';
-import { useSettings } from '../SettingsContext';
+import { useSettings, useTextScale } from '../SettingsContext';
 import { colors, font, radius, space } from '../theme';
+import { scalePx, type TextScaleStep } from '../textScale';
 import { wizardStepIds, wizardSteps } from './wizard';
 
 /** A code is redeemable once; the auth-session result AND the OS deep link may both deliver it. */
@@ -126,6 +127,8 @@ export type WizardProps = {
 };
 
 export default function ConnectWizard(props: WizardProps = {}) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   useLanguage();
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -944,6 +947,8 @@ export default function ConnectWizard(props: WizardProps = {}) {
 }
 
 function Btn({ label, onPress, secondary, disabled }: { label: string; onPress: () => void; secondary?: boolean; disabled?: boolean }) {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   return (
     <Pressable
       onPress={onPress}
@@ -955,15 +960,16 @@ function Btn({ label, onPress, secondary, disabled }: { label: string; onPress: 
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: space.lg, gap: space.sm, paddingBottom: space.xl * 2 },
   /** Inside Settings: the host supplies the padding and the scroll. */
   embedded: { gap: space.sm },
-  step: { color: colors.text, fontSize: font.title, fontWeight: '700', marginTop: space.lg },
-  label: { color: colors.muted, fontSize: font.small, marginTop: space.sm },
-  body: { color: colors.text, fontSize: font.body, lineHeight: 21 },
-  help: { color: colors.muted, fontSize: font.small, lineHeight: 18 },
+  step: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '700', marginTop: space.lg },
+  label: { color: colors.muted, fontSize: scalePx(scale, font.small), marginTop: space.sm },
+  body: { color: colors.text, fontSize: scalePx(scale, font.body), lineHeight: scalePx(scale, 21) },
+  help: { color: colors.muted, fontSize: scalePx(scale, font.small), lineHeight: scalePx(scale, 18) },
   input: {
     backgroundColor: colors.panel,
     borderColor: colors.border,
@@ -972,7 +978,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
-    fontSize: font.body,
+    fontSize: scalePx(scale, font.body),
   },
   chips: { gap: space.xs },
   /** 0.10.1 S1 — the bounded peer list's own vertical rhythm, inside its ScrollView. */
@@ -990,8 +996,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  addressValue: { color: colors.text, fontSize: font.body, flexShrink: 1 },
-  addressToggle: { color: colors.accent, fontSize: font.body },
+  addressValue: { color: colors.text, fontSize: scalePx(scale, font.body), flexShrink: 1 },
+  addressToggle: { color: colors.accent, fontSize: scalePx(scale, font.body) },
   /* 0.10.1 S2 — the compound address field: the ROW carries the border and the background, the
      prefix is plain text, and the input draws nothing of its own. One border, one field. */
   inputRow: {
@@ -1003,32 +1009,32 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingHorizontal: space.md,
   },
-  inputPrefix: { color: colors.muted, fontSize: font.body },
+  inputPrefix: { color: colors.muted, fontSize: scalePx(scale, font.body) },
   inputBare: {
     flex: 1,
     color: colors.text,
     paddingVertical: space.sm,
-    fontSize: font.body,
+    fontSize: scalePx(scale, font.body),
   },
   chip: { backgroundColor: colors.panelAlt, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: space.xs, alignSelf: 'flex-start' },
-  chipText: { color: colors.accent, fontSize: font.small },
+  chipText: { color: colors.accent, fontSize: scalePx(scale, font.small) },
   card: { backgroundColor: colors.panel, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: space.md, gap: space.sm },
   cardOk: { borderColor: colors.green },
   cardBad: { borderColor: colors.amber },
   code: { backgroundColor: colors.bg, borderRadius: radius.sm, padding: space.sm, flexDirection: 'row', justifyContent: 'space-between', gap: space.sm },
-  codeText: { color: colors.text, fontFamily: 'monospace', fontSize: font.small, flex: 1 },
-  copy: { color: colors.accent, fontSize: font.small },
+  codeText: { color: colors.text, fontFamily: 'monospace', fontSize: scalePx(scale, font.small), flex: 1 },
+  copy: { color: colors.accent, fontSize: scalePx(scale, font.small) },
   btn: { backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: space.md, alignItems: 'center', marginTop: space.xs },
   btnSecondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.accent },
-  btnText: { color: colors.accentText, fontSize: font.body, fontWeight: '600' },
+  btnText: { color: colors.accentText, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   btnTextSecondary: { color: colors.accent },
   pressed: { opacity: 0.6 },
   linkRow: { marginTop: space.lg },
-  link: { color: colors.muted, fontSize: font.small, textDecorationLine: 'underline' },
+  link: { color: colors.muted, fontSize: scalePx(scale, font.small), textDecorationLine: 'underline' },
   scanWrap: { flex: 1, backgroundColor: '#000' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md },
   scanBar: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: space.lg, backgroundColor: 'rgba(0,0,0,0.7)', gap: space.sm },
-  scanText: { color: '#fff', fontSize: font.body, textAlign: 'center' },
+  scanText: { color: '#fff', fontSize: scalePx(scale, font.body), textAlign: 'center' },
   // ── 0.10.0 S3 — the branch step, the two address cards and the tunnel row ──
   branchWrap: { gap: space.md },
   branchCard: {

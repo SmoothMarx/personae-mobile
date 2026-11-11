@@ -34,6 +34,8 @@ import {
   type QuestionPick,
 } from './logic/requests';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace' });
 
@@ -51,6 +53,8 @@ export type RequestCardProps = {
 };
 
 export function RequestCard(props: RequestCardProps): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { request } = props;
   return (
     <View style={styles.card} accessibilityLiveRegion="polite">
@@ -71,6 +75,8 @@ function ClarifyBody(props: {
   onLockQuestion: RequestCardProps['onLockQuestion'];
   onCancelAll: RequestCardProps['onCancelAll'];
 }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { request } = props;
   const [picks, setPicks] = useState<Record<string, QuestionPick>>(() => {
     // A replayed request can already carry LOCKED answers (`params.answers`). They seed the form, so a
@@ -251,6 +257,8 @@ function ApprovalBody(props: {
   request: ApprovalRequest;
   onAnswer: RequestCardProps['onAnswer'];
 }): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { request } = props;
   const actions = useMemo(() => approvalActions(request), [request]);
   // The command is painted as a MONOSPACE block and the description as the risk line — the two fields
@@ -314,7 +322,8 @@ function ApprovalBody(props: {
 
 // ──────────────────────────────────────────────────────────────── styles ──
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   card: {
     marginHorizontal: space.md,
     marginBottom: space.sm,
@@ -333,16 +342,16 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
-  title: { color: colors.text, fontSize: font.body, fontWeight: '600', flex: 1 },
-  badgeCount: { color: colors.muted, fontSize: font.small },
+  title: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600', flex: 1 },
+  badgeCount: { color: colors.muted, fontSize: scalePx(scale, font.small) },
   body: { maxHeight: CARD_BODY_MAX, paddingHorizontal: space.md },
   question: { paddingTop: space.sm, paddingBottom: space.xs },
-  questionText: { color: colors.text, fontSize: font.body, marginBottom: space.xs },
+  questionText: { color: colors.text, fontSize: scalePx(scale, font.body), marginBottom: space.xs },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm, paddingVertical: space.sm },
   rowText: { flexShrink: 1, minWidth: 0 },
   rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' },
-  rowLabel: { color: colors.text, fontSize: font.body },
-  rowDescription: { color: colors.muted, fontSize: font.small, marginTop: 2 },
+  rowLabel: { color: colors.text, fontSize: scalePx(scale, font.body) },
+  rowDescription: { color: colors.muted, fontSize: scalePx(scale, font.small), marginTop: 2 },
   recommended: {
     borderWidth: 1,
     borderColor: colors.accent,
@@ -350,11 +359,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 1,
   },
-  recommendedText: { color: colors.accent, fontSize: font.small - 1 },
+  recommendedText: { color: colors.accent, fontSize: scalePx(scale, font.small - 1) },
   otherLabel: { color: colors.muted },
   otherInput: {
     color: colors.text,
-    fontSize: font.body,
+    fontSize: scalePx(scale, font.body),
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.sm,
@@ -372,10 +381,10 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     padding: space.sm,
   },
-  commandLabel: { color: colors.faint, fontSize: font.small, marginBottom: 2 },
-  commandText: { color: colors.text, fontFamily: MONO, fontSize: font.small + 1, lineHeight: 19 },
+  commandLabel: { color: colors.faint, fontSize: scalePx(scale, font.small), marginBottom: 2 },
+  commandText: { color: colors.text, fontFamily: MONO, fontSize: scalePx(scale, font.small + 1), lineHeight: scalePx(scale, 19) },
   riskLine: { marginTop: space.sm, marginBottom: space.sm },
-  riskText: { color: colors.muted, fontSize: font.small + 1, lineHeight: 19 },
+  riskText: { color: colors.muted, fontSize: scalePx(scale, font.small + 1), lineHeight: scalePx(scale, 19) },
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -393,7 +402,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  primaryText: { color: colors.accentText, fontSize: font.body, fontWeight: '600' },
+  primaryText: { color: colors.accentText, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   secondary: {
     borderWidth: 1,
     borderColor: colors.border,
@@ -401,6 +410,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
   },
-  secondaryText: { color: colors.muted, fontSize: font.body },
+  secondaryText: { color: colors.muted, fontSize: scalePx(scale, font.body) },
   pressed: { opacity: 0.7 },
 });

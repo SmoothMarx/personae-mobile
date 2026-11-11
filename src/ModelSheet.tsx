@@ -48,6 +48,8 @@ import {
   type ModelOptions,
 } from './logic/models';
 import { colors, font, radius, space } from './theme';
+import { scalePx, type TextScaleStep } from './textScale';
+import { useTextScale } from './SettingsContext';
 
 export type ModelSheetProps = {
   visible: boolean;
@@ -60,6 +62,8 @@ export type ModelSheetProps = {
 };
 
 export function ModelSheet(props: ModelSheetProps): React.ReactElement {
+  const scale = useTextScale();
+  const styles = useMemo(() => makeStyles(scale), [scale]);
   const { visible, sessionId, backend } = props;
   const insets = useSafeAreaInsets();
   const [options, setOptions] = useState<ModelOptions | null>(null);
@@ -283,16 +287,17 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (scale: TextScaleStep) =>
+  StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end' },
   backdropPress: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: { maxHeight: '85%', backgroundColor: colors.panel, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   head: { flexDirection: 'row', alignItems: 'center', padding: space.md },
-  title: { color: colors.text, fontSize: font.title, fontWeight: '600', flex: 1 },
+  title: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', flex: 1 },
   body: { paddingHorizontal: space.md },
-  section: { color: colors.faint, fontSize: font.small, marginTop: space.sm, marginBottom: space.xs },
+  section: { color: colors.faint, fontSize: scalePx(scale, font.small), marginTop: space.sm, marginBottom: space.xs },
   provider: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
-  providerName: { color: colors.text, fontSize: font.body, flex: 1 },
+  providerName: { color: colors.text, fontSize: scalePx(scale, font.body), flex: 1 },
   modelRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -302,12 +307,12 @@ const styles = StyleSheet.create({
     paddingLeft: space.lg,
     borderRadius: radius.sm,
   },
-  modelName: { color: colors.text, fontSize: font.body, flexShrink: 1 },
+  modelName: { color: colors.text, fontSize: scalePx(scale, font.body), flexShrink: 1 },
   modelSelected: { color: colors.accent, fontWeight: '600' },
   customRow: { paddingLeft: space.lg, gap: space.xs, paddingBottom: space.sm },
   customInput: {
     color: colors.text,
-    fontSize: font.body,
+    fontSize: scalePx(scale, font.body),
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.sm,
@@ -326,11 +331,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   effortActive: { borderColor: colors.accent, backgroundColor: colors.panelAlt },
-  effortText: { color: colors.text, fontSize: font.small + 1, textTransform: 'lowercase' },
+  effortText: { color: colors.text, fontSize: scalePx(scale, font.small + 1), textTransform: 'lowercase' },
   effortTextActive: { color: colors.accent, fontWeight: '600' },
-  internal: { color: colors.faint, fontSize: font.small - 2 },
+  internal: { color: colors.faint, fontSize: scalePx(scale, font.small - 2) },
   centered: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
-  muted: { color: colors.muted, fontSize: font.small },
-  notice: { color: colors.muted, fontSize: font.small, paddingHorizontal: space.md, paddingTop: space.sm },
+  muted: { color: colors.muted, fontSize: scalePx(scale, font.small) },
+  notice: { color: colors.muted, fontSize: scalePx(scale, font.small), paddingHorizontal: space.md, paddingTop: space.sm },
   pressed: { opacity: 0.7 },
 });
