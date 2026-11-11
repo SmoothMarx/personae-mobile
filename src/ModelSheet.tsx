@@ -36,10 +36,12 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -107,6 +109,19 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
   const [draftTitle, setDraftTitle] = useState('');
   /** The refusal the reader can see: an empty title is never silently ignored. */
   const [renameRefused, setRenameRefused] = useState(false);
+
+  /**
+   * 0.21.1 — THE TITLE OPENS AS A VALUE, NOT AS A FIELD.
+   *
+   * Pedro: *"when opening the modal, the title should not be collapsed, it should look hardcoded, but if
+   * the user presses it, the system keyboard appears, the modal goes up so it's not hidden behind the
+   * keyboard, and the 'rename' button appears."* So there are two states on purpose: `idle` draws the
+   * title as plain text (no box, no border — a value you read), and pressing it swaps in the field and
+   * the Rename button. The field never exists before the press, which is what keeps the sheet calm on
+   * open and stops the keyboard from ambushing anyone who only wanted to change the model.
+   */
+  const [renaming, setRenaming] = useState(false);
+  const renameField = useRef<TextInput>(null);
   const [savingTitle, setSavingTitle] = useState(false);
 
   const currentTitle = props.title ?? '';
@@ -121,6 +136,7 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
     setOpen(closedSections());
     setDraftTitle(currentTitle);
     setRenameRefused(false);
+    setRenaming(false);
     void (async () => {
       try {
         const [inventory, level] = await Promise.all([
@@ -229,6 +245,8 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
       setDraftTitle(reported);
       setServerSays(t.models.saved(reported));
       props.onRenamed?.(reported);
+      // Back to a value: the sheet shows the new title the way it showed the old one.
+      setRenaming(false);
     } catch (error) {
       setServerSays(String((error as Error)?.message ?? ''));
     } finally {
@@ -240,12 +258,32 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
     setOpen((state) => toggleSection(state, key));
   }, []);
 
+  /**
+   * 0.21.1 — pressing the title starts the rename.
+   *
+   * The focus is DEFERRED: `autoFocus` inside a Modal on Android does not raise the IME (0.14.5 measured
+   * it — the field simply sits there until it is tapped a second time), because the dialog's own window
+   * has not taken input focus yet when the child mounts. 250 ms is the same margin the roster's prompt
+   * sheet uses.
+   */
+  const beginRename = useCallback(() => {
+    setDraftTitle(currentTitle);
+    setRenameRefused(false);
+    setRenaming(true);
+    setTimeout(() => renameField.current?.focus(), 250);
+  }, [currentTitle]);
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={props.onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={styles.backdrop}>
         <Pressable style={styles.backdropPress} onPress={props.onClose} accessibilityLabel={t.common.close} />
-        <View style={[styles.sheet, { paddingBottom: space.md + (insets.bottom ?? 0) }]}>
-          <View style={styles.head}>
+        {/* 0.21.1 — "the modal goes up so it's not hidden behind the keyboard". A `Keyboard` listener
+            cannot do this inside a Modal: the IME is attached to the dialog's OWN window, so the app's
+            events never fire (measured in 0.14.5). KeyboardAvoidingView is the documented answer, and it
+            needs the translucent flags above to measure the right area. */}
+        <KeyboardAvoidingView behavior="padding" style={styles.lift}>
+          <View style={[styles.sheet, { paddingBottom: space.md + (insets.bottom ?? 0) }]}>
+            <View style={styles.head}>
             <Text style={styles.title}>{t.sessionSheet.title}</Text>
             <Pressable onPress={props.onClose} accessibilityRole="button" accessibilityLabel={t.common.close} hitSlop={8}>
               <Ionicons name="close" size={22} color={colors.muted} />
@@ -253,14 +291,11 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
           </View>
 
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled">
-            {/* ── 1. RENAME — first, always ─────────────────────────────────────────────── */}
-            <SheetSection
-              title={t.sessionSheet.renameSection}
-              open={sectionOpen(open, 'rename')}
-              onToggle={() => toggle('rename')}
-            >
+            {/* ── 1. THE TITLE — first, always open, drawn as a VALUE ────────────────────── */}
+            {renaming ? (
               <View style={styles.renameRow}>
                 <TextInput
+                  ref={renameField}
                   value={draftTitle}
                   onChangeText={(value) => {
                     setDraftTitle(value);
@@ -278,15 +313,28 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
                   onPress={() => void saveTitle()}
                   disabled={savingTitle}
                   accessibilityRole="button"
-                  accessibilityLabel={t.sessionSheet.save}
+                  accessibilityLabel={t.sessionSheet.rename}
                   style={({ pressed }) => [styles.saveButton, (pressed || savingTitle) && styles.pressed]}
                 >
-                  <Text style={styles.saveText}>{t.sessionSheet.save}</Text>
+                  <Text style={styles.saveText}>{t.sessionSheet.rename}</Text>
                 </Pressable>
               </View>
-              {/* The refusal is VISIBLE: a Save that does nothing reads as a broken button. */}
-              {renameRefused ? <Text style={styles.refusal}>{t.sessionSheet.emptyTitle}</Text> : null}
-            </SheetSection>
+            ) : (
+              <Pressable
+                onPress={beginRename}
+                accessibilityRole="button"
+                accessibilityLabel={t.sessionSheet.renameSection}
+                style={({ pressed }) => [styles.titleValue, pressed && styles.pressed]}
+              >
+                <Text style={styles.titleValueText} numberOfLines={2}>
+                  {currentTitle.trim() || t.sessionSheet.untitled}
+                </Text>
+              </Pressable>
+            )}
+            {/* The refusal is VISIBLE: a Save that does nothing reads as a broken button. */}
+            {renaming && renameRefused ? (
+              <Text style={styles.refusal}>{t.sessionSheet.emptyTitle}</Text>
+            ) : null}
 
             {/* ── 2. MODEL ──────────────────────────────────────────────────────────────── */}
             <SheetSection
@@ -400,7 +448,8 @@ export function ModelSheet(props: ModelSheetProps): React.ReactElement {
           </ScrollView>
 
           {serverSays ? <Text style={styles.notice}>{serverSays}</Text> : null}
-        </View>
+          </View>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -414,6 +463,13 @@ const makeStyles = (scale: TextScaleStep) =>
   head: { flexDirection: 'row', alignItems: 'center', padding: space.md },
   title: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', flex: 1 },
   body: { paddingHorizontal: space.md },
+  lift: { justifyContent: 'flex-end' },
+  /**
+   * 0.21.1 — "it should look hardcoded": no box, no border, no caret. The title is drawn the way a
+   * heading is drawn, and only becomes a field when it is pressed.
+   */
+  titleValue: { paddingVertical: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  titleValueText: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
   renameRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   renameInput: {
     flex: 1,

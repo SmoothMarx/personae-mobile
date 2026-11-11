@@ -979,6 +979,8 @@ const en = {
     renameSection: 'Rename session',
     renamePlaceholder: 'Session title',
     save: 'Save',
+    rename: 'Rename',
+    untitled: 'Untitled session',
     emptyTitle: 'A title is required — type one before saving.',
   },
 
@@ -1917,6 +1919,8 @@ const pt: PtStrings = {
     renameSection: 'Mudar o nome da sessão',
     renamePlaceholder: 'Nome da sessão',
     save: 'Guardar',
+    rename: 'Renomear',
+    untitled: 'Sessão sem título',
     emptyTitle: 'É preciso um nome — escreve um antes de guardar.',
   },
 

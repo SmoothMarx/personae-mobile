@@ -11839,39 +11839,55 @@ async function main(): Promise<void> {
    * rename on the roster's own path; the refusal visible; the saved line still there. Source-level
    * because it is JSX, and the decisions above are where the behaviour was tested.
    */
-  test('0.21.0 T2: the sheet draws four collapsed sections, rename first, on the roster rename path', () => {
+  /**
+   * SUPERSEDED 0.21.1 — this check used to pin "four collapsed sections, rename first", because the
+   * rename WAS a disclosure like the others. Pedro: *"when opening the modal, the title should not be
+   * collapsed, it should look hardcoded, but if the user presses it, the system keyboard appears, the
+   * modal goes up so it's not hidden behind the keyboard, and the 'rename' button appears."* The title
+   * is now a VALUE on open and a FIELD only after a press, so the check pins that shape instead.
+   */
+  test('0.21.1: the title opens as a value, becomes a field on press, and the sheet lifts for the IME', () => {
     const raw = readFileSync(join(process.cwd(), 'src', 'ModelSheet.tsx'), 'utf8');
-    // Comment lines are skipped (the 0.20.0 rule, for the same reason): a commented-out call is NOT a
-    // call, and a sentence about the rule is not a violation of it. A mutant that comments a line out
-    // must redden this check — otherwise the check only ever measured the file's prose.
     const src = raw
       .split('\n')
       .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
       .join('\n');
-    assert.equal((src.match(/<SheetSection/g) ?? []).length, 4, 'four sections, no second accordion');
-    // Order, by position in the file: rename, model, effort, custom.
+
+    // The three remaining disclosures are still collapsed and in order — the title is NOT one of them.
+    assert.equal((src.match(/<SheetSection/g) ?? []).length, 3, 'three disclosures left: model, effort, custom');
+    assert.ok(!src.includes("open={sectionOpen(open, 'rename')}"), 'the title is not a collapsing section');
     const at = (key: string) => src.indexOf(`open={sectionOpen(open, '${key}')}`);
-    assert.ok(at('rename') > 0 && at('model') > 0 && at('effort') > 0 && at('custom') > 0, 'every section asks the one rule');
-    assert.ok(at('rename') < at('model'), 'RENAME IS FIRST');
+    assert.ok(at('model') > 0 && at('effort') > 0 && at('custom') > 0, 'every section asks the one rule');
     assert.ok(at('model') < at('effort') && at('effort') < at('custom'), 'then model, effort, other/custom');
-    // The headings: the sheet's own for the first, the existing model vocabulary for the rest.
-    assert.match(src, /title=\{t\.sessionSheet\.renameSection\}/, 'the first heading is the rename');
-    assert.match(src, /title=\{t\.models\.modelSection\}/);
-    assert.match(src, /title=\{t\.models\.effortSection\}/);
-    assert.match(src, /title=\{t\.models\.otherRow\}/, 'the custom block survives as its own section');
-    // All shut on OPEN, and ONE state variable — no per-section boolean.
-    assert.match(src, /setOpen\(closedSections\(\)\)/, 'opening the sheet collapses everything');
+    assert.match(src, /setOpen\(closedSections\(\)\)/, 'opening the sheet collapses the three sections');
     assert.equal((src.match(/useState<SessionSheetState>/g) ?? []).length, 1, 'one open-state, not four booleans');
-    // The rename goes through the SAME path the roster row uses, and the header repaints from the answer.
+
+    // THE VALUE — drawn before any field exists, and it is the session's own title.
+    assert.match(src, /const \[renaming, setRenaming\] = useState\(false\)/, 'the title starts as a value');
+    assert.match(src, /setDraftTitle\(currentTitle\)[\s\S]{0,120}setRenaming\(false\)/, 'every open returns to the value');
+    assert.match(src, /\{renaming \? \(/, 'the field exists only while renaming');
+    assert.match(src, /\{currentTitle\.trim\(\) \|\| t\.sessionSheet\.untitled\}/, 'the value falls back to the untitled label');
+
+    // THE PRESS — one handler, and the focus is DEFERRED (inside a Modal the dialog owns input only later).
+    assert.match(src, /const beginRename = useCallback/, 'one press handler');
+    assert.match(src, /setTimeout\(\(\) => renameField\.current\?\.focus\(\), 250\)/, 'the keyboard is raised, deferred');
+    assert.match(src, /ref=\{renameField\}/, 'the field is the thing focused');
+    assert.match(src, /\{t\.sessionSheet\.rename\}/, 'the Rename button appears with the field');
+
+    // THE LIFT — a Keyboard listener cannot work inside a Modal; the IME belongs to the dialog's window.
+    assert.match(src, /<KeyboardAvoidingView behavior="padding" style=\{styles\.lift\}>/, 'the sheet lifts with the IME');
+    assert.match(src, /styles\.sheet, \{ paddingBottom/, 'the sheet keeps its own container inside the lift');
+
+    // Unchanged: the roster rename path, the server string, the visible refusal, the saved line.
     assert.match(src, /backend\.rename\(sessionId, decision\.title, props\.profile \?\? ''\)/, 'the roster rename path, not a second one');
     assert.match(src, /props\.onRenamed\?\.\(reported\)/, 'the SERVER string is what the header gets');
-    // An empty Save is VISIBLE, never silent.
-    assert.match(src, /renameRefused \? <Text style=\{styles\.refusal\}>\{t\.sessionSheet\.emptyTitle\}<\/Text> : null/);
-    // The sheet's saved line / server warning still renders.
+    assert.match(src, /renaming && renameRefused \?/, 'an empty Save is still VISIBLE');
     assert.match(src, /\{serverSays \? <Text style=\{styles\.notice\}>\{serverSays\}<\/Text> : null\}/);
-    // MUTATION: reorder the four `open=` props → the position assertions go red. Delete the
-    // `setOpen(closedSections())` reset → the collapse-on-open assertion goes red. Drop the refusal
-    // line → the visible-refusal assertion goes red.
+
+    // MUTATION: draw the field unconditionally -> `{renaming ? (` goes red. Drop the setTimeout -> the
+    // deferred-focus assertion goes red. Remove the KeyboardAvoidingView (or the sheet inside it) -> the
+    // two lift assertions go red. Put rename back behind a SheetSection -> the count becomes 4 and the
+    // "not a collapsing section" assertion goes red. Never reset on open -> the reset assertion goes red.
   });
 
   test('0.21.0 T2: the sheet strings exist in BOTH languages and are actually translated', () => {
