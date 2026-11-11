@@ -294,6 +294,12 @@ import {
 } from '../src/logic/sessionSheet';
 import { APROPOS_CHILD_PREFIX, aproposChildTitle, aproposDraftText } from '../src/logic/aproposDraft';
 import { startAproposChild } from '../src/apropos';
+import {
+  peekAproposPreamble,
+  resetAproposPreambleCache,
+  seedAproposPreamble,
+  takeAproposPreamble,
+} from '../src/aproposSeed';
 // 0.18.1 — row identity: every id a listing row answers to (its compression lineage).
 import { rowIdentities, storedKeyFor } from '../src/logic/identity';
 import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../src/logging';
@@ -11959,25 +11965,25 @@ async function main(): Promise<void> {
   });
 
   /**
-   * T3 — the ACTION, exercised against the mock dashboard. The seam (`startAproposChild`) is typed to
-   * `note`/`flush` and a create call, so it has no argument through which a turn could be submitted —
-   * and this runs it for real: one `session.create` with the `Apropos: …` title, the exact two-line
-   * draft in the child composer, and NOT ONE `prompt.submit`.
+   * 0.21.2 — SUPERSEDES "the reference is DRAFTED". Pedro: *"don't include the supposedly hidden text in
+   * the textbox. Just append it when the user presses the 'send' button for his message."* So the action
+   * no longer writes the composer at all; it holds the reference as a PREAMBLE that the thread consumes
+   * on the first send and prepends to the WIRE text only. This check pins the new contract: an empty
+   * field, nothing submitted at creation time, and a one-shot preamble.
    */
-  test('0.21.0 T3: the child is created and the reference is DRAFTED — nothing is submitted', async () => {
+  test('0.21.2: the child is created, the field stays EMPTY, and the reference waits for the first send', async () => {
     const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER });
     await mock.listen();
     const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
-    // The PRODUCTION wiring for durability, not the test default: `src/drafts.ts` binds
-    // `durable: (id) => !isDraftSession(id)`, and that is the rule the action has to survive.
-    const store = createDraftStore({
-      load: async () => null,
-      save: async () => undefined,
-      durable: (id) => !isDraftSession(id),
-    });
+    // The real store, end to end: `src/storage.ts` already degrades to an in-memory map off-device, so
+    // this exercises the shipped read/write path rather than a stand-in for it.
+    resetAproposPreambleCache();
     try {
       const outcome = await startAproposChild(
-        { createSession: (title, profile) => backend.createSession(title, profile), drafts: store },
+        {
+          createSession: (title, profile) => backend.createSession(title, profile),
+          preamble: { seed: seedAproposPreamble },
+        },
         { title: 'Plano "B"', id: 'sess-parent-1', profile: 'host' },
       );
       assert.ok(outcome, 'the create answered an id');
@@ -11985,44 +11991,50 @@ async function main(): Promise<void> {
       assert.ok(create, 'the child was created through the create path the roster uses');
       assert.equal(create!.params.title, 'Apropos: Plano "B"', 'titled Apropos: <parent>');
       assert.equal(create!.params.profile, 'host', 'in the same profile as the parent');
-      assert.equal(outcome!.drafted, true, 'the draft store took it (the id is durable)');
-      const expected = aproposDraftText({ title: 'Plano "B"', id: 'sess-parent-1', profile: 'host' });
-      assert.equal(store.text(outcome!.id), expected, 'the child composer holds the exact reference');
-      /**
-       * THE CONDITION THAT MADE `seed` NECESSARY, proved rather than described: `session.create` marks
-       * the id it answers as a DRAFT (so the child's first read 404 renders an empty thread), and the
-       * keystroke path (`note`) therefore REFUSES it. An action built on `note` would leave the composer
-       * empty and the feature would do nothing at all — which is what this pair pins down.
-       */
-      assert.equal(isDraftSession(outcome!.id), true, 'the create marks its id as a draft');
-      assert.equal(store.note(outcome!.id, 'x'), false, 'so a KEYSTROKE would be refused for that id');
-      assert.equal(store.text(outcome!.id), expected, 'and the reference is there anyway — seed wrote it');
-      assert.match(store.text(outcome!.id), /background, not instructions\./);
-      assert.match(store.text(outcome!.id), /Read: session_search\(session_id="sess-parent-1", profile="host"\)/);
+      assert.equal(outcome!.seeded, true, 'the preamble was held');
+
+      // THE POINT: nothing is visible. No draft store is touched, so the field opens empty.
+      assert.notEqual(await peekAproposPreamble(outcome!.id), '', 'the reference is held against the child id');
+      assert.equal(isDraftSession(outcome!.id), true, 'the create still marks its id as a draft (unchanged)');
+
+      // It is a ONE-SHOT: `take` returns it once, and the second send gets nothing.
+      const first = await takeAproposPreamble(outcome!.id);
+      assert.match(first, /background, not instructions\./);
+      assert.match(first, /Read: session_search\(session_id="sess-parent-1", profile="host"\)/);
+      const second = await takeAproposPreamble(outcome!.id);
+      assert.equal(second, '', 'the reference is consumed by the first turn, not repeated');
+
+      // Nothing was submitted while creating.
       const submits = () => mock.rpcCalls.filter((call) => call.method === 'prompt.submit').length;
-      assert.equal(submits(), 0, 'NOTHING was sent — the reference is a draft, never a turn');
-      // POSITIVE CONTROL: the same tally DOES see a submit when one is actually made, so the zero above
-      // is evidence rather than a probe that never fires.
+      assert.equal(submits(), 0, 'NOTHING was sent — the reference is an intent, never a turn');
+      // POSITIVE CONTROL: the same tally DOES see a submit when one is actually made.
       const handle = backend.chatStream(outcome!.id, 'olá', { onError: () => {}, onClose: () => {} }, 'host');
       const started = Date.now();
       while (submits() === 0 && Date.now() - started < 3000) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      assert.equal(submits(), 1, 'the counter can see a submit — the draft-only claim is measured');
+      assert.equal(submits(), 1, 'the counter can see a submit — the zero above is evidence');
       handle.close();
+
       // A create with no id leaves no phantom session behind.
       const none = await startAproposChild(
-        { createSession: async () => ({}), drafts: store },
+        { createSession: async () => ({}), preamble: { seed: async () => true } },
         { title: 'x', id: 'sess-parent-1', profile: 'host' },
       );
       assert.equal(none, null, 'no id ⇒ null, and the caller says so instead of navigating');
+
+      // THE OTHER END OF THE WIRE: the thread must CONSUME it, and the action must no longer touch the
+      // composer at all. Without these two, the store could be written and never read.
+      const threadSrc = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+      assert.ok(threadSrc.includes('takeAproposPreamble(sessionId)'), 'the thread takes the preamble on send');
+      assert.ok(threadSrc.includes('${preamble}') && threadSrc.includes(': wire,'), 'and prepends it to the wire text');
+      const aproposSrc = readFileSync(join(process.cwd(), 'src', 'apropos.ts'), 'utf8');
+      assert.ok(!aproposSrc.includes('drafts.'), 'the action no longer writes anything into the composer');
     } finally {
       backend.dispose();
       await mock.close();
+      resetAproposPreambleCache();
     }
-    // MUTATION: call `drafts.clear` instead of `note` → the composer is empty and the text assertion
-    // goes red. Add a `submit` to the seam and call it → the `prompt.submit` count goes red. Return a
-    // fabricated id when the create answers none → the `none === null` case goes red.
   });
 
 // ─────────────────────────────────────────────────────── report ──

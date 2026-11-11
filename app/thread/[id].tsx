@@ -77,8 +77,10 @@ import { usePendingRequest } from '../../src/usePendingRequest';
 import { cancelAllResult, type PendingRequest } from '../../src/logic/requests';
 // 0.16.0 W4 — the session sheet the title opens (0.21.0: sections, rename first).
 import { ModelSheet } from '../../src/ModelSheet';
-// 0.21.0 T3 — the ◆ action: create the child and DRAFT the reference (the seam cannot submit).
+// 0.21.0 T3 — the ◆ action: create the child and hold the reference (the seam cannot submit).
 import { startAproposChild } from '../../src/apropos';
+// 0.21.2 — the reference rides the WIRE, never the composer: empty field on open, appended on send.
+import { seedAproposPreamble, takeAproposPreamble } from '../../src/aproposSeed';
 
 import { subtitleOf } from '../../src/logic/models';
 // 0.16.0 W5 — the live-run notification (progress line + Stop; NO inline approvals).
@@ -403,7 +405,7 @@ export default function ThreadScreen() {
       const child = await startAproposChild(
         {
           createSession: (title, childProfile) => backend.createSession(title, childProfile),
-          drafts: draftStore,
+          preamble: { seed: seedAproposPreamble },
         },
         { title: currentTitle, id: sessionId, profile },
       );
@@ -412,9 +414,9 @@ export default function ThreadScreen() {
         setNotice(t.thread.aproposFailed);
         return;
       }
-      // A non-durable id (never persisted) cannot key a draft; say so rather than opening a child whose
-      // composer silently lost the reference.
-      if (!child.drafted) {
+      // The reference must be held for the first send; if the store refused, opening the child would
+      // quietly lose the link, so it is said out loud instead.
+      if (!child.seeded) {
         log.warn('ui', `the Apropos draft for ${child.id} was not stored (id not durable yet)`);
       }
       router.push({
@@ -833,9 +835,18 @@ export default function ThreadScreen() {
       // 0.14.0 W3 — this screen just started a turn: the intent to follow it to the end is set HERE,
       // where the turn is appended, and nowhere else on this path.
       markTurnAppended();
+      /**
+       * 0.21.2 — THE PREAMBLE RIDES THE WIRE ONLY.
+       *
+       * `take` consumes, so this is the FIRST turn and only the first turn: the reference is prepended to
+       * what the model reads and never to what the reader sees. `input.text` is untouched, which is what
+       * keeps the bubble honest — it shows the words he typed.
+       */
+      const preamble = await takeAproposPreamble(sessionId);
+      const wire = wireTextFor(input.text, refs);
       handleRef.current = backend.chatStream(
         sessionId,
-        wireTextFor(input.text, refs),
+        preamble ? `${preamble}\n\n${wire}` : wire,
         {
           /**
            * 0.11.0 R7 — this screen's delta/tool handlers now live on the SUBSCRIPTION (below), which

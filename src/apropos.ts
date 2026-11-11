@@ -23,15 +23,15 @@ export type AproposCreator = (
 ) => Promise<{ id?: string; title?: string | null }>;
 
 /**
- * The composer's draft store, narrowed to the two calls this action needs.
+ * 0.21.2 — the reference is held as a PREAMBLE, not written into the composer.
  *
- * `seed`, not `note`: the child id is one `session.create` just ANSWERED for, and the app marks such an
- * id as a draft (so its first read 404 renders an empty thread) — which makes `note` refuse it. `seed`
- * writes the entry anyway; the full reason is in `src/drafts.ts`.
+ * Pedro: *"don't include the supposedly hidden text in the textbox. Just append it when the user presses
+ * the 'send' button for his message."* The field must open empty, so this action writes nothing the
+ * reader can see: it hands the text to the preamble store, which the THREAD consumes on its first send
+ * (`takeAproposPreamble`) and prepends to the WIRE text only.
  */
-export type AproposDraftSink = {
-  seed(sessionId: string, text: string): boolean;
-  flush(): Promise<void>;
+export type AproposPreambleSink = {
+  seed(sessionId: string, text: string): Promise<boolean>;
 };
 
 export type AproposOutcome = {
@@ -39,8 +39,8 @@ export type AproposOutcome = {
   id: string;
   /** The title the child is opened with: the server's answer when it sends one, else the one asked for. */
   title: string;
-  /** False when the id was not durable yet and the draft could not be stored (the caller logs it). */
-  drafted: boolean;
+  /** True when the reference is held for the child's first turn (the caller logs a false). */
+  seeded: boolean;
 };
 
 /**
@@ -48,7 +48,7 @@ export type AproposOutcome = {
  * shows the refusal on its own notice channel rather than navigating to a session that does not exist.
  */
 export async function startAproposChild(
-  deps: { createSession: AproposCreator; drafts: AproposDraftSink },
+  deps: { createSession: AproposCreator; preamble: AproposPreambleSink },
   input: { title?: string | null; id: string; profile?: string | null },
 ): Promise<AproposOutcome | null> {
   const asked = aproposChildTitle(input);
@@ -56,10 +56,9 @@ export async function startAproposChild(
   const id = String(created?.id ?? '').trim();
   if (!id) return null;
 
-  // The DRAFT — the same two lines the desktop writes, in the child's composer, unsent.
-  const drafted = deps.drafts.seed(id, aproposDraftText(input));
-  await deps.drafts.flush();
+  // The PREAMBLE — the same two lines the desktop writes, held out of sight until the first send.
+  const seeded = await deps.preamble.seed(id, aproposDraftText(input));
 
   const stored = String(created?.title ?? '').trim();
-  return { id, title: stored || asked, drafted };
+  return { id, title: stored || asked, seeded };
 }
