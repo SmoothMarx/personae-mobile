@@ -1130,6 +1130,17 @@ export default function RosterScreen() {
               closeMenu();
               setFiltersOpen(true);
               break;
+            /**
+             * 0.22.0 — `Apropos ▸ From this session`: the SAME action the thread's ◆ runs
+             * (`startAproposChild` + the preamble store + the entry-wise link write), opened from a
+             * held session row. The menu closes first so the sheet is never under the new screen.
+             */
+            case 'apropos-session': {
+              const parent = target;
+              closeMenu();
+              void roster.aproposSession(parent.profile, parent.id, parent.title);
+              break;
+            }
             case 'archive':
               void roster.archiveSession(target.profile, target.id);
               closeMenu();

@@ -22,11 +22,11 @@
  * `Appearance` (the swatch body); `Profile ▸ Open newest session`; `Profile ▸ Sort sessions ▸`.
  *
  * NOT CLOSED, and rendered DISABLED WITH THE REASON rather than hidden (the 0.7.0 convention): the
- * desktop features the phone's surface has no method for — **Apropos (beta)** and **Project** — plus
- * **Open ▸ In new window / In new tab** (window-manager verbs with no phone meaning) and **Export…**
- * (the dashboard route exists; this release did not wire it). The dashboard's `/api/ws` publishes no
- * `apropos.*` or `project.*` method at all — measured 2026-10-12 against `tui_gateway/` — so a
- * phone-side Apropos would have to invent one, which is the thing this repo forbids.
+ * desktop features the phone's surface has no method for — **Apropos group** (a group-scoped child
+ * reference) and **Project** — plus **Open ▸ In new window / In new tab** (window-manager verbs with no
+ * phone meaning) and **Export…** (the dashboard route exists; this release did not wire it).
+ * **Apropos ▸ From this session** USED to be here; 0.22.0 closed it through `startAproposChild`, the
+ * same seam the thread's ◆ uses.
  *
  * Destructive verbs are marked (`profile → archive all` touches nothing; `session → delete` is the
  * one irreversible verb in the whole roster).
@@ -166,8 +166,14 @@ export function sessionMenuEntries(input: SessionMenuInput): MenuEntry[] {
         { key: 'delete', label: 'deleteSession', icon: 'trash-outline', destructive: true },
       ],
     },
-    // 4. Apropos (beta) ▸ — the desktop's topic refresher, and the one whole feature the phone's
-    //    surface cannot reach: there is no `apropos.*` method on the dashboard's `/api/ws`.
+    // 4. Apropos (beta) ▸ — the desktop's topic refresher.
+    //
+    //    0.21.0 started a child from a thread's ◆, and 0.22.0 gives the roster the same verb through
+    //    the SAME seam (`startAproposChild`): `From this session` is no longer a disabled promise, and
+    //    the link it mints is written into the shared document entry-wise, so the child carries its ↳
+    //    on the desktop too. The GROUP verb stays disabled — starting a child from a whole group needs
+    //    a group-scoped reference the phone does not build yet, and carrying it disabled-with-a-reason
+    //    is the 0.7.0 convention.
     {
       key: 'apropos',
       label: 'apropos',
@@ -177,15 +183,13 @@ export function sessionMenuEntries(input: SessionMenuInput): MenuEntry[] {
           key: 'apropos-session',
           label: 'aproposSession',
           icon: 'sparkles-outline',
-          disabled: true,
-          reason: 'The gateway has no Apropos method; a child session cannot be created from here.',
         },
         {
           key: 'apropos-group',
           label: 'aproposGroup',
           icon: 'sparkles-outline',
           disabled: true,
-          reason: 'The gateway has no Apropos method; an Apropos group cannot be created from here.',
+          reason: 'A child started from a whole group is not built on the phone yet; start one from a single session.',
         },
       ],
     },
@@ -270,7 +274,7 @@ export function sessionGroupMenuEntries(input: { canMoveUp?: boolean; canMoveDow
       label: 'aproposGroupHeading',
       icon: 'sparkles-outline',
       disabled: true,
-      reason: 'The gateway has no Apropos method; a child session cannot be created from here.',
+      reason: 'A child started from a whole group is not built on the phone yet; start one from a single session.',
     },
     { key: 'delete-session-group', label: 'deleteGroup', icon: 'trash-outline', destructive: true },
   ];

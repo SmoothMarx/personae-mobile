@@ -169,6 +169,8 @@ const en = {
       aproposSession: 'From this session',
       aproposGroup: 'Create group',
       aproposGroupHeading: 'Apropos this group (beta)',
+      /** 0.22.0 — the child was created but its link could not be written to the shared document. */
+      aproposLinkLost: 'Session created, but the Apropos link could not be saved. It will not show as related on the desktop.',
       newSessionGroup: 'New session group',
       moveToGroup: 'Move to group',
       ungroupedPick: 'Ungrouped',
@@ -328,6 +330,29 @@ const en = {
     apropos: 'Apropos of this session',
     /** 0.21.0 T3 — the ◆ could not create its child (no session came back from the create call). */
     aproposFailed: 'The related session could not be created.',
+    /** 0.22.0 — the child exists, but the shared link could not be written (no ↳ on the desktop). */
+    aproposLinkLost: 'Session created, but the Apropos link was not saved. It will not show as related on the desktop.',
+    /**
+     * 0.22.0 T1 — the empty thread's hero: the profile's face and name, and one line that says the
+     * session is waiting for a first message.
+     */
+    hero: {
+      prompt: 'What are we working on?',
+    },
+    /**
+     * 0.22.0 T3 — the own-bubble long-press sheet. `edit` says what it DOES (the gateway has no
+     * message-edit RPC, so the text goes back into the composer to be sent again, never rewritten).
+     */
+    messageOptions: {
+      title: 'Message',
+      hint: 'Long press for message options',
+      copy: 'Copy text',
+      copied: 'Message copied.',
+      expand: 'Expand',
+      collapse: 'Collapse',
+      edit: 'Edit in composer',
+      edited: 'Text put back in the composer. Change it and send when you are ready.',
+    },
     historical: 'history',
     streamed: 'live',
     emptyThread: 'No messages in this session. Write the first one.',
@@ -1239,6 +1264,8 @@ const pt: PtStrings = {
       aproposSession: 'Desta sessão',
       aproposGroup: 'Criar grupo',
       aproposGroupHeading: 'Apropos este grupo (beta)',
+      /** 0.22.0 — a sessão foi criada, mas a ligação não pôde ser escrita no documento partilhado. */
+      aproposLinkLost: 'Sessão criada, mas a ligação Apropos não foi guardada. Não aparece como relacionada no desktop.',
       newSessionGroup: 'Novo grupo de sessões',
       moveToGroup: 'Mover para grupo',
       ungroupedPick: 'Sem grupo',
@@ -1390,6 +1417,23 @@ const pt: PtStrings = {
     apropos: 'A propósito desta sessão',
     /** 0.21.0 T3 — o ◆ não conseguiu criar a sessão filha. */
     aproposFailed: 'Não foi possível criar a sessão relacionada.',
+    /** 0.22.0 — a sessão filha existe, mas a ligação partilhada não foi guardada. */
+    aproposLinkLost: 'Sessão criada, mas a ligação Apropos não foi guardada. Não aparece como relacionada no desktop.',
+    /** 0.22.0 T1 — o hero da sessão vazia. */
+    hero: {
+      prompt: 'Em que vamos trabalhar?',
+    },
+    /** 0.22.0 T3 — o menu de pressão longa na própria bolha. */
+    messageOptions: {
+      title: 'Mensagem',
+      hint: 'Prime sem soltar para opções da mensagem',
+      copy: 'Copiar texto',
+      copied: 'Mensagem copiada.',
+      expand: 'Expandir',
+      collapse: 'Recolher',
+      edit: 'Editar no campo de escrita',
+      edited: 'Texto reposto no campo de escrita. Altera e envia quando quiseres.',
+    },
     historical: 'histórico',
     streamed: 'em direto',
     emptyThread: 'Sem mensagens nesta sessão. Escreve a primeira.',

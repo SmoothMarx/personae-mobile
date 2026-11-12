@@ -70,9 +70,10 @@ export type RosterPrefs = {
   expanded: Record<string, true>;
   hidden: string[];
   /**
-   * Apropos LINKS, adopted from the desktop through `apropos-v1` and never written back.
+   * Apropos LINKS, adopted from the desktop through `apropos-v1`.
    *
-   * The phone cannot create a link (no `apropos.*` RPC), so this is a read model: it exists so a row
+   * The phone authors ONE entry now (0.22.0): a child it starts from a session is recorded with an
+   * entry-wise write, and the document then arrives back here like any other adopted value, so a row
    * can draw ◆ (member of an Apropos group) or ↳ (generated child) the way the pane does.
    */
   apropos: AproposModel;

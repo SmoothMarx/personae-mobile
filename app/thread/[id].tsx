@@ -23,6 +23,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Image,
   Keyboard,
@@ -79,8 +80,18 @@ import { cancelAllResult, type PendingRequest } from '../../src/logic/requests';
 import { ModelSheet } from '../../src/ModelSheet';
 // 0.21.0 T3 — the ◆ action: create the child and hold the reference (the seam cannot submit).
 import { startAproposChild } from '../../src/apropos';
+// 0.22.0 — the ◆ also RECORDS the link, entry-wise, so the child carries its ↳ on the desktop.
+import { createAproposLinkSink } from '../../src/aproposLink';
 // 0.21.2 — the reference rides the WIRE, never the composer: empty field on open, appended on send.
 import { seedAproposPreamble, takeAproposPreamble } from '../../src/aproposSeed';
+// 0.22.0 — the empty thread's hero: the same avatar cache and the same local label the roster paints.
+import { Avatar, useAvatars } from '../../src/Avatar';
+import { labelFor, loadRosterPrefs } from '../../src/rosterPrefs';
+import { useActiveUrl } from '../../src/ConnectivityContext';
+// 0.22.0 T3 — the own-bubble long-press menu: the desktop's three verbs, as data.
+import { clipboardTextFor, messagePreviewFor, messageSheetFor } from '../../src/logic/messageActions';
+// 0.22.0 T1 — WHEN the hero is drawn, as a pure rule (a JSX ternary is not testable off-device).
+import { showsHero } from '../../src/logic/threadHero';
 
 import { subtitleOf } from '../../src/logic/models';
 // 0.16.0 W5 — the live-run notification (progress line + Stop; NO inline approvals).
@@ -147,6 +158,15 @@ const SLASH_DEBOUNCE_MS = 140;
  */
 const LIVE_REASONING_KEY = 'live-reasoning';
 const LIVE_TOOLS_KEY = 'live-tools';
+
+/**
+ * 0.22.0 T1 — the empty thread's hero face.
+ *
+ * One number, scaled by nothing else: the avatar is a fixed-shape circle (the roster's own is 62 dp), and
+ * the hero is the one place a face is the subject rather than a row's marker. It is drawn through the
+ * SAME cache at that cache's own fetch size, so this adds no second download per profile.
+ */
+const HERO_AVATAR_SIZE = 96;
 
 /** One row of the `/` menu, as the screen holds it: what to show, and the group it belongs to. */
 type SlashRow = { item: SlashItem; group: string };
@@ -379,6 +399,48 @@ export default function ThreadScreen() {
   /** 0.21.0 T3 — one Apropos child at a time: a double tap must not mint two sessions. */
   const [aproposBusy, setAproposBusy] = useState(false);
 
+  /**
+   * 0.22.0 T1 — THE NEW-SESSION HERO's two ingredients.
+   *
+   * Pedro: *"You see the hero that shows up when the user starts a new session, showing the name and
+   * profile picture? Is it possible to do the same on Android?"*
+   *
+   * The picture comes through the EXISTING avatar path — `useAvatars` (`src/Avatar.tsx`) over the cache
+   * in `src/logic/avatars.ts`, whose loader is the same `backend.avatar(name)` the roster uses. One
+   * cache, one resolver, one fetch per profile per session; the hero adds no second way to get a face.
+   * The name is the roster's own rule too (`labelFor` over the local labels), falling back to the
+   * profile's name, so a profile named on the phone shows that name here as well.
+   */
+  const activeUrl = useActiveUrl();
+  const [profileLabel, setProfileLabel] = useState('');
+  const heroSubjects = useMemo(() => (profile ? [{ name: profile }] : []), [profile]);
+  const heroAvatarLoader = useCallback((name: string) => backend.avatar(name), [backend]);
+  const heroAvatars = useAvatars(heroSubjects, heroAvatarLoader);
+  const heroSource = profile ? (heroAvatars[profile] ?? null) : null;
+  useEffect(() => {
+    if (!profile) return undefined;
+    let alive = true;
+    void loadRosterPrefs()
+      .then((prefs) => {
+        if (alive) setProfileLabel(labelFor(prefs, profile, profile));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [profile]);
+
+  /**
+   * 0.22.0 T3 — the bubble whose long-press sheet is open, or null. Its text is the EXACT message, and
+   * its role is carried so the sheet's own rule (`messageActionsFor`) decides whether any verb exists.
+   */
+  const [messageMenu, setMessageMenu] = useState<{ key: string; text: string; role: 'user' | 'assistant' | 'other' } | null>(
+    null,
+  );
+
+  /** 0.22.0 T3 — the composer, so "Edit in composer" can RAISE the keyboard on the restored text. */
+  const composerRef = useRef<TextInput>(null);
+
   const header = threadTitle({ param: renamedTitle || paramTitle, loaded: loadedTitle, id: sessionId });
   /**
    * 0.21.0 T2 — what the Rename field starts with. An UNTITLED session (the header falls back to the id)
@@ -406,6 +468,11 @@ export default function ThreadScreen() {
         {
           createSession: (title, childProfile) => backend.createSession(title, childProfile),
           preamble: { seed: seedAproposPreamble },
+          /**
+           * 0.22.0 — the link. ONE entry merged into the document the desk reported (never a
+           * whole-document write), through the same sink the roster's `From this session` uses.
+           */
+          links: createAproposLinkSink(activeUrl, settings.apiKey),
         },
         { title: currentTitle, id: sessionId, profile },
       );
@@ -419,6 +486,13 @@ export default function ThreadScreen() {
       if (!child.seeded) {
         log.warn('ui', `the Apropos draft for ${child.id} was not stored (id not durable yet)`);
       }
+      /**
+       * 0.22.0 — the shared document did NOT take the link. The child exists all the same, so this is
+       * said out loud and not as a refusal. It is an `Alert` rather than the notice card because the
+       * very next statement NAVIGATES: the notice belongs to this screen's state and would be hidden
+       * behind the child's screen the moment it is pushed, which is a warning nobody would ever read.
+       */
+      if (!child.linked) Alert.alert(t.thread.aproposLinkLost);
       router.push({
         pathname: '/thread/[id]',
         params: {
@@ -432,7 +506,7 @@ export default function ThreadScreen() {
     } finally {
       setAproposBusy(false);
     }
-  }, [aproposBusy, backend, currentTitle, profile, router, sessionId]);
+  }, [activeUrl, aproposBusy, backend, currentTitle, profile, router, sessionId, settings.apiKey]);
 
 
   /**
@@ -486,6 +560,18 @@ export default function ThreadScreen() {
       return next;
     });
   }, []);
+
+  /**
+   * 0.22.0 T3 — the long-press sheet's content, resolved ONCE per render.
+   *
+   * `messageSheetFor` answers both halves from one call: the fold state the bubble already paints and
+   * the verbs the sheet offers. The screen therefore cannot offer `Expand` on a bubble it is drawing in
+   * full, and cannot offer any verb at all for a message the user did not write (`role` decides).
+   */
+  const messageSheet = messageMenu
+    ? messageSheetFor({ key: messageMenu.key, text: messageMenu.text, role: messageMenu.role, toggled: expanded })
+    : null;
+  const menuActions = messageSheet?.actions ?? [];
 
   const loadThread = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -1428,47 +1514,76 @@ export default function ThreadScreen() {
 
     const mine = item.role === 'user';
     const other = item.role === 'other';
+    /**
+     * 0.22.0 T3 — an own message folds to a preview when it is long, and the long-press sheet's
+     * Expand/Collapse reverses it. The fold state reuses the thread's existing `expanded` Set (a key in
+     * it means "the reader opened this one"), so there is one memory of what is open, not two.
+     * Nothing else about the bubble changes: the text is the message's own, and Copy never reads the
+     * preview (see the sheet's handler).
+     */
+    const preview = mine
+      ? messagePreviewFor({ key: item.key, text: item.text, toggled: expanded })
+      : { text: item.text, truncated: false, open: true };
+    const body = (
+      <View style={[styles.bubble, mine ? styles.bubbleMine : other ? styles.bubbleOther : styles.bubbleTheirs]}>
+        <Text style={styles.bubbleRole}>{mine ? t.thread.you : t.thread.agent}</Text>
+        <MessageBody text={preview.text} style={styles.bubbleText} />
+        {/* 0.9.0 G — what the message carried: a thumbnail per image, a file card per file, and
+            the caption line the bubble already draws. Tap-to-open needs an in-app viewer, which
+            this release did not build — so the image is shown at full width instead of pretending
+            to open something. */}
+        {item.attachments.length ? (
+          <View style={styles.bubbleAttachments}>
+            {item.attachments.map((attachment, index) =>
+              attachment.kind === 'image' && /^data:image\//i.test(attachment.source) ? (
+                <Image
+                  key={`att-${index}`}
+                  source={{ uri: attachment.source }}
+                  style={styles.bubbleImage}
+                  resizeMode="cover"
+                  accessibilityIgnoresInvertColors
+                  accessibilityLabel={t.thread.attach.imageLabel}
+                />
+              ) : voiceNoteOf([attachment]) ? (
+                /* 0.9.0 H — "receive" as PLAYBACK: an inbound audio file is a voice note bubble. */
+                <VoiceBubble
+                  key={`att-${index}`}
+                  source={voiceNoteOf([attachment])!.source}
+                  label={t.thread.voice.playback(voiceNoteOf([attachment])!.name)}
+                />
+              ) : (
+                <View key={`att-${index}`} style={styles.fileCard}>
+                  <Ionicons name="document-outline" size={16} color={colors.muted} />
+                  <Text style={styles.fileCardText} numberOfLines={2}>
+                    {fileCardLine(attachment)}
+                  </Text>
+                </View>
+              ),
+            )}
+          </View>
+        ) : null}
+        {item.at ? <Text style={styles.bubbleMeta}>{formatTime(item.at)}</Text> : null}
+      </View>
+    );
     return (
       <View style={[styles.bubbleRow, mine ? styles.bubbleRowMine : styles.bubbleRowTheirs]}>
-        <View style={[styles.bubble, mine ? styles.bubbleMine : other ? styles.bubbleOther : styles.bubbleTheirs]}>
-          <Text style={styles.bubbleRole}>{mine ? t.thread.you : t.thread.agent}</Text>
-          <MessageBody text={item.text} style={styles.bubbleText} />
-          {/* 0.9.0 G — what the message carried: a thumbnail per image, a file card per file, and
-              the caption line the bubble already draws. Tap-to-open needs an in-app viewer, which
-              this release did not build — so the image is shown at full width instead of pretending
-              to open something. */}
-          {item.attachments.length ? (
-            <View style={styles.bubbleAttachments}>
-              {item.attachments.map((attachment, index) =>
-                attachment.kind === 'image' && /^data:image\//i.test(attachment.source) ? (
-                  <Image
-                    key={`att-${index}`}
-                    source={{ uri: attachment.source }}
-                    style={styles.bubbleImage}
-                    resizeMode="cover"
-                    accessibilityIgnoresInvertColors
-                    accessibilityLabel={t.thread.attach.imageLabel}
-                  />
-                ) : voiceNoteOf([attachment]) ? (
-                  /* 0.9.0 H — "receive" as PLAYBACK: an inbound audio file is a voice note bubble. */
-                  <VoiceBubble
-                    key={`att-${index}`}
-                    source={voiceNoteOf([attachment])!.source}
-                    label={t.thread.voice.playback(voiceNoteOf([attachment])!.name)}
-                  />
-                ) : (
-                  <View key={`att-${index}`} style={styles.fileCard}>
-                    <Ionicons name="document-outline" size={16} color={colors.muted} />
-                    <Text style={styles.fileCardText} numberOfLines={2}>
-                      {fileCardLine(attachment)}
-                    </Text>
-                  </View>
-                ),
-              )}
-            </View>
-          ) : null}
-          {item.at ? <Text style={styles.bubbleMeta}>{formatTime(item.at)}</Text> : null}
-        </View>
+        {mine ? (
+          /**
+           * 0.22.0 T3 — the OWN bubble is the only one with a long-press menu, and the role test is
+           * made here too (not only in `messageActionsFor`) so the affordance never appears on a
+           * message the user did not write.
+           */
+          <Pressable
+            onLongPress={() => setMessageMenu({ key: item.key, text: item.text, role: item.role })}
+            delayLongPress={350}
+            accessibilityRole="button"
+            accessibilityHint={t.thread.messageOptions.hint}
+          >
+            {body}
+          </Pressable>
+        ) : (
+          body
+        )}
       </View>
     );
   };
@@ -1683,7 +1798,7 @@ export default function ThreadScreen() {
         keyExtractor={(item) => item.key}
         renderItem={renderItem}
         extraData={language}
-        contentContainerStyle={[styles.listContent, sidePad]}
+        contentContainerStyle={[styles.listContent, sidePad, items.length === 0 ? styles.listContentEmpty : null]}
         ListFooterComponent={footer}
         refreshControl={
           <RefreshControl
@@ -1738,7 +1853,33 @@ export default function ThreadScreen() {
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.emptyBody}>{t.loading}</Text>
             </View>
-          ) : status === 'error' ? null : (
+          ) : status === 'error' ? null : showsHero({
+            status,
+            messageCount: messages.length,
+            live: Boolean(live),
+            streaming,
+          }) ? (
+            /**
+             * 0.22.0 T1 — THE NEW-SESSION HERO.
+             *
+             * Pedro, comparing the desk with the phone: *"You see the hero that shows up when the user
+             * starts a new session, showing the name and profile picture? Is it possible to do the same
+             * on Android?"*
+             *
+             * It is drawn ONLY while the thread is empty and quiet: `status === 'ready'` (never over
+             * the loading spinner), `!live && !streaming` (a send sets both before its first await, so
+             * the hero is gone in the same frame the turn starts — no flash after Send), and
+             * `messages.length === 0`. The face is the roster's own resolver (`useAvatars` over the
+             * shared cache), the name is the roster's own label rule, and the model line is the
+             * server's answer already read for the header — nothing here is invented.
+             */
+            <View style={styles.hero}>
+              <Avatar name={profile || 'default'} label={profileLabel || profile} source={heroSource} size={HERO_AVATAR_SIZE} />
+              {profileLabel || profile ? <Text style={styles.heroName}>{profileLabel || profile}</Text> : null}
+              {liveInfo.model ? <Text style={styles.heroModel}>{subtitleOf(liveInfo.model, liveInfo.effort)}</Text> : null}
+              <Text style={styles.heroPrompt}>{t.thread.hero.prompt}</Text>
+            </View>
+          ) : live || streaming ? null : (
             <View style={styles.centered}>
               <Text style={styles.emptyBody}>{t.thread.emptyThread}</Text>
             </View>
@@ -1882,6 +2023,7 @@ export default function ThreadScreen() {
           <Ionicons name="attach" size={22} color={colors.muted} />
         </Pressable>
         <TextInput
+          ref={composerRef}
           value={draft}
           onChangeText={(value) => {
             draftRef.current = value;
@@ -1994,6 +2136,48 @@ export default function ThreadScreen() {
         }}
       />
 
+      {/* ── 0.22.0 T3: the OWN bubble's long-press sheet ──────────────────────────────────────────
+             The desktop's own-bubble bar is Copy · Edit · Expand, and this is that inventory on a
+             phone. Two deliberate differences, both said out loud in `src/logic/messageActions.ts`:
+             `edit` puts the EXACT text back in the composer (there is no `message.edit` RPC, so nothing
+             is rewritten, truncated or re-run behind the user's back), and reactions are absent because
+             they are desktop-local and never sync. `entries` is empty for any role but the user's, and
+             the sheet is only opened by an own bubble in the first place. ── */}
+      <ActionSheet
+        visible={Boolean(messageMenu) && menuActions.length > 0}
+        title={t.thread.messageOptions.title}
+        entries={menuActions.map((action) => ({ key: action.key, label: action.label, icon: action.icon }))}
+        labelOf={(key: string) => t.thread.messageOptions[key as 'copy' | 'expand' | 'collapse' | 'edit'] ?? key}
+        onClose={() => setMessageMenu(null)}
+        onPick={(key: string) => {
+          const target = messageMenu;
+          setMessageMenu(null);
+          if (!target) return;
+          if (key === 'copy') {
+            // The message's EXACT text — never the preview, and never a tidied version of it.
+            void Clipboard.setStringAsync(clipboardTextFor(target)).then(() => setNotice(t.thread.messageOptions.copied));
+            return;
+          }
+          if (key === 'toggle') {
+            toggle(target.key);
+            return;
+          }
+          if (key === 'edit') {
+            /**
+             * 0.22.0 T3 — "Edit in composer", and it is labelled as exactly that. The text goes into
+             * the field (and into the draft store, so it survives leaving the screen) with the caret
+             * raised; the user changes what they want and sends a NEW turn. The stored message is
+             * never touched — the gateway has no method for that.
+             */
+            draftRef.current = target.text;
+            setDraft(target.text);
+            void draftStore.note(sessionId, target.text);
+            setNotice(t.thread.messageOptions.edited);
+            setTimeout(() => composerRef.current?.focus(), 250);
+          }
+        }}
+      />
+
       {/* The camera, in place: taken picture is staged, never sent on its own. */}
       <Modal visible={cameraOpen} animationType="slide" onRequestClose={() => setCameraOpen(false)}>
         <View style={styles.cameraWrap}>
@@ -2102,6 +2286,12 @@ const makeStyles = (scale: TextScaleStep) =>
    * without breaking the folded runs, so the brief's fallback (12) was not needed.
    */
   listContent: { padding: space.md, gap: space.lg },
+  /**
+   * 0.22.0 T1 — an EMPTY list only: the content container takes the whole viewport so the hero can sit
+   * in the middle of it. Applied conditionally (`items.length === 0`), so a populated thread's layout is
+   * byte-identical to 0.21.2's — this release does not move the conversation.
+   */
+  listContentEmpty: { flexGrow: 1, justifyContent: 'center' },
   bubbleRow: { flexDirection: 'row' },
   bubbleRowMine: { justifyContent: 'flex-end' },
   bubbleRowTheirs: { justifyContent: 'flex-start' },
@@ -2212,6 +2402,16 @@ const makeStyles = (scale: TextScaleStep) =>
   stopButton: { backgroundColor: colors.red },
   centered: { alignItems: 'center', gap: space.sm, padding: space.xl },
   emptyBody: { color: colors.muted, fontSize: scalePx(scale, font.body), textAlign: 'center' },
+  /**
+   * 0.22.0 T1 — the empty thread's hero. A tall, centred block so a new session opens on the profile
+   * rather than on a line of grey text: the face, the name, `model · effort` when the server has
+   * answered, and one line of invitation. Every size goes through `scalePx`, like the rest of this
+   * sheet — no frozen `fontSize:` (the 0.20.0 rule).
+   */
+  hero: { minHeight: 320, alignItems: 'center', justifyContent: 'center', gap: space.sm, paddingHorizontal: space.xl },
+  heroName: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', textAlign: 'center' },
+  heroModel: { color: colors.muted, fontSize: scalePx(scale, font.small), textAlign: 'center' },
+  heroPrompt: { color: colors.muted, fontSize: scalePx(scale, font.body), textAlign: 'center', marginTop: space.xs },
   noticeCard: {
     margin: space.md,
     marginBottom: 0,

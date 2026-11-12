@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import type { MessageHit, ProfileInfo } from '../api/backend';
@@ -27,12 +27,19 @@ import { log } from '../logging';
 import { t, useLanguage } from '../i18n';
 import { applyShared, sharedFromPrefs, useUiSync } from '../sync/useUiSync';
 import { usePreferencesSync } from '../sync/usePreferencesSync';
-import { SYNC_KEYS } from '../sync/uiSync';
+// 0.22.0 — ENTRY_WISE_KEYS is the one key the sync adopts but never pushes from a prefs edit
+// (`writeAproposLink` is its only writer).
+import { ENTRY_WISE_KEYS, SYNC_KEYS } from '../sync/uiSync';
 // 0.18.0 — the composer's drafts: a module-level device store, because the THREAD owns the text and the
 // ROSTER owns the sync instance that shares it (`src/drafts.ts`).
 import { draftStore } from '../drafts';
 import { DRAFTS_SYNC_KEY } from '../logic/drafts';
 import { useAvatars } from '../Avatar';
+// 0.22.0 — the roster's `Apropos ▸ From this session` rides the thread's own action, not a copy of it.
+import { startAproposChild } from '../apropos';
+import { createAproposLinkSink } from '../aproposLink';
+import { seedAproposPreamble } from '../aproposSeed';
+import { APROPOS_SYNC_KEY } from '../logic/aproposMarks';
 import {
   EMPTY_COLOURS,
   anySessionType,
@@ -276,6 +283,13 @@ export function useRoster() {
       const before = sharedFromPrefs(current);
       const after = sharedFromPrefs(next);
       for (const key of SYNC_KEYS) {
+        /**
+         * 0.22.0 — `apropos-v1` is not pushed from a prefs change at all. Writing it is a separate
+         * action (`writeAproposLink`, one entry, read first), and adopting the desk's document is not
+         * authorship of it. Skipping it here means no future preference edit can schedule a
+         * whole-document PUT of the links.
+         */
+        if (ENTRY_WISE_KEYS.has(key)) continue;
         if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) sync.current?.noteLocal(key, after[key]);
       }
       return next;
@@ -681,6 +695,60 @@ export function useRoster() {
   );
 
   /**
+   * 0.22.0 — `Apropos ▸ From this session`, from the roster.
+   *
+   * Pedro asked for the thread's hero/◆ behaviour reachable from a session row. This is the SAME action,
+   * not a second one: `startAproposChild` mints the child through `backend.createSession`, holds the
+   * reference in the preamble store for the first send, and records the link through the one entry-wise
+   * sink (`src/aproposLink.ts` → `writeAproposLink`). This hook only supplies the roster's own two
+   * effects — the notice channel and opening the child.
+   *
+   * `linked: false` is reported, never swallowed: the child exists on the gateway either way, and the
+   * one consequence (no ↳ on the desktop) is exactly what the user would otherwise have to discover.
+   */
+  const aproposBusy = useRef(false);
+  const aproposSession = useCallback(
+    async (profileName: string, id: string, title: string) => {
+      if (aproposBusy.current) return;
+      aproposBusy.current = true;
+      try {
+        const child = await startAproposChild(
+          {
+            createSession: (childTitle, childProfile) => backend.createSession(childTitle, childProfile),
+            preamble: { seed: seedAproposPreamble },
+            links: createAproposLinkSink(activeUrl || settings.baseUrl, settings.apiKey, {
+              // Adopt the document the server now holds, so this phone draws its own mark at once.
+              onWritten: (document) =>
+                setPrefs((current) => {
+                  const next = applyShared(current, APROPOS_SYNC_KEY, document);
+                  void saveRosterPrefs(next);
+                  return next;
+                }),
+            }),
+          },
+          { title, id, profile: profileName },
+        );
+        if (!child) {
+          setNotice(t.thread.aproposFailed);
+          return;
+        }
+        /**
+         * 0.22.0 — reported far enough in advance that it is READ: this hook's next statement opens
+         * the child, so the roster's notice card would be behind a pushed screen in the same tick.
+         */
+        if (!child.linked) Alert.alert(t.roster.menu.aproposLinkLost);
+        await loadAll({ silent: true });
+        openSession(profileName, child.id, child.title);
+      } catch (error) {
+        setNotice(normalizeError(error).message);
+      } finally {
+        aproposBusy.current = false;
+      }
+    },
+    [activeUrl, backend, loadAll, openSession, settings.apiKey, settings.baseUrl],
+  );
+
+  /**
    * 0.7.0's "New profile": POST /api/profiles, then refresh the roster so the new face appears.
    *
    * A refusal is NOT swallowed: the error is remembered (`profileRefusal`) and the "+" renders the
@@ -988,6 +1056,8 @@ export function useRoster() {
     toggleProfile,
     refresh,
     createSession,
+    /** 0.22.0 — `Apropos ▸ From this session`, the thread's own action from a roster row. */
+    aproposSession,
     createProfile,
     profileRefusal,
     renameSession,

@@ -106,10 +106,11 @@ export type BatchVerb = 'selectAll' | 'clear' | 'apropos' | 'close' | 'archive' 
 /**
  * Every verb the desktop's bar carries, in its order (`SelectBar`, `plugin.js:6460-6508`).
  *
- * `apropos` is present and DISABLED with the reason, exactly as the session menu's Apropos entry is:
- * the dashboard publishes no `apropos.*` method, so a bar button that looked live would be the one
- * thing this repo forbids. `close` is `Session ▸ Close` (the session, not the bar) — the phone has no
- * `session.close` wiring yet, so it carries its reason too.
+ * `apropos` is present and DISABLED with the reason, exactly as the session menu's GROUP entry is: a
+ * child started from a whole SELECTION needs a group-scoped reference the phone does not build (0.22.0
+ * enabled the single-session verb, `Apropos ▸ From this session`, on the same seam the thread's ◆ uses).
+ * `close` is `Session ▸ Close` (the session, not the bar) — the phone has no `session.close` wiring yet,
+ * so it carries its reason too.
  */
 export function barVerbs(): { key: BatchVerb; labelKey: string; icon: string; disabled?: boolean; reason?: string }[] {
   return [
@@ -120,7 +121,7 @@ export function barVerbs(): { key: BatchVerb; labelKey: string; icon: string; di
       labelKey: 'apropos',
       icon: 'sparkles-outline',
       disabled: true,
-      reason: 'The gateway has no Apropos method; a topic group cannot be created from here.',
+      reason: 'A child started from a whole selection is not built on the phone yet; start one from a single session.',
     },
     {
       key: 'close',

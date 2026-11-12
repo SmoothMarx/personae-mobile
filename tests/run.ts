@@ -424,8 +424,12 @@ import {
 import { showsConnectionBanner, CONNECTION_STRIP_ALWAYS } from '../src/roster/banner';
 import { horizontalInset, isShortViewport, screenInsets } from '../src/insets';
 import { sheetHeightFraction, sheetMaxHeight } from '../src/roster/sheet';
-import { linksFor, markFor, normalizeApropos } from '../src/logic/aproposMarks';
-import { READ_ONLY_KEYS, WRITABLE_KEYS } from '../src/sync/uiSync';
+import { aproposLinkForChild, linksFor, markFor, mergeAproposLink, normalizeApropos } from '../src/logic/aproposMarks';
+import { clipboardTextFor, collapseOwnText, messageActionsFor, messagePreviewFor, messageSheetFor, OWN_PREVIEW_MAX_LINES, PREVIEW_ELLIPSIS } from '../src/logic/messageActions';
+import { showsHero } from '../src/logic/threadHero';
+import { writeAproposLink } from '../src/sync/uiSync';
+import { createAproposLinkSink } from '../src/aproposLink';
+import { DOCUMENT_KEYS, ENTRY_WISE_KEYS, READ_ONLY_KEYS, WRITABLE_KEYS } from '../src/sync/uiSync';
 import { SEARCH_BAR, searchBarMetrics } from '../src/roster/geometry';
 import {
   DEVICE_LOCAL_SETTING_IDS,
@@ -2113,6 +2117,12 @@ test('p7: the ring buffer is capped and the document carries the context', () =>
 // ─────────────────────────────────────────────────────────── client ──
 const KEY = 'test-key-123';
 const BAD_URL_PORT = 8799;
+/**
+ * The mock gateway's port. Overridable because dev boxes routinely have something else on 8791, and a
+ * foreign listener makes the whole suite fail before its first check. Default is unchanged.
+ */
+const MOCK_PORT = Number(process.env.PERSONAE_MOCK_PORT ?? 8791);
+const MOCK_BASE = `http://127.0.0.1:${MOCK_PORT}`;
 
 function settingsFor(url: string, overrides: Partial<Settings> = {}): Settings {
   return { ...DEFAULT_SETTINGS, baseUrl: url, apiKey: KEY, profiles: [], model: '', routes: [], ...overrides };
@@ -2131,7 +2141,7 @@ function turnCalls(mock: { rpcCalls: { method: string; params: Record<string, un
 }
 
 async function main(): Promise<void> {
-  const gateway = createMockGateway({ port: 8791, key: KEY, profileKey: 'profile-key-9', servedProfiles: ['cora'] });
+  const gateway = createMockGateway({ port: MOCK_PORT, key: KEY, profileKey: 'profile-key-9', servedProfiles: ['cora'] });
   await gateway.listen();
   const api = createApi(settingsFor(gateway.url), { transport: nodeTransport });
 
@@ -2653,11 +2663,11 @@ async function main(): Promise<void> {
     __resetStoreProbe();
     const settings: Settings = {
       ...DEFAULT_SETTINGS,
-      baseUrl: 'http://127.0.0.1:8791',
+      baseUrl: MOCK_BASE,
       apiKey: 'k-1',
       profiles: ['cora'],
       model: 'm',
-      routes: [{ role: 'lan', priority: 0, url: 'http://127.0.0.1:8791', insecure: false }],
+      routes: [{ role: 'lan', priority: 0, url: MOCK_BASE, insecure: false }],
     };
 
     await saveSettings(settings);
@@ -4759,7 +4769,14 @@ async function main(): Promise<void> {
       return list.flatMap((entry) => (entry.children?.length ? walk(entry.children) : [entry]));
     })(entries);
     const off = leaves.filter((entry) => entry.disabled);
-    assert.equal(off.length, 6, 'exactly the six the phone cannot do');
+    /**
+     * 0.22.0 — FIVE, not six: `apropos-session` (`From this session`) is implemented now, through the
+     * same `startAproposChild` seam the thread's ◆ uses, so its "the gateway has no Apropos method"
+     * reason is gone with the gap it described. What remains disabled is what genuinely cannot run:
+     * the two window-manager verbs, export, the GROUP-scoped Apropos child, and Project.
+     */
+    assert.equal(off.length, 5, 'exactly the five the phone cannot do');
+    assert.ok(!off.some((entry) => entry.key === 'apropos-session'), 'From this session is no longer a promise');
     for (const entry of off) {
       assert.ok(entry.reason && entry.reason.split(' ').length >= 5, `${entry.key} must explain itself in a sentence`);
     }
@@ -7730,8 +7747,10 @@ async function main(): Promise<void> {
   test('0.12.0 T1: the four text sites go through MessageBody, and the LIVE reasoning body keeps its clamp', () => {
     const src = threadSource();
     assert.match(src, /import \{ MessageBody \} from '\.\.\/\.\.\/src\/MessageBody'/, 'the renderer is imported');
-    // H1: the sealed bubble — the main site.
-    assert.match(src, /<MessageBody text=\{item\.text\} style=\{styles\.bubbleText\} \/>/);
+    // H1: the sealed bubble — the main site. 0.22.0 T3 gives an OWN message a preview when it is long;
+    // the body is still painted by MessageBody and nothing else, which is what this line claims.
+    assert.match(src, /<MessageBody text=\{preview\.text\} style=\{styles\.bubbleText\} \/>/);
+    assert.match(src, /messagePreviewFor\(\{ key: item\.key, text: item\.text, toggled: expanded \}\)/, 'the preview is the pure helper, from the message’s own text');
     // H1: the sealed reasoning body, inside the collapsible card. 0.19.0 T2 folded the tools and the
     // reasoning cards behind ONE summary row, so the ternary now spells out the tools branch too — the
     // claim this line makes is unchanged: the body is drawn only while the card is open.
@@ -9434,8 +9453,9 @@ async function main(): Promise<void> {
 //
 // `session-groups-v1` has always been synced and drawn; what never crossed the wire was `apropos-v1`,
 // so a session generated on the desktop looked like any other on the phone and a member of an Apropos
-// group lost its diamond. The phone ADOPTS this document — it cannot author one (no `apropos.*` RPC) —
-// so the read-only half is as important as the decode.
+// group lost its diamond. The phone ADOPTS this document — and since 0.22.0 it also authors exactly one
+// ENTRY per child it starts, through a read-merge-write (`writeAproposLink`), never a whole-document
+// push. Both halves are pinned below.
 {
   const raw = {
     default: {
@@ -9472,11 +9492,25 @@ async function main(): Promise<void> {
       'no group, no diamond');
   });
 
-  test('0.15.0 A4: the phone never WRITES apropos — adoption is not authorship', () => {
-    assert.ok(READ_ONLY_KEYS.has('apropos-v1'), 'apropos is adopt-only');
-    assert.ok(!WRITABLE_KEYS.includes('apropos-v1' as never), 'and it is absent from the writable set');
+  /**
+   * 0.22.0 — SUPERSEDES 0.15.0's "the phone never WRITES apropos".
+   *
+   * The phone can start an Apropos child now, so a blanket read-only rule would leave every phone-made
+   * child unmarked on the desktop. What replaced it is narrower, not looser: the key is ENTRY-WISE.
+   * This check pins both halves — the generic whole-document path still refuses it, and the one
+   * entry-wise writer keeps a foreign entry intact (that part lives in the 0.22.0 checks below).
+   */
+  test('0.22.0 T2b: apropos-v1 is ENTRY-WISE — the whole-document path still refuses it', () => {
+    assert.equal(ENTRY_WISE_KEYS.has('apropos-v1'), true, 'apropos is written entry-wise');
+    assert.equal(READ_ONLY_KEYS.has('apropos-v1'), false, 'and is no longer adopt-only');
+    assert.equal(WRITABLE_KEYS.includes('apropos-v1' as never), true, 'the phone may write it');
+    assert.equal(DOCUMENT_KEYS.includes('apropos-v1' as never), false, 'but NEVER as a whole document');
+    // `buildPut` refuses it even when the dirty set says otherwise — belt and braces, exactly as before.
     const meta = { ...EMPTY_META, dirty: { 'apropos-v1': { default: {} } } } as any;
-    assert.equal(buildPut(meta), null, 'a dirty read-only key never reaches the wire');
+    assert.equal(buildPut(meta), null, 'a dirty entry-wise key never reaches the wire as a document');
+    // MUTATION: move 'apropos-v1' back into READ_ONLY_KEYS → the second assertion goes red (and the
+    // writeAproposLink checks below lose their subject). Drop ENTRY_WISE_KEYS from buildPut's guard AND
+    // from DOCUMENT_KEYS' filter → the last assertion goes red.
   });
 }
 
@@ -10788,7 +10822,8 @@ async function main(): Promise<void> {
     assert.equal(READ_ONLY_KEYS.has('session-order-v1'), true, 'the order is adopt-only');
     assert.equal(WRITABLE_KEYS.includes('session-order-v1'), false, 'so it is not a writable key');
     assert.equal(WRITABLE_KEYS.includes('drafts-v1'), true, 'drafts are READ+WRITE');
-    assert.equal(READ_ONLY_KEYS.has('apropos-v1'), true, 'and 0.15.0`s read-only key still is');
+    assert.equal(READ_ONLY_KEYS.has('apropos-v1'), false, 'apropos is not adopt-only any more — it is ENTRY-WISE');
+    assert.equal(ENTRY_WISE_KEYS.has('apropos-v1'), true, 'and that is a narrower rule than free writing');
 
     // `buildPut` refuses it even when the dirty set says otherwise — the belt-and-braces rule.
     const meta: SyncMeta = { ...EMPTY_META, dirty: { 'session-order-v1': { cora: ['s2', 's1'] } } };
@@ -11509,10 +11544,15 @@ async function main(): Promise<void> {
     assert.match(src, /accessibilityState=\{\{ expanded: open \}\}/, 'the state is announced, not implied');
     assert.match(src, /name=\{open \? 'chevron-up' : 'chevron-down'\}/, 'and drawn');
 
-    // the conversation is untouched — no fold on the bubble branch at all
+    // the conversation is never MACHINERY-folded, and only an own message can be preview-folded.
+    // 0.22.0 T3 changed the second half: a long OWN message shows a preview (the desktop's own
+    // behaviour, and the precondition for its Expand verb), so the claim is now "no `isExpanded` on a
+    // bubble, and the fold is the own-message helper, gated on `mine`".
     const bubble = src.slice(src.indexOf("const mine = item.role === 'user';"), src.indexOf('const liveReasoningOpen'));
-    assert.ok(!bubble.includes('isExpanded'), 'a conversation bubble is never folded');
-    assert.match(bubble, /<MessageBody text=\{item\.text\} style=\{styles\.bubbleText\} \/>/, 'and is drawn exactly as before');
+    assert.ok(!bubble.includes('isExpanded'), 'a conversation bubble never shares the machinery fold rule');
+    assert.match(bubble, /const preview = mine\s*\?\s*messagePreviewFor/, 'the preview is the OWN-message helper, and only for `mine`');
+    assert.match(bubble, /: \{ text: item\.text, truncated: false, open: true \}/, 'every other role is painted whole');
+    assert.match(bubble, /<MessageBody text=\{preview\.text\} style=\{styles\.bubbleText\} \/>/, 'and is drawn through the same body renderer');
 
     // the live tail: fixed keys (a delta must not look like a new item), gated bodies, in-progress mark
     assert.match(src, /const LIVE_REASONING_KEY = 'live-reasoning'/);
@@ -12036,6 +12076,376 @@ async function main(): Promise<void> {
       resetAproposPreambleCache();
     }
   });
+
+// ══════════════════════════════════════════════════════════════════════════════ 0.22.0 ──
+//
+// Three features, each pinned where it can go red without a phone: the hero's CONDITION, the link's
+// MERGE and its refusal to write blind, and the own-bubble sheet's ROLE gate and exact Copy.
+
+{
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
+  const codeOnly = (raw: string) =>
+    raw
+      .split('\n')
+      .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
+      .join('\n');
+
+  // ── T1: the hero ──
+  test('0.22.0 T1: the hero shows on an EMPTY, quiet, ready thread and on nothing else', () => {
+    const base = { status: 'ready' as const, messageCount: 0, live: false, streaming: false };
+    assert.equal(showsHero(base), true, 'a ready thread with no messages is the hero’s screen');
+    // Every single input, alone, takes it away — this is the "not otherwise" half.
+    assert.equal(showsHero({ ...base, status: 'loading' }), false, 'never over the loading spinner');
+    assert.equal(showsHero({ ...base, status: 'error' }), false, 'never over a failed read');
+    assert.equal(showsHero({ ...base, messageCount: 1 }), false, 'the first message ends it');
+    assert.equal(showsHero({ ...base, live: true }), false, 'a live turn ends it');
+    assert.equal(showsHero({ ...base, streaming: true }), false, 'and a turn in flight ends it');
+    assert.equal(showsHero({ ...base, messageCount: 3, live: true, streaming: true }), false);
+
+    // The screen asks the RULE, and draws the profile's face/name/model through the existing paths.
+    const thread = read(join('app', 'thread', '[id].tsx'));
+    assert.match(thread, /showsHero\(\{/, 'the render tree asks the pure rule');
+    assert.match(thread, /messageCount: messages\.length/, 'with the thread’s own message count');
+    assert.match(thread, /useAvatars\(heroSubjects, heroAvatarLoader\)/, 'the picture comes from the shared avatar cache');
+    assert.match(thread, /backend\.avatar\(name\)/, 'whose loader is the roster’s own fetch');
+    assert.match(thread, /<Avatar name=\{profile \|\| 'default'\}[^>]*size=\{HERO_AVATAR_SIZE\}/, 'and is drawn by the one Avatar component, at hero size');
+    assert.match(thread, /labelFor\(prefs, profile, profile\)/, 'the name is the roster’s own label rule');
+    assert.match(thread, /subtitleOf\(liveInfo\.model, liveInfo\.effort\)/, 'the model line is the server’s answer, not an invention');
+    // The 0.20.0 text scale: the hero's sizes come from the step, never a frozen number.
+    const heroRules = ['heroName', 'heroModel', 'heroPrompt'].map((rule) => {
+      const block = new RegExp(`${rule}: \\{([^}]*)\\}`).exec(thread);
+      assert.ok(block, `${rule} is still a style rule`);
+      return block![1];
+    });
+    for (const [index, block] of heroRules.entries()) {
+      assert.match(block, /fontSize: scalePx\(scale,/, `hero rule ${index} is scaled`);
+      assert.ok(!/fontSize: \d/.test(block), `hero rule ${index} has no frozen fontSize`);
+    }
+    // MUTATION: drop `!state.live` from `showsHero` → the live case goes red. Change `=== 0` to `< 2`
+    // → the one-message case goes red. Replace `HERO_AVATAR_SIZE` with a literal in the style block →
+    // the scaled-size assertion goes red. Point the hero at `backend.profiles()` instead of
+    // `useAvatars` → the two avatar assertions go red.
+  });
+
+  test('0.22.0 T1: the hero and its prompt exist in BOTH languages and are translated', () => {
+    const en = stringsFor('en').thread.hero;
+    const pt = stringsFor('pt').thread.hero;
+    assert.ok(en.prompt.trim().length > 0 && pt.prompt.trim().length > 0, 'both tables have a prompt');
+    assert.notEqual(en.prompt, pt.prompt, 'and it is translated, not copied');
+    // MUTATION: copy the EN block into PT → the notEqual goes red (and the tables are typed, so a
+    // missing key fails typecheck first).
+  });
+
+  // ── T2a: the roster door, on the same seam ──
+  test('0.22.0 T2a: `From this session` is enabled and rides the SAME seam the thread’s ◆ uses', async () => {
+    const entries = sessionMenuEntries({ title: 'S', colour: null });
+    const verb = leafKeys(entries).includes('apropos-session');
+    assert.equal(verb, true, 'the verb is in the inventory');
+    const flat: typeof entries = (function walk(list: typeof entries): typeof entries {
+      return list.flatMap((entry) => (entry.children?.length ? walk(entry.children) : [entry]));
+    })(entries);
+    const session = flat.find((entry) => entry.key === 'apropos-session')!;
+    assert.equal(session.disabled ?? false, false, 'and it is USABLE — no leftover "the gateway has no Apropos method"');
+    const group = flat.find((entry) => entry.key === 'apropos-group')!;
+    assert.equal(group.disabled, true, 'the GROUP verb stays disabled');
+    assert.doesNotMatch(group.reason ?? '', /gateway has no Apropos method/i, 'with a reason that is still TRUE');
+
+    // The roster and the thread both call `startAproposChild` — one implementation, one title rule.
+    const roster = read(join('src', 'roster', 'useRoster.ts'));
+    const thread = read(join('app', 'thread', '[id].tsx'));
+    for (const [name, src] of [['the roster', roster], ['the thread', thread]] as const) {
+      assert.match(src, /startAproposChild\(/, `${name} uses the seam`);
+      assert.match(src, /seedAproposPreamble/, `${name} uses the preamble store`);
+      assert.match(src, /createAproposLinkSink\(/, `${name} records the link through the one sink`);
+    }
+    // The title convention lives in exactly one place.
+    assert.equal((roster.match(/aproposChildTitle/g) ?? []).length, 0, 'the roster does not re-derive the title');
+    assert.equal((thread.match(/aproposChildTitle/g) ?? []).length, 0, 'nor does the thread');
+    // The menu pick reaches the hook.
+    const screen = read(join('app', 'index.tsx'));
+    assert.match(screen, /case 'apropos-session'/, 'the menu pick is handled');
+    assert.match(screen, /roster\.aproposSession\(parent\.profile, parent\.id, parent\.title\)/, 'through the roster’s own action');
+
+    // And behaviourally: the seam creates, titles, holds the reference and reports the link.
+    const calls: { title: string; profile: string }[] = [];
+    const linkInputs: unknown[] = [];
+    const outcome = await startAproposChild(
+      {
+        createSession: async (title, profile) => {
+          calls.push({ title, profile });
+          return { id: 'kid-9', title };
+        },
+        preamble: { seed: async () => true },
+        links: {
+          record: async (entry) => {
+            linkInputs.push(entry);
+            return true;
+          },
+        },
+      },
+      { title: 'Plano de ontem', id: 'parent-9', profile: 'host' },
+    );
+    assert.deepEqual(calls, [{ title: 'Apropos: Plano de ontem', profile: 'host' }], 'one create, the one title convention');
+    assert.deepEqual(linkInputs, [
+      { profile: 'host', childId: 'kid-9', at: (linkInputs[0] as { at: number }).at, title: 'Plano de ontem', parentId: 'parent-9' },
+    ], 'the link names the child, its profile, its label and the session it came from');
+    assert.equal(outcome!.seeded, true);
+    assert.equal(outcome!.linked, true);
+    // A link that cannot be written never turns the create into a failure.
+    const unlinked = await startAproposChild(
+      {
+        createSession: async (title) => ({ id: 'kid-10', title }),
+        preamble: { seed: async () => true },
+        links: { record: async () => false },
+      },
+      { title: 'T', id: 'parent-9', profile: 'host' },
+    );
+    assert.equal(unlinked!.linked, false, 'linked:false is reported');
+    assert.equal(unlinked!.id, 'kid-10', 'and the child still exists');
+    // MUTATION: put the verb back to `disabled: true` → the first usable assertion goes red. Call
+    // `aproposChildTitle` in useRoster instead of the seam → the single-title assertion goes red.
+    // Drop `links` from the roster's deps → the sink assertion goes red.
+  });
+
+  // ── T2b: the entry-wise write ──
+  const desktopDoc = {
+    default: {
+      'kid-desktop': { at: 1700000000000, kind: 'group', label: 'Testing Apropos', parent: '', groupId: 'sg-1' },
+    },
+    other: { 'kid-other': { at: 1700000001000, kind: 'session', label: 'Elsewhere', parent: 'root-1' } },
+    /** A shape this build does not understand must survive untouched too. */
+    future: { 'kid-future': { at: 1, kind: 'session', label: 'x', parent: 'root-2', extraField: { deep: [1, 2] } } },
+  };
+
+  /** The documents these checks build are plain JSON trees; one alias keeps the casts honest. */
+  type Doc = Record<string, Record<string, Record<string, unknown>>>;
+
+  test('0.22.0 T2b: the merge adds ONE entry and leaves every foreign entry byte-identical', () => {
+    const write = aproposLinkForChild({ profile: 'default', childId: 'kid-phone', at: 1790000000000, title: 'Plano', parentId: 'parent-1' })!;
+    assert.ok(write, 'a session child with a parent is addressable');
+    const merged = mergeAproposLink(desktopDoc, write) as Doc;
+    // The new entry, exactly as the desktop's shape says.
+    assert.deepEqual(merged.default['kid-phone'], { at: 1790000000000, kind: 'session', label: 'Plano', parent: 'parent-1' });
+    // Everything else, verbatim.
+    assert.deepEqual(merged.default['kid-desktop'], desktopDoc.default['kid-desktop'], 'the desktop’s own child is untouched');
+    assert.deepEqual(merged.other, desktopDoc.other, 'another profile is untouched');
+    assert.deepEqual(merged.future, desktopDoc.future, 'an unknown shape is carried through as it was');
+    // The input is not mutated (the sync may be holding it).
+    assert.equal((desktopDoc as Doc).default['kid-phone'], undefined, 'the document passed in is not changed');
+    // Round-trip through the DECODER the roster draws from: both children get their ↳.
+    const model = normalizeApropos(merged);
+    const links = linksFor(model, 'default');
+    assert.equal(markFor({ sessionId: 'kid-phone', groupId: '', aproposGroup: false, links }), '↳', 'the phone’s child is marked');
+    assert.equal(markFor({ sessionId: 'kid-desktop', groupId: 'sg-1', aproposGroup: true, links }), '↳', 'and the desktop’s still is');
+    assert.equal(links['kid-phone'].parent, 'parent-1', 'the decoder reads the parent back');
+    // Re-writing the SAME child is a retry, not a duplicate.
+    const again = mergeAproposLink(merged, { ...write, at: 1790000000001, label: 'Plano B' }) as Doc;
+    assert.equal(Object.keys(again.default).length, Object.keys(merged.default).length, 'one slot per child');
+    assert.equal((again.default['kid-phone'] as { label: string }).label, 'Plano B', 'the newest write wins its own slot');
+    // Nothing addressable ⇒ nothing to write.
+    assert.equal(aproposLinkForChild({ profile: 'default', childId: 'kid', at: 1, parentId: '' }), null, 'no parent, no link');
+    assert.equal(aproposLinkForChild({ profile: '', childId: 'kid', at: 1, parentId: 'p' }), null, 'no profile, no link');
+    // MUTATION: make `mergeAproposLink` return `{ [write.profile]: { [write.childId]: entry } }` (a whole
+    // document) → the three "untouched" assertions go red. Mutate `current` instead of copying → the
+    // "the document passed in is not changed" assertion goes red.
+  });
+
+  test('0.22.0 T2b: the write READS first and refuses when it cannot see the document', async () => {
+    const write = aproposLinkForChild({ profile: 'default', childId: 'kid-phone', at: 1790000000000, title: 'Plano', parentId: 'parent-1' })!;
+    const puts: PutBody[] = [];
+    let gets = 0;
+    const readable = {
+      get: async () => {
+        gets += 1;
+        return { keys: { 'apropos-v1': { value: desktopDoc, rev: 7 } } };
+      },
+      put: async (body: PutBody) => {
+        puts.push(body);
+        return { keys: {} };
+      },
+    };
+    const ok = await writeAproposLink(readable as never, write);
+    assert.equal(ok.written, true);
+    assert.equal(gets, 1, 'the document was READ before any write');
+    assert.equal(puts.length, 1, 'POSITIVE CONTROL: the same spy does see the write');
+    const sent = puts[0];
+    assert.deepEqual(Object.keys(sent.keys), ['apropos-v1'], 'one key, entry-wise');
+    assert.deepEqual(sent.tombstones, [], 'never a tombstone — nothing is being removed');
+    assert.equal(sent.keys['apropos-v1'].rev, 8, 'the rev is the one that was read, plus one');
+    const sentValue = sent.keys['apropos-v1'].value as Doc;
+    assert.deepEqual(sentValue.default['kid-desktop'], desktopDoc.default['kid-desktop'], 'the desktop’s entry survives the PUT');
+    assert.deepEqual(sentValue.other, desktopDoc.other, 'and so does the other profile');
+    assert.deepEqual(sentValue.default['kid-phone'], { at: 1790000000000, kind: 'session', label: 'Plano', parent: 'parent-1' });
+
+    // ── the refusals: each one writes NOTHING ──
+    const blind: { name: string; remote: unknown; reason: string }[] = [
+      {
+        name: 'the GET throws',
+        reason: 'unreadable',
+        remote: { get: async () => { throw new Error('offline'); }, put: async () => { throw new Error('must not be called'); } },
+      },
+      {
+        name: 'the view enumerates no keys at all',
+        reason: 'unreadable',
+        remote: { get: async () => ({}), put: async () => { throw new Error('must not be called'); } },
+      },
+      {
+        name: 'the slot has no value',
+        reason: 'unreadable',
+        remote: { get: async () => ({ keys: { 'apropos-v1': { rev: 3 } } }), put: async () => { throw new Error('must not be called'); } },
+      },
+      {
+        name: 'the value is not an object',
+        reason: 'unreadable',
+        remote: { get: async () => ({ keys: { 'apropos-v1': { value: 'nonsense' as never, rev: 3 } } }), put: async () => { throw new Error('must not be called'); } },
+      },
+      {
+        name: 'this profile’s slice is not an object',
+        reason: 'unreadable',
+        remote: { get: async () => ({ keys: { 'apropos-v1': { value: { default: ['not', 'an', 'object'] } as never, rev: 3 } } }), put: async () => { throw new Error('must not be called'); } },
+      },
+      {
+        name: 'the route does not exist',
+        reason: 'unsupported',
+        remote: { get: async () => null, put: async () => { throw new Error('must not be called'); } },
+      },
+    ];
+    let putCalls = 0;
+    for (const item of blind) {
+      const remote = item.remote as { get(): Promise<unknown>; put(): Promise<never> };
+      const result = await writeAproposLink(
+        {
+          get: remote.get as never,
+          put: async (body: PutBody) => {
+            putCalls += 1;
+            return remote.put() as never;
+          },
+        } as never,
+        write,
+      );
+      assert.equal(result.written, false, `${item.name}: refused`);
+      if (result.written === false) assert.equal(result.reason, item.reason, `${item.name}: says WHY`);
+    }
+    assert.equal(putCalls, 0, 'not one blind PUT — the refusal writes nothing at all');
+
+    // A view that enumerates its keys WITHOUT this slot is a readable empty document (the first link
+    // ever written on a fresh desk), not an unreadable one.
+    const fresh: PutBody[] = [];
+    const first = await writeAproposLink(
+      {
+        get: async () => ({ keys: {} }),
+        put: async (body: PutBody) => {
+          fresh.push(body);
+          return { keys: {} };
+        },
+      } as never,
+      write,
+    );
+    assert.equal(first.written, true, 'a fresh desk takes the first link');
+    assert.deepEqual(fresh[0].keys['apropos-v1'].value as Doc, { default: { 'kid-phone': { at: 1790000000000, kind: 'session', label: 'Plano', parent: 'parent-1' } } });
+    // MUTATION: replace `mergeAproposLink(current, write)` with `mergeAproposLink({}, write)` → the two
+    // "survives the PUT" assertions go red. Delete the `try/catch` around `remote.get` → the throwing
+    // case rejects instead of reporting `unreadable`. Treat the missing slot as unreadable → the fresh
+    // desk case goes red.
+  });
+
+  test('0.22.0 T2b: the sink is the only way in, and a link that fails is a boolean, never a throw', async () => {
+    const written: Record<string, unknown>[] = [];
+    const sink = createAproposLinkSink('http://desk', 'k', {
+      remote: {
+        get: async () => ({ keys: { 'apropos-v1': { value: desktopDoc, rev: 2 } } }),
+        put: async (body: PutBody) => {
+          written.push(body.keys['apropos-v1'].value);
+          return { keys: {} };
+        },
+      } as never,
+      onWritten: (document) => {
+        assert.equal(document.other, desktopDoc.other, 'the surface adopts the document the server now holds');
+      },
+    });
+    assert.equal(
+      await sink.record({ profile: 'default', childId: 'kid-phone', at: 1790000000000, title: 'Plano', parentId: 'parent-1' }),
+      true,
+    );
+    assert.equal(written.length, 1);
+    // A refused write is `false`, and it does not throw.
+    const refused = createAproposLinkSink('http://desk', 'k', {
+      remote: { get: async () => { throw new Error('offline'); }, put: async () => { throw new Error('nope'); } } as never,
+    });
+    assert.equal(await refused.record({ profile: 'default', childId: 'kid-x', at: 1, parentId: 'p' }), false);
+    // MUTATION: rethrow from `record` → this last assertion rejects instead of returning false.
+  });
+
+  // ── T3: the own-bubble sheet ──
+  test('0.22.0 T3: the sheet opens for the USER’s own bubble only', () => {
+    const long = Array.from({ length: OWN_PREVIEW_MAX_LINES + 4 }, (_, index) => `line ${index + 1}`).join('\n');
+    const none = new Set<string>();
+    for (const role of ['assistant', 'other'] as const) {
+      assert.deepEqual(messageActionsFor({ role, text: 'hello', truncated: false, open: true }), [], `${role} has no verbs at all`);
+      assert.deepEqual(messageSheetFor({ key: 'k', text: long, role, toggled: none }).actions, [], `${role} has none even when the text is long`);
+    }
+    const mine = messageActionsFor({ role: 'user', text: 'hello', truncated: false, open: true });
+    assert.deepEqual(mine.map((action) => action.key), ['copy', 'edit'], 'a short own message: Copy then Edit, no Expand');
+    const fold = messageSheetFor({ key: 'k', text: long, role: 'user', toggled: none });
+    assert.equal(fold.preview.truncated, true, 'a long own message folds');
+    assert.equal(fold.preview.open, false, 'and starts shut');
+    assert.deepEqual(fold.actions.map((action) => action.label), ['copy', 'expand', 'edit'], 'and offers Expand');
+    const opened = messageSheetFor({ key: 'k', text: long, role: 'user', toggled: new Set(['k']) });
+    assert.equal(opened.preview.open, true);
+    assert.deepEqual(opened.actions.map((action) => action.label), ['copy', 'collapse', 'edit'], 'once open it offers Collapse');
+    // Short messages are never folded, whatever the role.
+    assert.equal(messagePreviewFor({ key: 'k', text: 'hi', toggled: new Set(['k']) }).truncated, false);
+    // MUTATION: drop the `role !== 'user'` guard → the two empty-list assertions go red. Offer `toggle`
+    // unconditionally → the short-message label list goes red. Make the preview default OPEN → the
+    // "starts shut" and Expand assertions go red.
+  });
+
+  test('0.22.0 T3: Copy yields the message’s EXACT text, and Edit says what it really does', () => {
+    // A message long enough to fold, with characters a tidier would drop.
+    const message = `  ${'x'.repeat(700)}\n\n  two leading spaces, a quote " and trailing space   `;
+    const folded = collapseOwnText(message);
+    assert.equal(folded.truncated, true);
+    assert.ok(folded.text.endsWith(PREVIEW_ELLIPSIS), 'the preview is marked as one');
+    assert.notEqual(folded.text, message, 'the preview is NOT the message');
+    // Copy is the message, not the preview — including whitespace, newlines and quotes.
+    assert.equal(clipboardTextFor({ text: message }), message, 'byte for byte');
+    assert.equal(clipboardTextFor({ text: message }).length, message.length);
+    assert.notEqual(clipboardTextFor({ text: message }), folded.text, 'and never the preview');
+
+    // The screen: the long press is on the OWN branch, the sheet needs verbs to show, Copy uses the
+    // exact-text rule, and Edit is the composer (there is no message-edit RPC).
+    const thread = codeOnly(read(join('app', 'thread', '[id].tsx')));
+    const mineBranch = thread.slice(thread.indexOf("const mine = item.role === 'user';"), thread.indexOf('const liveReasoningOpen'));
+    assert.match(mineBranch, /onLongPress=\{\(\) => setMessageMenu\(/, 'the long press is on the bubble');
+    assert.ok(mineBranch.indexOf('mine ?') < mineBranch.indexOf('onLongPress'), 'and only under the OWN branch');
+    assert.match(thread, /Clipboard\.setStringAsync\(clipboardTextFor\(target\)\)/, 'Copy is the exact text');
+    assert.match(thread, /draftRef\.current = target\.text;[\s\S]{0,140}draftStore\.note\(sessionId, target\.text\)/, 'Edit puts the SAME text in the composer');
+    // Nothing in the client can rewrite a stored message: there is no such call anywhere in the API
+    // layer, which is why the verb is "in composer" and not "Edit".
+    assert.ok(!/message\.edit/.test(read(join('src', 'api', 'backend.ts'))), 'the client sends no message-edit RPC');
+    assert.match(thread, /visible=\{Boolean\(messageMenu\) && menuActions\.length > 0\}/, 'a sheet with no verbs never opens');
+    // Reactions are absent on purpose — the desktop's are local and never sync.
+    assert.ok(!/reaction|emoji/i.test(codeOnly(read(join('src', 'logic', 'messageActions.ts')))), 'no reaction verbs are invented');
+
+    // Both languages, and the Edit label says where the text goes rather than "Edit".
+    const en = stringsFor('en').thread.messageOptions;
+    const pt = stringsFor('pt').thread.messageOptions;
+    for (const key of ['title', 'hint', 'copy', 'copied', 'expand', 'collapse', 'edit', 'edited'] as const) {
+      assert.ok(en[key].trim().length > 0, `${key} is filled in in English`);
+      assert.ok(pt[key].trim().length > 0, `${key} is filled in in Portuguese`);
+      assert.notEqual(en[key], pt[key], `${key} is translated`);
+    }
+    assert.match(en.edit, /composer/i, 'the label says the composer, not "Edit"');
+    assert.match(pt.edit, /campo de escrita/i, 'and says it in Portuguese too');
+    assert.equal(stringsFor('en').thread.aproposLinkLost.trim().length > 0, true);
+    assert.equal(stringsFor('pt').thread.aproposLinkLost.trim().length > 0, true);
+    assert.notEqual(stringsFor('en').thread.aproposLinkLost, stringsFor('pt').thread.aproposLinkLost);
+    assert.notEqual(stringsFor('en').roster.menu.aproposLinkLost, stringsFor('pt').roster.menu.aproposLinkLost);
+    // MUTATION: copy the preview into the clipboard call → the exact-text assertion goes red. Label
+    // edit "Edit" in EN → the `/composer/i` assertion goes red. Drop `messageOptions` from either
+    // table → typecheck fails first (the tables are typed), and copying EN into PT turns notEqual red.
+  });
+}
 
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;

@@ -37,8 +37,9 @@ export function sharedFromPrefs(prefs: RosterPrefs, drafts: DraftModel = draftSt
     // 0.18.0 — DRAFTS live in their own store, not in the prefs: they change per keystroke and must not
     // drag a whole prefs object through React on every character. The snapshot is the same document.
     'drafts-v1': drafts as unknown as Obj,
-    // 0.15.0 — READ-ONLY. The phone cannot create an Apropos link (no `apropos.*` RPC), so this value is
-    // only ever consumed: `buildPut` refuses to emit a key in `READ_ONLY_KEYS`.
+    // 0.22.0 — ENTRY-WISE. The phone can create a link now, but only one entry at a time: this value
+    // is here so the sync can ADOPT it, and `buildPut` refuses to emit it as a document. The write goes
+    // through `writeAproposLink`, which reads the desk's document first.
     'apropos-v1': prefs.apropos as unknown as Obj,
   };
 }

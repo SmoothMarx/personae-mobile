@@ -19,6 +19,11 @@
  *   drafts-v1          ⇄ draftStore              (0.18.0: {sessionId: {text, at}}, read AND written —
  *                                                 a draft typed here is a draft at the desk; merged
  *                                                 entry-wise by `at`, empty text = tombstone)
+ *   apropos-v1           prefs.apropos / the link outbox — ADOPTED on every read, and written ONLY
+ *                                                 through `writeAproposLink` (0.22.0): one entry per
+ *                                                 call, merged into the document the server reported.
+ *                                                 Never a whole-document replace — see
+ *                                                 `ENTRY_WISE_KEYS`.
  * The other shared keys (`hidden-v1`) describe desktop-pane features the phone does not render; the
  * phone never writes them, so it can never clobber them. Device-local state (expanded rows, search,
  * labels) never leaves the phone.
@@ -33,6 +38,9 @@
  *    for this session, silently local-only; 400/413 → drop that batch (it would fail forever).
  * Pure + injected (remote, meta store, timers), so tests/run.ts drives it with fakes.
  */
+
+import { APROPOS_SYNC_KEY, mergeAproposLink, type AproposWrite } from '../logic/aproposMarks';
+import { log } from '../logging';
 
 export const SYNC_KEYS = [
   'sections-v1',
@@ -61,21 +69,35 @@ export const SYNC_KEYS = [
 export type SyncKey = (typeof SYNC_KEYS)[number];
 
 /**
- * Keys the phone ADOPTS but must never WRITE.
+ * Keys the phone ADOPTS but must never WRITE as a whole document.
  *
- * `apropos-v1` describes work the phone cannot do: there is no `apropos.*` method on the gateway, so
- * the roster's Apropos verbs are present-but-disabled. A client that cannot author a document must not
- * be allowed to overwrite one — the desktop's links would be replaced by the phone's empty reading of
- * them. Adoption only: the value is applied to prefs, and `buildPut` refuses to emit it.
+ * `session-order-v1` (0.18.0): the pane's drag order is authored by a drag, and this surface has no
+ * session drag. Adopting it makes `manual` mean something here; writing it would erase the order the
+ * desk is actually using.
  *
- * `session-order-v1` (0.18.0) is here for the same reason: the pane's drag order is authored by a drag,
- * and this surface has no session drag. Adopting it makes `manual` mean something here; writing it
- * would erase the order the desk is actually using.
+ * 0.22.0 REMOVED `apropos-v1` FROM THIS SET. The phone can start an Apropos child itself now, so it
+ * has something true to say about the document — but what it may say is ONE ENTRY, which is why it
+ * moved to `ENTRY_WISE_KEYS` rather than becoming a whole-document key. Read the note there.
  */
-export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['apropos-v1', 'session-order-v1']);
+export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['session-order-v1']);
 
-/** The keys a push may carry. Everything else is adopt-only. */
+/**
+ * Keys written ENTRY-WISE, through their own read-merge-write path — never a whole-document replace.
+ *
+ * `apropos-v1` describes every Apropos child EVERY surface ever created: the desktop's entries, this
+ * phone's, another phone's. `buildPut`'s normal rule ("send the phone's value for a dirty key") would
+ * replace that document with the phone's reading of it and delete every link the desktop made. So the
+ * generic path is closed to this key by construction — `buildPut` never emits it and `noteLocal`
+ * refuses it — and the only writer is `writeAproposLink` below, which READS the document, merges ONE
+ * entry into it (`mergeAproposLink`), and writes the result back. When it cannot read the document it
+ * writes nothing at all.
+ */
+export const ENTRY_WISE_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>([APROPOS_SYNC_KEY]);
+
+/** Keys a push may carry at all — the whole-document keys plus the entry-wise one. */
 export const WRITABLE_KEYS = SYNC_KEYS.filter((key) => !READ_ONLY_KEYS.has(key));
+/** Keys `buildPut` may put in a body: writable, and NOT entry-wise. */
+export const DOCUMENT_KEYS = WRITABLE_KEYS.filter((key) => !ENTRY_WISE_KEYS.has(key));
 export type Obj = Record<string, unknown>;
 
 export type StateView = { version?: number; keys?: Record<string, { value?: Obj; rev?: number; updated_at?: string }> };
@@ -114,8 +136,10 @@ export function nextRev(meta: SyncMeta, key: SyncKey): number {
 /** The PUT for the dirty keys (also bumps + records the revs). Exported for the tests. */
 export function buildPut(meta: SyncMeta): PutBody | null {
   const body: PutBody = { keys: {}, tombstones: [] };
-  for (const key of WRITABLE_KEYS) {
-    if (READ_ONLY_KEYS.has(key)) continue; // belt and braces: adoption never becomes authorship
+  for (const key of DOCUMENT_KEYS) {
+    // Belt and braces, for the same reason 0.15.0 wrote them: a change to the key lists above must
+    // never be able to turn adoption into authorship on its own.
+    if (READ_ONLY_KEYS.has(key) || ENTRY_WISE_KEYS.has(key)) continue;
     const value = meta.dirty[key];
     if (!value) continue;
     const rev = nextRev(meta, key);
@@ -126,6 +150,79 @@ export function buildPut(meta: SyncMeta): PutBody | null {
     }
   }
   return Object.keys(body.keys).length ? body : null;
+}
+
+// ─────────────────────────────────────────── 0.22.0: the entry-wise writer ──
+
+/**
+ * What a link write did. `written: false` is a RESULT, not an exception: a create that succeeded must
+ * not be turned into a failed create because the desk's document could not be read.
+ */
+export type AproposWriteResult =
+  | { written: true; document: Obj }
+  | { written: false; reason: 'unreadable' | 'unsupported' | 'failed'; detail: string };
+
+/**
+ * Write ONE Apropos link into the shared document: READ it, merge the entry, write it back.
+ *
+ * The three rules, and why each is not optional:
+ *
+ *  1. **Read first, always.** The document is the union of every surface's links. There is no local
+ *     copy that is entitled to replace it, so the write is a read-modify-write or it does not happen.
+ *  2. **Merge one entry.** `mergeAproposLink` copies the document and sets exactly
+ *     `[write.profile][write.childId]`. Another profile's entries, another child id's entry, and any
+ *     key shape this build does not understand survive verbatim.
+ *  3. **Unreadable ⇒ write NOTHING.** A GET that throws, a 404 route, or a value that is not an object
+ *     all mean "the phone cannot see what it would overwrite". Writing then would delete every link
+ *     the desktop ever made — so the phone reports `written: false` and the caller says so out loud.
+ *     A state view that enumerates `keys` WITHOUT an `apropos-v1` slot is a readable, empty document
+ *     (the first link ever written on a fresh desk) and is written to.
+ *
+ * The rev is the one the server reported for this key plus one — the same Lamport rule the rest of the
+ * sync uses, taken from the read this write is based on.
+ */
+export async function writeAproposLink(remote: Remote, write: AproposWrite): Promise<AproposWriteResult> {
+  let view: StateView | null;
+  try {
+    view = await remote.get();
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the shared options could not be read';
+    log.warn('api', `apropos link not written: ${detail}`);
+    return { written: false, reason: 'unreadable', detail };
+  }
+  if (view === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  if (!view.keys || typeof view.keys !== 'object') {
+    return { written: false, reason: 'unreadable', detail: 'the shared options did not enumerate their keys' };
+  }
+  const slot = view.keys[APROPOS_SYNC_KEY];
+  // A slot that exists but is not an object is a document this build cannot merge into.
+  if (slot && (slot.value === undefined || slot.value === null)) {
+    return { written: false, reason: 'unreadable', detail: `${APROPOS_SYNC_KEY} has no readable value` };
+  }
+  if (slot && (!slot.value || typeof slot.value !== 'object' || Array.isArray(slot.value))) {
+    return { written: false, reason: 'unreadable', detail: `${APROPOS_SYNC_KEY} is not an object` };
+  }
+  /**
+   * This PROFILE's slot must be an object too. Replacing an array or a scalar there would be the same
+   * blind overwrite one level down — the entry-wise rule has to hold at both levels, so a shape we
+   * cannot merge into is refused rather than replaced.
+   */
+  const profileSlot = slot?.value ? (slot.value as Obj)[write.profile] : undefined;
+  if (profileSlot !== undefined && (!profileSlot || typeof profileSlot !== 'object' || Array.isArray(profileSlot))) {
+    return { written: false, reason: 'unreadable', detail: `${APROPOS_SYNC_KEY}.${write.profile} is not an object` };
+  }
+  const current = slot?.value ?? {};
+  const merged = mergeAproposLink(current, write);
+  const rev = Number(slot?.rev ?? 0) + 1;
+  try {
+    const answer = await remote.put({ keys: { [APROPOS_SYNC_KEY]: { value: merged, rev } }, tombstones: [] });
+    if (answer === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the link could not be written';
+    log.warn('api', `apropos link not written: ${detail}`);
+    return { written: false, reason: 'failed', detail };
+  }
+  return { written: true, document: merged };
 }
 
 export function createUiSync(deps: SyncDeps) {
@@ -224,6 +321,16 @@ export function createUiSync(deps: SyncDeps) {
   /** A local change. Never throws; the push happens later. */
   function noteLocal(key: SyncKey, value: Obj) {
     if (status === 'unsupported') return;
+    /**
+     * 0.22.0 — an entry-wise key is never noted as a DOCUMENT. Handing one here would schedule a
+     * whole-document PUT of the phone's reading, which is the blind write this design exists to
+     * prevent (`writeAproposLink` is the entry-wise path, and it is not on the sync instance because
+     * it must READ first). Refusing here means a future call site cannot do it by accident.
+     */
+    if (ENTRY_WISE_KEYS.has(key)) {
+      log.warn('api', `${key} is written entry-wise; noteLocal refused a whole-document write`);
+      return;
+    }
     meta.dirty[key] = value;
     void deps.saveMeta(meta).catch(() => undefined);
     if (started && status !== 'offline') schedule(debounceMs);
