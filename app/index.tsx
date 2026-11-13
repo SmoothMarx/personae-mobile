@@ -632,6 +632,23 @@ export default function RosterScreen() {
             untouched — per-profile expand/collapse stays on every row (`roster.toggleProfile`, and the
             row's own affordance in `components.tsx`), and `roster.openProfile` is still reached by
             `toggleProfile` and by a search hit's auto-expand, so nothing here became dead code. */}
+        {/* Perso — the second door onto the same sessions: every profile in ONE list, newest
+            activity first (`app/perso.tsx`). The roster answers "what is this profile doing?";
+            Perso answers "what happened, anywhere?". It is a glyph, not a mode switch, so the
+            roster's own grammar is untouched. */}
+        <Pressable
+          onPress={() => router.push('/perso')}
+          accessibilityRole="button"
+          accessibilityLabel={t.perso.title}
+          hitSlop={H.hitSlop}
+          style={({ pressed }) => [
+            styles.headerIcon,
+            { width: H.boxWidth, height: H.boxHeight },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="layers-outline" size={H.add} color={colors.text} />
+        </Pressable>
         <Pressable
           onPress={() => router.push('/settings')}
           accessibilityRole="button"

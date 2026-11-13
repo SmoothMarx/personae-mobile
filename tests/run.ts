@@ -246,6 +246,10 @@ import {
   sessionTypeOf,
   sessionVisible,
 } from '../src/logic/rosterFeed';
+// 0.23.0 — Perso: the flat list's own model. Order, buckets and the page are pure, so they are
+// asserted here rather than by eye on a phone.
+import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
+import type { FeedSession } from '../src/logic/rosterFeed';
 import {
   EMPTY_PREFS,
   SWATCHES,
@@ -1630,8 +1634,9 @@ test('0.8.0 G: the pressable box scales too, and the REAL touch target stays >= 
   // same box and the same inflating `hitSlop` as the other two, so the floor still holds for all of
   // them. The count is the screen's, not the metrics'.
   // SUPERSEDED IN PLACE (0.17.0): a FOURTH — Filters — takes the same box and the same `hitSlop`.
-  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 4, 'all four header buttons inflate their target');
-  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 4, 'and all four scale');
+  // SUPERSEDED IN PLACE (0.23.0): a FIFTH — Perso — opens the flat list; same box, same `hitSlop`.
+  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 5, 'all five header buttons inflate their target');
+  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 5, 'and all five scale');
   assert.match(src, /<Ionicons name="add" size=\{H\.add\}/);
   assert.match(src, /<Ionicons name="settings-outline" size=\{H\.settings\}/);
   assert.ok(!/contract-outline|expand-outline/.test(src), 'the removed glyph is gone from the screen');
@@ -11698,6 +11703,10 @@ async function main(): Promise<void> {
       ['app/thread/[id].tsx', 2],
       ['app/index.tsx', 1],
       ['app/settings.tsx', 3],
+      // 0.23.0 — Perso's row sheet and its screen. Same rule: a size literal here would be a row that
+      // ignores the text-size setting, so they are migrated on arrival rather than later.
+      ['src/perso/PersoRow.tsx', 2],
+      ['app/perso.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -12446,6 +12455,163 @@ async function main(): Promise<void> {
     // table → typecheck fails first (the tables are typed), and copying EN into PT turns notEqual red.
   });
 }
+
+// ──────────────────────────── 0.23.0: Perso, the flat list ──
+/**
+ * Perso is the roster's feed re-projected: one stream instead of a profile per row. What can go
+ * wrong is the ORDER, the BUCKETS and the PAGE — so those are the three things asserted, on rows
+ * built here rather than on a device.
+ */
+function persoSession(over: Partial<FeedSession> & { id: string }): FeedSession {
+  return { profile: 'default', source: 'desktop', ...over } as FeedSession;
+}
+
+test('perso: every profile in ONE stream, newest activity first', () => {
+  const list = buildPerso({
+    now: 1_700_000_000_000,
+    sessions: [
+      persoSession({ id: 'a', profile: 'work', last_active: 1_700_000_000 }),
+      persoSession({ id: 'b', profile: 'default', last_active: 1_700_000_900 }),
+      persoSession({ id: 'c', profile: 'bizzy', last_active: 1_700_000_500 }),
+    ],
+  });
+  const ids = list.items.filter((item) => item.kind === 'row').map((item) => (item as { row: { id: string } }).row.id);
+  assert.deepEqual(ids, ['b', 'c', 'a'], 'activity order must be global, not per profile');
+  const profiles = list.items
+    .filter((item) => item.kind === 'row')
+    .map((item) => (item as { row: { profile: string } }).row.profile);
+  assert.deepEqual(profiles, ['default', 'bizzy', 'work'], 'each row keeps the profile it came from');
+});
+
+test('perso: two rows on the same second keep a stable, total order', () => {
+  const build = () =>
+    buildPerso({
+      now: 1_700_000_000_000,
+      sessions: [
+        persoSession({ id: 'zz', last_active: 1_700_000_700 }),
+        persoSession({ id: 'aa', last_active: 1_700_000_700 }),
+        persoSession({ id: 'mm', last_active: 1_700_000_700 }),
+      ],
+    });
+  const first = build().items.map((item) => item.key);
+  const second = build().items.map((item) => item.key);
+  assert.deepEqual(first, second, 'the same input must draw the same order twice');
+  const ids = build()
+    .items.filter((item) => item.kind === 'row')
+    .map((item) => (item as { row: { id: string } }).row.id);
+  // The tiebreak is the id, ascending — so it cannot depend on the feed's array order.
+  assert.deepEqual(ids, ['aa', 'mm', 'zz']);
+});
+
+test('perso: the buckets are unread → running → read, and waiting beats running', () => {
+  const live = null;
+  assert.equal(
+    persoBucket(persoSession({ id: 'w', waiting: true, is_active: true }), live),
+    'unread',
+    'a pending question outranks a producing turn',
+  );
+  assert.equal(
+    persoBucket(persoSession({ id: 'u', last_active: 1_700_000_100, last_read_at: 1_700_000_000 }), live),
+    'unread',
+  );
+  assert.equal(persoBucket(persoSession({ id: 'r', is_active: true }), live), 'running');
+  assert.equal(persoBucket(persoSession({ id: 'x' }), live), 'read');
+  assert.equal(persoState(persoSession({ id: 'w', waiting: true }), live), 'needs-input');
+  assert.equal(
+    persoState(persoSession({ id: 'u', last_active: 1_700_000_100, last_read_at: 1_700_000_000 }), live),
+    'unread',
+  );
+  // The live set is the app's own subscription: a request open in this session is amber at once.
+  assert.equal(persoState(persoSession({ id: 'q' }), new Set(['q'])), 'needs-input');
+
+  const list = buildPerso({
+    now: 1_700_000_000_000,
+    sessions: [
+      persoSession({ id: 'old', last_active: 1_600_000_000 }),
+      persoSession({ id: 'run', is_active: true, last_active: 1_700_000_900 }),
+      persoSession({ id: 'wait', waiting: true, last_active: 1_600_000_500 }),
+    ],
+  });
+  const order = list.items.map((item) =>
+    item.kind === 'divider' ? `#${(item as { bucket: string }).bucket}` : (item as { row: { id: string } }).row.id,
+  );
+  assert.deepEqual(order, ['#unread', 'wait', '#running', 'run', '#read', 'old']);
+  assert.deepEqual(list.counts, { unread: 1, running: 1, read: 1 });
+});
+
+test('perso: a divider appears only above rows, and its count is what it draws', () => {
+  const list = buildPerso({
+    now: 1_700_000_000_000,
+    sessions: [persoSession({ id: 'a' }), persoSession({ id: 'b' })],
+  });
+  assert.equal(list.items[0].kind, 'divider');
+  const divider = list.items[0] as { bucket: string; count: number };
+  assert.equal(divider.bucket, 'read', 'an empty bucket must draw no divider at all');
+  assert.equal(divider.count, 2);
+  // Nothing is unread or running here, so neither divider may appear.
+  assert.equal(list.items.filter((item) => item.kind === 'divider').length, 1);
+});
+
+test('perso: the page cuts AFTER the order, and Show more extends the same list', () => {
+  const sessions = Array.from({ length: 7 }, (_value, index) =>
+    persoSession({ id: `s${index}`, last_active: 1_700_000_000 + index }),
+  );
+  const firstPage = buildPerso({ now: 1_800_000_000_000, sessions, limit: 3 });
+  assert.equal(firstPage.total, 7);
+  assert.equal(firstPage.shown, 3);
+  assert.ok(firstPage.shown < firstPage.total, 'hasMore is this comparison, not a separate counter');
+  const drawn = firstPage.items
+    .filter((item) => item.kind === 'row')
+    .map((item) => (item as { row: { id: string } }).row.id);
+  assert.deepEqual(drawn, ['s6', 's5', 's4'], 'the page is the TOP of the order');
+  const grown = buildPerso({ now: 1_800_000_000_000, sessions, limit: 3 + PERSO_PAGE });
+  assert.equal(grown.shown, 7);
+  assert.ok(grown.shown === grown.total, 'everything shown must turn hasMore off');
+  // The default page is the pane's own 50, not the roster's 200-row slice.
+  assert.equal(PERSO_PAGE, 50);
+});
+
+test('perso: the same session twice is one row, and a tap goes to the LIVE continuation', () => {
+  const list = buildPerso({
+    now: 1_700_000_000_000,
+    sessions: [
+      persoSession({ id: 'dup', profile: 'work', last_active: 1_700_000_100 }),
+      persoSession({ id: 'dup', profile: 'work', last_active: 1_700_000_100 }),
+      persoSession({ id: 'branched', resolved_id: 'tip', last_active: 1_700_000_200 }),
+    ],
+  });
+  assert.equal(list.total, 2, 'a duplicate is dropped by identity, not drawn twice');
+  const row = list.items.find((item) => item.kind === 'row' && (item as { row: { id: string } }).row.id === 'branched');
+  assert.ok(row && row.kind === 'row');
+  assert.equal((row as { row: { openId: string } }).row.openId, 'tip', 'openId is resolved_id, never the ancestor');
+  assert.equal((row as { row: { key: string } }).row.key, 'default\u0000branched', 'the key carries the profile');
+});
+
+test('perso: the screen is a renderer, the hook owns the wire, and neither guesses', () => {
+  const screen = readFileSync(join(process.cwd(), 'app', 'perso.tsx'), 'utf8');
+  const hook = readFileSync(join(process.cwd(), 'src', 'perso', 'usePerso.ts'), 'utf8');
+  // The ONE request: the roster's batched sidebar, asked for every profile at once.
+  assert.match(hook, /sidebar\('all'/, 'the feed must be the batched sidebar slice');
+  // Job runs are not conversations — the pane's list is sessions a human resumes.
+  assert.match(hook, /conversations\(slices\.recents/, 'cron/webhook runs must be filtered out of the list');
+  // The screen draws rows and never decides their order.
+  assert.ok(!/\.sort\(/.test(screen), 'ordering belongs in the model, not the renderer');
+  // A tap opens the live continuation.
+  assert.match(screen, /row\.openId/, 'the row must open openId, not id');
+  // MUTATION: drop `conversations(...)` → the runs assertion goes red; reorder in the screen → the
+  // `.sort(` assertion goes red; open `row.id` → the openId assertion goes red.
+});
+
+test('perso: the roster has a door to it, and the words exist in both languages', () => {
+  const roster = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+  assert.match(roster, /router\.push\('\/perso'\)/, 'the list is unreachable without a door');
+  assert.ok(stringsFor('en').perso.unread.trim().length > 0);
+  assert.ok(stringsFor('pt').perso.unread.trim().length > 0);
+  assert.notEqual(stringsFor('en').perso.unread, stringsFor('pt').perso.unread);
+  assert.notEqual(stringsFor('en').perso.emptyBody, stringsFor('pt').perso.emptyBody);
+  // MUTATION: copy the EN block into PT → the notEqual assertions go red; delete the glyph → the
+  // router.push assertion goes red.
+});
 
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;

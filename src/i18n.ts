@@ -238,6 +238,24 @@ const en = {
     },
   },
 
+  /**
+   * Perso — the flat list (`app/perso.tsx`). Its own block, because the roster's words describe a
+   * screen Perso does not draw: there are no profiles to expand here, only one stream.
+   */
+  perso: {
+    title: 'Perso',
+    subtitle: 'Every profile, one list',
+    back: 'Back',
+    unread: 'Unread',
+    running: 'Running',
+    read: 'Read',
+    count: (n: number) => (n === 1 ? '1 session' : `${n} sessions`),
+    showMore: (n: number) => (n === 1 ? 'Show 1 more' : `Show ${n} more`),
+    end: (n: number) => `All ${n} shown`,
+    emptyTitle: 'No sessions yet',
+    emptyBody: 'Every profile’s sessions appear here, newest activity first.',
+  },
+
   thread: {
     // ── 0.9.0 G: attachments, WhatsApp's shape ──
     attach: {
@@ -1331,6 +1349,20 @@ const pt: PtStrings = {
       idle: 'Nada pendente',
       fresh: (n: number) => (n === 1 ? '1 nova desde a última visita' : `${n} novas desde a última visita`),
     },
+  },
+
+  perso: {
+    title: 'Perso',
+    subtitle: 'Todos os perfis, uma lista',
+    back: 'Voltar',
+    unread: 'Por ler',
+    running: 'A correr',
+    read: 'Lidas',
+    count: (n: number) => (n === 1 ? '1 conversa' : `${n} conversas`),
+    showMore: (n: number) => (n === 1 ? 'Mostrar mais 1' : `Mostrar mais ${n}`),
+    end: (n: number) => `${n} no total`,
+    emptyTitle: 'Ainda não há conversas',
+    emptyBody: 'As conversas de todos os perfis aparecem aqui, da mais recente para a mais antiga.',
   },
 
   thread: {
