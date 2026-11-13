@@ -4380,6 +4380,46 @@ always defaults, a PT label copied from EN), each with typecheck clean so nothin
 collateral damage — except M1 and M4, which also reddened one unrelated pre-existing check apiece
 (declared collateral, listed in the run).
 
+## 0.23.0 — Perso on Android: every profile in one list (2026-11-13)
+
+**What it is.** The desktop pane `perso-plugin` (Personae's little brother: one flat,
+activity-ordered stream of every profile's sessions) as a second door in this app. The roster answers
+*what is this profile doing*; Perso answers *what happened, anywhere*. Shape chosen by Pedro over a
+forked `com.perso.mobile` APK: **A — one app, one install, same gateway and token.** The desktop
+analogue is a pane inside the host app, and a second APK would have meant re-pairing for a view.
+
+**No new wire.** The feed Perso draws already arrived in one call: `GET
+/api/profiles/sessions/sidebar?profile=all` → `recents[]`, every profile's recent sessions tagged with
+`profile` (the roster's own `RECENTS_LIMIT = 200` call). Zero backend work, zero upstream ask.
+
+**Pieces.** `src/perso/model.ts` (pure: dedupe by `sessionIdentity`, buckets **Unread → Running →
+Read** with waiting-beats-running, activity desc with an id tiebreak, `PERSO_PAGE = 50` cut AFTER the
+order); `src/perso/usePerso.ts` (the one sidebar call, `conversations()` so cron/webhook runs stay
+out, live-request subscription for the amber dot, avatars, page counter); `src/perso/PersoRow.tsx`
+(light · face · title · **profile name · preview** — the second line is the feature); `app/perso.tsx`
+(renderer only: pull-to-refresh, Show more, empty/error/not-configured states). The roster's header
+gained a fifth glyph (layers) that pushes `/perso`.
+
+**Verified.** `npx tsx tests/run.ts` → **449/449** (441 + 8 new — ordering across profiles, the total
+order under a same-second tie, the bucket precedence and the divider order, dividers only above rows,
+the page cutting after the order, dedupe + `openId = resolved_id`, the hook/wire source contract and
+the door + both languages); `npm run typecheck` silent. Two pre-existing checks were **superseded in
+place** rather than deleted: the header-control count (4 → 5) and the text-scale file set (Perso's two
+sheets are on it on arrival). MUTATION notes live beside each new check.
+
+**Artifact.** `dist/personae-0.23.0.apk` — 131,869,141 bytes, sha256
+`a0aa5df717bc8cb2df17047d2389bedd9ebfe36a8fd8b5fe2d6299aac1a768fb`, `versionName 0.23.0` /
+`versionCode 39` read back from `output-metadata.json`; the shipped JS bundle carries the Perso
+subtitle (`unzip -p app-release.apk assets/index.android.bundle | grep "Every profile, one list"` → 1
+hit), so the route is in the artifact and not just in the tree. Commit `c094b5e` (tree) + the build from
+that exact tip.
+
+**Install: tap-link, not adb.** `~/.hermes/scripts/ship-apk.sh` reported the phone answering on the
+tailnet (`tailscale ping --c 2` → pong via DERP `mad`, 116 ms) but **no open port in 30000–50100**, i.e.
+wireless debugging is off — the branch the script names. The APK is served at
+`http://100.106.51.4:8099/personae-0.23.0.apk`; the installed version has NOT been read back, so this
+release is built and shipped, not device-verified.
+
 ## Not to be repeated
 
 - **A row's reasoning does not make its prose not prose.** Any gate that classifies a message as
