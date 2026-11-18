@@ -59,7 +59,16 @@ import { DEFAULT_TEXT_SCALE, FONT_FLOOR_PX, TEXT_SCALE_IDS, TEXT_SCALE_STEPS, is
 import { loadSettings, saveSettings, loadLastSeen, saveLastSeen } from '../src/settingsStore';
 import { __resetStoreProbe, storeSet } from '../src/storage';
 import { candidateAddresses, dashboardAddressFor, pairPageUrl, parseConnectLink, settingsAfterPairing, PairingError, probeService, redeemPairing, REDEEM_PATH } from '../src/pairing';
-import { buildPut, createUiSync, EMPTY_META, type PutBody, type Remote, type SyncMeta } from '../src/sync/uiSync';
+import {
+  applySectionsOp,
+  buildPut,
+  createUiSync,
+  EMPTY_META,
+  writeSectionsOp,
+  type PutBody,
+  type Remote,
+  type SyncMeta,
+} from '../src/sync/uiSync';
 import {
   contactsOf, countNew, groupByDay, pageLabel, paginate, probeFromHealth, toRow, statusColor,
 } from '../src/logic/roster';
@@ -4355,26 +4364,32 @@ async function main(): Promise<void> {
     const run = async (max = 20) => { while (timers.length && max-- > 0) { const t0 = timers.shift()!; t0.fn(); await new Promise((r) => setTimeout(r, 0)); } };
     return { sync, timers, adopted, run, meta: () => saved };
   };
-  const SECTIONS = { sections: [{ id: 'g1', name: 'Work' }], members: { cora: 'g1' }, collapsed: [], order: {}, sort: { g1: 'name' } };
+  /**
+   * 0.23.2 — these engine checks used `sections-v1` as their representative WHOLE-DOCUMENT key. It is
+   * entry-wise now (a whole-value write from this surface is what deleted Pedro's Personal section), so
+   * the machinery is pinned on `session-colors-v1`, which is still a document. The subject here was
+   * never the key.
+   */
+  const COLOURS = { cora: { s1: '#4c8dff' } };
 
-  test('sync: seed — an empty server receives the phone\'s groups, once, with rev 1', async () => {
+  test('sync: seed — an empty server receives the phone\'s colours, once, with rev 1', async () => {
     const { remote } = fakeServer();
     const h = harness(remote);
-    assert.equal(await h.sync.start({ 'sections-v1': SECTIONS }), 'synced');
+    assert.equal(await h.sync.start({ 'session-colors-v1': COLOURS }), 'synced');
     await h.run();
     assert.equal(remote.puts.length, 1);
-    assert.deepEqual(remote.puts[0].keys['sections-v1'], { value: SECTIONS, rev: 1 });
+    assert.deepEqual(remote.puts[0].keys['session-colors-v1'], { value: COLOURS, rev: 1 });
   });
 
-  test('sync: seed never overwrites a server value — the desktop\'s groups are ADOPTED', async () => {
+  test('sync: seed never overwrites a server value — the desktop\'s colours are ADOPTED', async () => {
     const { remote } = fakeServer();
-    await remote.put({ keys: { 'sections-v1': { value: { ...SECTIONS, sort: { g1: 'activity' } }, rev: 7 } }, tombstones: [] });
+    await remote.put({ keys: { 'session-colors-v1': { value: { cora: { s1: '#3fb950' } }, rev: 7 } }, tombstones: [] });
     remote.puts.length = 0;
     const h = harness(remote);
-    await h.sync.start({ 'sections-v1': SECTIONS });
+    await h.sync.start({ 'session-colors-v1': COLOURS });
     await h.run();
     assert.equal(remote.puts.length, 0, 'nothing pushed over the server value');
-    assert.deepEqual((h.adopted['sections-v1'] as typeof SECTIONS).sort, { g1: 'activity' });
+    assert.deepEqual((h.adopted['session-colors-v1'] as typeof COLOURS).cora, { s1: '#3fb950' });
   });
 
   test('sync: a local change pushes once after the debounce, rev above the server\'s; removals are tombstones', async () => {
@@ -4402,33 +4417,33 @@ async function main(): Promise<void> {
     const h = harness(remote);
     await h.sync.start({});
     remote.offline = true;
-    h.sync.noteLocal('sections-v1', SECTIONS);
+    h.sync.noteLocal('session-colors-v1', COLOURS);
     await h.run(3); // first attempt fails, a backoff retry is scheduled... and fails again
     assert.equal(h.sync.status(), 'offline');
-    assert.ok(h.meta()!.dirty['sections-v1'], 'the edit is still queued, persisted');
+    assert.ok(h.meta()!.dirty['session-colors-v1'], 'the edit is still queued, persisted');
     remote.offline = false;
     h.sync.online();
     await h.run();
     assert.equal(h.sync.status(), 'synced');
-    assert.deepEqual(remote.puts.at(-1)!.keys['sections-v1'].value, SECTIONS);
-    assert.equal(h.meta()!.dirty['sections-v1'], undefined);
+    assert.deepEqual(remote.puts.at(-1)!.keys['session-colors-v1'].value, COLOURS);
+    assert.equal(h.meta()!.dirty['session-colors-v1'], undefined);
   });
 
   test('sync: a 404 (older messenger plugin) is silent local-only, no retries', async () => {
     const { remote } = fakeServer();
     remote.missing = true;
     const h = harness(remote);
-    assert.equal(await h.sync.start({ 'sections-v1': SECTIONS }), 'unsupported');
-    h.sync.noteLocal('sections-v1', SECTIONS);
+    assert.equal(await h.sync.start({ 'session-colors-v1': COLOURS }), 'unsupported');
+    h.sync.noteLocal('session-colors-v1', COLOURS);
     assert.equal(h.timers.length, 0);
   });
 
   test('sync: revs only increase across failures and restarts', async () => {
-    const meta = { ...JSON.parse(JSON.stringify(EMPTY_META)), revs: { 'sections-v1': 3 }, serverRevs: { 'sections-v1': 9 }, dirty: { 'sections-v1': SECTIONS } };
+    const meta = { ...JSON.parse(JSON.stringify(EMPTY_META)), revs: { 'session-colors-v1': 3 }, serverRevs: { 'session-colors-v1': 9 }, dirty: { 'session-colors-v1': COLOURS } };
     const body = buildPut(meta)!;
-    assert.equal(body.keys['sections-v1'].rev, 10);
-    meta.dirty['sections-v1'] = SECTIONS;
-    assert.equal(buildPut(meta)!.keys['sections-v1'].rev, 11);
+    assert.equal(body.keys['session-colors-v1'].rev, 10);
+    meta.dirty['session-colors-v1'] = COLOURS;
+    assert.equal(buildPut(meta)!.keys['session-colors-v1'].rev, 11);
   });
 
   // ─────────────────────────────── 0.9.0 Phase I: sync ──
@@ -12702,6 +12717,101 @@ test('perso: the roster has a door to it, and the words exist in both languages'
   // MUTATION: copy the EN block into PT → the notEqual assertions go red; delete the glyph → the
   // router.push assertion goes red.
 });
+
+// ─────────────────────────────────── 0.23.2 sections: one op, never a document ──
+{
+  const deskDoc = {
+    sections: [
+      { id: 'sec-desk-personal', name: 'Personal' },
+      { id: 'sec-shared-mmapp', name: 'MMAPP' },
+    ],
+    members: { default: 'sec-desk-personal', max: 'sec-shared-mmapp' },
+    collapsed: [],
+    order: {},
+    sort: {},
+  };
+
+  test("0.23.2 S1: a section write is ONE OP on the desk's document — an id this phone never saw survives", async () => {
+    // The reported failure as a data shape: the desk holds Personal under an id the phone has never
+    // seen (ids are client-minted, so the two surfaces never share one unless one created the other),
+    // and MMAPP under an id both know. The old rule sent the PHONE's whole value, which dropped
+    // Personal's section; `normalizeSections` then dropped its orphaned members and the section was
+    // gone from the pane while MMAPP survived — "it lost my personal group and created another MMAPP".
+    const puts: PutBody[] = [];
+    let gets = 0;
+    const remote = {
+      get: async () => {
+        gets += 1;
+        return { keys: { 'sections-v1': { value: deskDoc, rev: 41 } } };
+      },
+      put: async (body: PutBody) => {
+        puts.push(body);
+        return { keys: {} };
+      },
+    };
+    const done = await writeSectionsOp(remote as never, { kind: 'rename', id: 'sec-shared-mmapp', name: 'MMAPP Tech' });
+    assert.equal(done.written, true, 'the phone reports what it did, it does not throw');
+    assert.equal(gets, 1, 'the desk document was READ before any write');
+    assert.equal(puts.length, 1, 'one PUT');
+    const sent = puts[0].keys['sections-v1'];
+    assert.equal(sent.rev, 42, 'the rev is the one that was read, plus one');
+    assert.deepEqual(puts[0].tombstones, [], 'an op never tombstones the document');
+    const value = sent.value as typeof deskDoc;
+    assert.deepEqual(
+      value.sections.map((section) => section.id),
+      ['sec-desk-personal', 'sec-shared-mmapp'],
+      'the section only the desk knew is still there — this is the exact loss',
+    );
+    assert.equal(value.sections[0].name, 'Personal', 'and its name is untouched');
+    assert.equal(value.sections[1].name, 'MMAPP Tech', 'the op did land on the id it named');
+    assert.equal(value.members.default, 'sec-desk-personal', 'every filing survives');
+
+    // MUTATION: make `writeSectionsOp` PUT the phone's model instead of applying the op → the id list
+    // assertion reads ['sec-shared-mmapp'] and goes red (the shipped bug, exactly).
+  });
+
+  test('0.23.2 S2: the writer refuses a document it cannot read, and an op that changes nothing spends no rev', async () => {
+    const base = { sections: [{ id: 'a', name: 'A' }], members: { cora: 'a' }, collapsed: [], order: {}, sort: {} };
+    // pure op rules first — they are what the merge rides on
+    assert.equal(applySectionsOp(base, { kind: 'create', section: { id: 'b', name: 'B' } }).sections.length, 2);
+    assert.deepEqual(
+      applySectionsOp(base, { kind: 'create', section: { id: 'a', name: 'A renamed' } }),
+      base,
+      'a retried create cannot mint a duplicate or rename the existing one',
+    );
+    assert.deepEqual(applySectionsOp(base, { kind: 'remove', id: 'a' }).members, {}, 'removing a section unfiles exactly its members');
+    assert.deepEqual(applySectionsOp(base, { kind: 'assign', profiles: ['max'], sectionId: 'a' }).members, { cora: 'a', max: 'a' });
+
+    // every unreadable document writes NOTHING (the positive control is S1, above)
+    for (const blind of [
+      { name: 'the GET throws', remote: { get: async () => { throw new Error('offline'); }, put: async () => { throw new Error('must not be called'); } } },
+      { name: 'the view enumerates no keys', remote: { get: async () => ({}), put: async () => { throw new Error('must not be called'); } } },
+      { name: 'the slot has no value', remote: { get: async () => ({ keys: { 'sections-v1': { rev: 3 } } }), put: async () => { throw new Error('must not be called'); } } },
+      { name: 'the value is not an object', remote: { get: async () => ({ keys: { 'sections-v1': { value: 'nonsense', rev: 3 } } }), put: async () => { throw new Error('must not be called'); } } },
+    ]) {
+      const result = await writeSectionsOp(blind.remote as never, { kind: 'toggle', id: 'a' });
+      assert.equal(result.written, false, `${blind.name}: reported, not thrown`);
+      assert.equal((result as { reason: string }).reason, 'unreadable', blind.name);
+    }
+
+    // a create for an id the document already has: no PUT, and the answer still says what the doc is
+    const puts: PutBody[] = [];
+    const noop = await writeSectionsOp(
+      { get: async () => ({ keys: { 'sections-v1': { value: base, rev: 5 } } }), put: async (body: PutBody) => { puts.push(body); return { keys: {} }; } } as never,
+      { kind: 'create', section: { id: 'a', name: 'A' } },
+    );
+    assert.equal(noop.written, true);
+    assert.equal(puts.length, 0, 'nothing changed, so no rev was spent');
+
+    // …and the key can never leave this surface as a whole document again
+    assert.equal(ENTRY_WISE_KEYS.has('sections-v1' as never), true, 'sections-v1 is entry-wise');
+    assert.equal(DOCUMENT_KEYS.includes('sections-v1' as never), false, 'so it is not a document key');
+    assert.equal(buildPut({ ...EMPTY_META, dirty: { 'sections-v1': base } } as never), null, 'a dirty sections value never reaches the wire as a document');
+    // MUTATION: drop ENTRY_WISE_KEYS from buildPut's guard → the last assertion goes red; move
+    // sections-v1 back to a plain SYNC_KEY → the DOCUMENT_KEYS assertion goes red.
+  });
+}
+
 
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;

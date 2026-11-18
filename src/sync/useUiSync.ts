@@ -3,7 +3,7 @@
  * started once the roster prefs are loaded. The sync never blocks the roster: every failure leaves
  * the phone exactly where 0.5.0 was — local-only.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RosterPrefs } from '../rosterPrefs';
 import { normalizeSections } from '../logic/sections';
 import { SESSION_GROUPS_SYNC_KEY, normalizeSessionGroups } from '../logic/sessionGroups';
@@ -15,7 +15,18 @@ import { SESSION_ORDER_SYNC_KEY, normalizeSessionOrder } from '../logic/sessionO
 import { DRAFTS_SYNC_KEY, type DraftModel } from '../logic/drafts';
 import { draftStore } from '../drafts';
 import { storeGet, storeSet } from '../storage';
-import { createUiSync, httpRemote, type Obj, type SyncKey, type SyncMeta, type SyncStatus, type UiSync } from './uiSync';
+import {
+  createUiSync,
+  httpRemote,
+  writeSectionsOp,
+  type Obj,
+  type SectionsOp,
+  type SectionsWriteResult,
+  type SyncKey,
+  type SyncMeta,
+  type SyncStatus,
+  type UiSync,
+} from './uiSync';
 
 export const SYNC_META_STORE_KEY = 'personae.sync.meta.v1';
 
@@ -78,7 +89,17 @@ export function useUiSync(opts: {
   prefsReady: boolean;
   prefs: RosterPrefs;
   onRemote: (key: SyncKey, value: Obj) => void;
-}): { sync: React.MutableRefObject<UiSync | null>; status: SyncStatus } {
+}): {
+  sync: React.MutableRefObject<UiSync | null>;
+  status: SyncStatus;
+  /**
+   * 0.23.2 — the ONLY way this surface writes `sections-v1`. It reads the desk's document, applies one
+   * op to it and writes it back, so a section id this phone has never seen survives the write. Returns
+   * `null` when there is nothing to write with (not configured yet) rather than throwing at a caller
+   * that is in the middle of a tap handler.
+   */
+  writeSections: (op: SectionsOp) => Promise<SectionsWriteResult | null>;
+} {
   const sync = useRef<UiSync | null>(null);
   const [status, setStatus] = useState<SyncStatus>('idle');
   const prefsRef = useRef(opts.prefs);
@@ -112,5 +133,20 @@ export function useUiSync(opts: {
     };
   }, [opts.enabled, opts.prefsReady, opts.baseUrl, opts.token]);
 
-  return { sync, status };
+  /**
+   * The writer takes the same address and token the sync instance would use. Deliberately NOT routed
+   * through the sync instance: like `writeAproposLink`, it must READ before it writes, and a queued
+   * whole-document batch is exactly what it must never become.
+   */
+  const writeSections = useCallback(
+    async (op: SectionsOp) => {
+      const baseUrl = opts.baseUrl;
+      const token = opts.token;
+      if (!opts.enabled || !baseUrl || !token) return null;
+      return writeSectionsOp(httpRemote(baseUrl, token), op);
+    },
+    [opts.enabled, opts.baseUrl, opts.token],
+  );
+
+  return { sync, status, writeSections };
 }

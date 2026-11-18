@@ -67,6 +67,7 @@ import {
   isCollapsed,
   renameSection,
   toggleCollapsed as toggleSectionCollapsed,
+  type Section,
   type SectionsModel,
   type SortMode,
 } from '../logic/sections';
@@ -209,7 +210,7 @@ export function useRoster() {
 
   // ── options sync (0.6.0): groups/sort + session colours shared with the desktop pane ──
   const { activeUrl } = useConnectivity();
-  const { sync, status: syncStatus } = useUiSync({
+  const { sync, status: syncStatus, writeSections } = useUiSync({
     enabled: configured && settings.surface === 'dashboard',
     baseUrl: activeUrl || settings.baseUrl,
     token: settings.apiKey,
@@ -949,25 +950,60 @@ export function useRoster() {
   );
 
   const fileInto = useCallback(
-    (profilesToFile: string[], sectionId: string | null) =>
-      mutate((current) => ({ ...current, sections: assignProfiles(current.sections, profilesToFile, sectionId) })),
-    [mutate],
+    (profilesToFile: string[], sectionId: string | null) => {
+      mutate((current) => ({ ...current, sections: assignProfiles(current.sections, profilesToFile, sectionId) }));
+      /**
+       * 0.23.2 — AND ONE OP ON THE DESK'S DOCUMENT.
+       *
+       * The local write above is the phone's own view (`mutate` no longer pushes `sections-v1`: the key
+       * moved to `ENTRY_WISE_KEYS`). This is the authoring half, and it names the one thing that
+       * changed, so every section id the desk holds that this phone has never seen survives.
+       */
+      void writeSections({ kind: 'assign', profiles: profilesToFile, sectionId });
+    },
+    [mutate, writeSections],
   );
 
+  /**
+   * 0.23.2 — EVERY SECTION VERB WRITES ONE OP, NOT THE WHOLE DOCUMENT.
+   *
+   * `mutate` keeps the phone's own view (instant, persisted) and no longer pushes `sections-v1`;
+   * `writeSections` reads the desk's document and applies exactly this change to it. Before this, a
+   * whole-value push from here replaced the desk's section list with the phone's reading — which is how
+   * Personal disappeared while MMAPP (the one id both surfaces happened to share) survived.
+   */
   const sections = useMemo(
     () => ({
-      create: (name: string) => mutate((current) => ({ ...current, sections: addSection(current.sections, name) })),
-      rename: (id: string, name: string) =>
-        mutate((current) => ({ ...current, sections: renameSection(current.sections, id, name) })),
-      remove: (id: string) => mutate((current) => ({ ...current, sections: deleteSection(current.sections, id) })),
-      toggle: (id: string) => mutate((current) => ({ ...current, sections: toggleSectionCollapsed(current.sections, id) })),
-      setSort: (scope: string, mode: SortMode) =>
+      create: (name: string) => {
+        let created: Section | null = null;
+        mutate((current) => {
+          const next = addSection(current.sections, name);
+          created = next.sections.find((section) => !current.sections.sections.some((old) => old.id === section.id)) ?? null;
+          return { ...current, sections: next };
+        });
+        if (created) void writeSections({ kind: 'create', section: created });
+      },
+      rename: (id: string, name: string) => {
+        mutate((current) => ({ ...current, sections: renameSection(current.sections, id, name) }));
+        void writeSections({ kind: 'rename', id, name });
+      },
+      remove: (id: string) => {
+        mutate((current) => ({ ...current, sections: deleteSection(current.sections, id) }));
+        void writeSections({ kind: 'remove', id });
+      },
+      toggle: (id: string) => {
+        mutate((current) => ({ ...current, sections: toggleSectionCollapsed(current.sections, id) }));
+        void writeSections({ kind: 'toggle', id });
+      },
+      setSort: (scope: string, mode: SortMode) => {
         mutate((current) => ({
           ...current,
           sections: { ...current.sections, sort: { ...current.sections.sort, [scope]: mode } },
-        })),
+        }));
+        void writeSections({ kind: 'sort', scope, mode });
+      },
     }),
-    [mutate],
+    [mutate, writeSections],
   );
 
   const sectionModel: SectionsModel = prefs.sections;

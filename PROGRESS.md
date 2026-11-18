@@ -4481,3 +4481,51 @@ the workflow is in the artifact and not only in the tree. Note for the next read
 ship time, so no adb branch: served at `http://100.106.51.4:8099/personae-0.23.1.apk`. The installed
 version has NOT been read back, and the behaviour itself (minimise → return) needs the device: the run
 is proven by the suite, not yet by the phone.
+
+## 0.23.2 — a section is written as ONE OP, never as a document (2026-11-18)
+
+Pedro: *"for some reason, on the plug-in, it lost my 'personal' group and created another 'MMAPP'. what
+happened?"* — then, after the investigation: *"it's working now. build the fix"*.
+
+**Cause.** `sections-v1` was a whole-document key on this surface, and sections are keyed by a
+**client-minted id** (`sec-<ms36>-<rand>` at the desk, `sec-<slug>-<n>` here). Two surfaces therefore
+never share an id space for a section they each created. A whole-value push from the phone replaced the
+desk's list with the phone's reading of it, so every section whose id the phone did not hold vanished;
+coming back in, `normalizeSections` drops the now-orphaned members, and those profiles fall to
+Ungrouped. The one id both sides happened to share — MMAPP — survived, which is exactly the report:
+Personal gone, MMAPP "created again". Measured: the pane's own local store still held a snapshot with
+`sections: [MMAPP, Finance]`, orphan ids from Sep 22 / Oct 1 / Nov 12 in `collapsed`, and a `members`
+map missing precisely the Personal profiles. The shared document on the backend was intact (Personal =
+default, keeper, host, schuster, steven, personae-e2e, cora; MMAPP; Finance) — the damage never reached the
+store, which is why it healed on the next pull.
+
+**Fix.** `sections-v1` joins `ENTRY_WISE_KEYS`. One writer, `writeSectionsOp` (`src/sync/uiSync.ts`):
+READ the desk's document, apply exactly one op to THAT (`applySectionsOp` — create / rename / remove /
+toggle / sort / assign), write it back with `rev = read + 1`. An id this phone has never seen is carried
+through untouched, which is the property the old rule violated. Unreadable document ⇒ **no write at all**
+(GET throws, 404, no key enumeration, a slot that is not an object) — the local prefs keep the change,
+the shared document is left alone. A duplicate create is a no-op that spends no rev. All five section
+verbs in `src/roster/useRoster.ts` and `fileInto` now mutate locally (instant UI, unchanged) **and** send
+one op; `mutate` no longer pushes the key (`ENTRY_WISE_KEYS` is skipped by its diff loop), and
+`useUiSync` exposes `writeSections` for the same reason `writeAproposLink` is a free function: the write
+must read first, so it can never become a queued whole-document batch.
+
+**Verified.** `npx tsx tests/run.ts` → **453/453** (451 + 2: the merge with a desk-only section id, and
+the refusals + the no-op create); `npm run typecheck` silent. Mutant confirmed red: making `applySectionsOp`
+'rename' return only the section it renamed (the old whole-value behaviour, one op wide) fails check 452
+and nothing else. Six pre-existing sync-engine checks used `sections-v1` as their representative
+whole-document key — they were **retargeted to `session-colors-v1`** and renamed accordingly, because the
+subject there was the engine, not the key. `PERSONAE_MOCK_PORT=8797` again (8791 is an MMAPP dev helper).
+
+**Artifact.** `dist/personae-0.23.2.apk` — 131,876,725 B, sha256
+`cad873d1d84eb0e4b95288766fe40f756d35502bc70034161c86483f3b5c8940`, `versionName 0.23.2` /
+`versionCode 41` from `output-metadata.json`; the shipped Hermes bundle carries `writeSectionsOp`,
+`applySectionsOp` and the `sections not written` log line (`grep -a`), so the writer is in the artifact.
+Install: tap-link again (`http://100.106.51.4:8099/personae-0.23.2.apk`) — the phone was not answering on
+the tailnet at ship time.
+
+**Still open, and named so it is not mistaken for done.** The DESK still writes `sections-v1` as a whole
+document (`plugin.js` `buildPut`). It is the authoritative author for its own ids, so the remaining risk
+is narrower — a stale pane pushing its list over a phone-created section — but it is the same class of
+bug and the same writer pattern would close it. Not touched here: the pane is on hq-windows and this
+release is a client build.

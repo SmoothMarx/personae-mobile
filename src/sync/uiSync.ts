@@ -4,7 +4,12 @@
  *
  * Which keys the PHONE syncs, and why only these:
  *   sections-v1        ⇄ prefs.sections          (same shape as the desktop pane: groups, members,
- *                                                  collapsed, manual order, sort — "sort + groups")
+ *                                                  collapsed, manual order, sort — "sort + groups").
+ *                                                  ADOPTED on every read; WRITTEN ENTRY-WISE, one op
+ *                                                  at a time (`writeSectionsOp`). It used to be a
+ *                                                  whole-document key, and that is what cost Pedro his
+ *                                                  Personal section on 2026-11-17 — see the note on
+ *                                                  `ENTRY_WISE_KEYS`.
  *   session-colors-v1  ⇄ prefs.colours.sessions  (same shape: {profile: {sessionId: colour}})
  *   session-groups-v1  ⇄ prefs.sessionGroups     (0.9.0 C: the desktop pane's Groups, same shape —
  *                                                 {profile: {groups, members, order, collapsed}})
@@ -40,6 +45,17 @@
  */
 
 import { APROPOS_SYNC_KEY, mergeAproposLink, type AproposWrite } from '../logic/aproposMarks';
+import {
+  addSection,
+  assignProfiles,
+  deleteSection,
+  normalizeSections,
+  renameSection,
+  toggleCollapsed,
+  type Section,
+  type SectionsModel,
+  type SortMode,
+} from '../logic/sections';
 import { log } from '../logging';
 
 export const SYNC_KEYS = [
@@ -91,8 +107,19 @@ export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['session-o
  * refuses it — and the only writer is `writeAproposLink` below, which READS the document, merges ONE
  * entry into it (`mergeAproposLink`), and writes the result back. When it cannot read the document it
  * writes nothing at all.
+ *
+ * 0.23.2 — `sections-v1` JOINED THIS SET, and it is not a tidy-up: the whole-document rule is what
+ * erased Pedro's Personal section on 2026-11-17. Sections are keyed by a CLIENT-MINTED id
+ * (`sec-<ms36>-<rand>` at the desk, `sec-<slug>-<n>` here), so the two surfaces never share an id space
+ * for a section they each created. A whole-value push from the phone therefore replaces the desk's
+ * list with the phone's reading of it, and every section whose id the phone does not hold simply
+ * vanishes; on the way back in, `normalizeSections` drops the now-orphaned members, so the profiles
+ * fall to Ungrouped and the section is gone from the pane while the one id both sides shared (MMAPP)
+ * survives — which is exactly the report: *"it lost my personal group and created another MMAPP"*.
+ * The writer below applies ONE operation to the DESK's document, so an id this phone has never seen is
+ * carried through untouched.
  */
-export const ENTRY_WISE_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>([APROPOS_SYNC_KEY]);
+export const ENTRY_WISE_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>([APROPOS_SYNC_KEY, 'sections-v1']);
 
 /** Keys a push may carry at all — the whole-document keys plus the entry-wise one. */
 export const WRITABLE_KEYS = SYNC_KEYS.filter((key) => !READ_ONLY_KEYS.has(key));
@@ -223,6 +250,102 @@ export async function writeAproposLink(remote: Remote, write: AproposWrite): Pro
     return { written: false, reason: 'failed', detail };
   }
   return { written: true, document: merged };
+}
+
+// ───────────────────────────────────── 0.23.2: the entry-wise sections writer ──
+
+/**
+ * One change to the sections document. The phone mints the section id itself on `create` (its own
+ * id space), so the op CARRIES the section rather than a name — the local model and the desk's agree
+ * on the id the phone just made, and every id the desk already holds stays untouched.
+ */
+export type SectionsOp =
+  | { kind: 'create'; section: Section }
+  | { kind: 'rename'; id: string; name: string }
+  | { kind: 'remove'; id: string }
+  | { kind: 'toggle'; id: string }
+  | { kind: 'sort'; scope: string; mode: SortMode }
+  | { kind: 'assign'; profiles: string[]; sectionId: string | null };
+
+/**
+ * Apply ONE op to a sections model. Pure, and exported because the merge rule is the whole point:
+ *
+ *   * `create` refuses an id the document already has (a retried write cannot mint a duplicate);
+ *   * `rename` / `remove` / `toggle` touch exactly the id named and nothing else — a section this
+ *     phone has never seen is carried through, which is the bug this release fixes;
+ *   * `assign` files profiles and leaves every other profile's filing alone;
+ *   * `sort` / `toggle` are per scope.
+ */
+export function applySectionsOp(model: SectionsModel, op: SectionsOp): SectionsModel {
+  switch (op.kind) {
+    case 'create':
+      if (model.sections.some((section) => section.id === op.section.id)) return model;
+      return { ...model, sections: [...model.sections, { id: op.section.id, name: op.section.name }] };
+    case 'rename':
+      return renameSection(model, op.id, op.name);
+    case 'remove':
+      return deleteSection(model, op.id);
+    case 'toggle':
+      return toggleCollapsed(model, op.id);
+    case 'sort':
+      return { ...model, sort: { ...model.sort, [op.scope]: op.mode } };
+    case 'assign':
+      return assignProfiles(model, op.profiles, op.sectionId);
+  }
+}
+
+/** What a sections write did. `written: false` is a RESULT, never an exception. */
+export type SectionsWriteResult =
+  | { written: true; document: Obj }
+  | { written: false; reason: 'unreadable' | 'unsupported' | 'failed'; detail: string };
+
+/**
+ * Write ONE sections op into the shared document: READ the desk's document, apply the op to THAT, write
+ * it back.
+ *
+ * The three rules are the ones `writeAproposLink` established, and for the same reasons:
+ *
+ *  1. **Read first, always.** There is no local copy entitled to replace the document — the desk's
+ *     section ids are not ours, and a blind write is what deleted Personal.
+ *  2. **Apply one op.** `applySectionsOp` copies the model and touches one thing.
+ *  3. **Unreadable ⇒ write NOTHING.** A GET that throws, a 404, or a value that is not an object all
+ *     mean the phone cannot see what it would overwrite. The local prefs keep the change (the UI is
+ *     honest); only the shared document is left alone, and the caller can say so.
+ *
+ * The rev is the server's rev for this key plus one — the same Lamport rule the rest of the sync uses.
+ */
+export async function writeSectionsOp(remote: Remote, op: SectionsOp): Promise<SectionsWriteResult> {
+  let view: StateView | null;
+  try {
+    view = await remote.get();
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the shared options could not be read';
+    log.warn('api', `sections not written: ${detail}`);
+    return { written: false, reason: 'unreadable', detail };
+  }
+  if (view === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  if (!view.keys || typeof view.keys !== 'object') {
+    return { written: false, reason: 'unreadable', detail: 'the shared options did not enumerate their keys' };
+  }
+  const slot = view.keys['sections-v1'];
+  // A slot that exists but is not an object is a document this build cannot merge into.
+  if (slot && (slot.value === undefined || slot.value === null || typeof slot.value !== 'object' || Array.isArray(slot.value))) {
+    return { written: false, reason: 'unreadable', detail: "sections-v1 has no readable value" };
+  }
+  const current = normalizeSections(slot?.value ?? {});
+  const next = applySectionsOp(current, op);
+  // Nothing to say (a duplicate create, a rename to the same name): do not spend a rev.
+  if (same(next, current)) return { written: true, document: next as unknown as Obj };
+  const rev = Number(slot?.rev ?? 0) + 1;
+  try {
+    const answer = await remote.put({ keys: { 'sections-v1': { value: next as unknown as Obj, rev } }, tombstones: [] });
+    if (answer === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the sections could not be written';
+    log.warn('api', `sections not written: ${detail}`);
+    return { written: false, reason: 'failed', detail };
+  }
+  return { written: true, document: next as unknown as Obj };
 }
 
 export function createUiSync(deps: SyncDeps) {
