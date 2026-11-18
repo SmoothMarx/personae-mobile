@@ -253,6 +253,18 @@ export type Backend = {
   createProfile(input: { name: string; description?: string }): Promise<ProfileCreateResult>;
   /** Release sockets. Safe to call more than once. */
   dispose(): void;
+  /**
+   * 0.23.1 — DROP THE TRANSPORT, KEEP THE LISTENERS.
+   *
+   * On a return from the background the ws socket is dead but `state.closed` is still false, so
+   * `shared()` keeps handing out the corpse and every call rides it to its timeout — which is the
+   * "could not reach the gateway" he saw a second before the app had reconnected. This closes the
+   * cached socket and clears the memo, so the next call opens a fresh one. Unlike `dispose()`, the
+   * death handlers and pending request registry stay: screens are still mounted and still listening.
+   *
+   * The REST surface holds no socket — there it is a no-op.
+   */
+  resetTransport(): void;
 };
 
 /**
@@ -1659,6 +1671,21 @@ function createDashboardBackend(settings: Settings): Backend {
       return client.createProfile(input);
     },
 
+    resetTransport() {
+      try {
+        socket?.close();
+      } catch {
+        /* already gone — closing it twice is the normal case here */
+      }
+      /**
+       * The memo is what made the corpse reusable: `socketPromise` is only replaced when `socket` is
+       * already falsy, and `state.closed` never flips for a socket the OS killed while the app was
+       * suspended. Clearing both is the whole fix.
+       */
+      socket = null;
+      socketPromise = null;
+    },
+
     dispose() {
       try {
         socket?.close();
@@ -1892,6 +1919,12 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
         new ApiError(t.errors.server(501, t.errors.profileCreateUnsupported), { kind: 'http', status: 501 }),
       );
     },
+
+    /**
+     * 0.23.1 — the legacy surface has no shared socket: every call is its own `fetch`, so there is
+     * nothing to drop and a reconnect is just the next request.
+     */
+    resetTransport: () => undefined,
 
     dispose: () => undefined,
   };

@@ -27,6 +27,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 
 import { ConnectivityBanner } from '../src/ConnectivityBanner';
+import { runLive } from '../src/logic/connectionRun';
 import type { Diagnostic } from '../src/ConnectivityContext';
 // 0.16.0 W3 — the Activity sheet. It reads rows the roster already polls.
 import { ActivitySheet } from '../src/ActivitySheet';
@@ -399,13 +400,22 @@ export default function RosterScreen() {
    */
   const contactDiagnostic = useMemo<Diagnostic | null>(() => {
     if (!roster.contactError) return null;
+    /**
+     * 0.23.1 — A FAILED CALL DURING A RECONNECT IS NOT AN ANSWER.
+     *
+     * This override used to paint the moment any `/api/profiles` call failed, including the one that
+     * raced the connect pass on the way back from the background — so the app accused the network a
+     * second before it had reconnected, and the accusation outlived the reconnect. While a run is
+     * live the banner belongs to the run (a spinner); the message appears only if the run gives up.
+     */
+    if (runLive(roster.run)) return null;
     return {
       ...roster.diagnostic,
       stage: 'failed',
       gatewayAnswering: false,
       message: `${t.roster.profileErrorTitle}: ${normalizeError(roster.contactError).message}`,
     };
-  }, [roster.contactError, roster.diagnostic]);
+  }, [roster.contactError, roster.diagnostic, roster.run]);
 
   /**
    * 0.9.0 E — the batch resolves against WHAT IS ON SCREEN. This is the desktop's own fix
@@ -565,6 +575,7 @@ export default function RosterScreen() {
 
   const bannerInput = {
     stage: roster.diagnostic.stage,
+    runLive: runLive(roster.run),
     contactError: Boolean(roster.contactError),
     feedError: Boolean(roster.feedError),
     rowCount: roster.listRows.length,
@@ -680,6 +691,7 @@ export default function RosterScreen() {
           <ConnectivityBanner
             diagnostic={contactDiagnostic}
             busy={roster.connectivityBusy}
+            run={roster.run}
             onRecheck={roster.recheck}
             onOpenSettings={() => router.push('/settings')}
           />
@@ -689,6 +701,7 @@ export default function RosterScreen() {
         <ConnectivityBanner
           diagnostic={roster.diagnostic}
           busy={roster.connectivityBusy}
+          run={roster.run}
           onRecheck={roster.recheck}
           onOpenSettings={() => router.push('/settings')}
         />

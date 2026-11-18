@@ -4426,3 +4426,58 @@ release is built and shipped, not device-verified.
   "machinery" on reasoning must keep its `content` as a bubble; the two fields coexist on the wire.
 - **A `PROGRESS.md` record must be written in the same pass as the build**, with the install line, or
   the next session plans against a release it cannot prove happened.
+
+## 0.23.1 — a resume is a reconnect, and nothing shouts until it is over (2026-11-18)
+
+Pedro: *"if the user opens the app, minimizes it, then returns to the app, it shows an error that it's
+not connected. create a workflow that shows it's connecting, and then only alert if it fails. try main,
+then fall back method before giving the error."* He picked option **A** — fall back across the routes
+already configured, not across transports.
+
+**Cause — a race, not a dead network.** On return from the background two things started at once and
+neither knew about the other: the connect pass re-probed every route (banner → `connecting`), and the
+screens' own calls went out over the socket the OS had killed while the app was suspended — which is
+still marked open, so `shared()` handed the corpse back and the call rode it to its timeout. That
+failure reached `app/index.tsx:contactDiagnostic`, which turned ANY `profileError` into a `failed`
+diagnostic and painted it **over** the pass that was already succeeding. The accusation then outlived
+the reconnect, because nothing clears it until a later successful load. Route failover itself was
+already there (`connectThrough` probes in strict priority order); what was missing was a run that owns
+the sequence and one answer to "may this error be shown yet?".
+
+**The run** (`src/logic/connectionRun.ts`, pure): `connecting → (data failed) → retrying/fallback →
+ready | failed`. Two facts per attempt, kept apart because they settle at different times and the race
+between them *is* the bug: `transport` (did a route answer — `unknown` while the pass runs) and
+`dataFailed` (did a real call fail). A data failure while the transport is `unknown` is **absorbed**,
+never answered; when the transport reports `ok` an absorbed failure arms the **one** fallback retry.
+Only that retry failing — or a transport that never came back — reaches `failed`, and `failed` is the
+only stage allowed to paint. `mayResetTransport` exists because the socket may be carrying a live turn:
+only a **foreground** return drops the cached transport, never a network change or a manual re-check.
+
+**Wiring.** `ConnectivityContext` begins a run on every pass (with the trigger's own reason) and settles
+its transport half; `useRoster` reports the data half from `/api/profiles`, resets the transport and
+reloads on foreground, and fires the single fallback retry when the run arms it; `app/index.tsx` returns
+`null` from `contactDiagnostic` while a run is live; `ConnectionBanner`/`ConnectivityBanner` paint the
+spinner with the attempt's label (`Connecting…` / `Connecting… trying the backup route`); `banner.ts`
+shows the strip while a run lives, even over a painted roster. `Backend.resetTransport()` closes the
+cached socket and clears the memo but KEEPS the death handlers — screens are still mounted and still
+listening, unlike `dispose()`.
+
+**Verified.** `npx tsx tests/run.ts` → **451/451** (449 + 2 new: the full ladder including the absorbed
+failure and `[connecting, retrying, failed]` ordering, and the reset/expiry rules); `npm run typecheck`
+silent. Mutant confirmed red: making `noteDataFail` go straight to `failed` (the reported bug, exactly)
+fails check 231 and nothing else. `bash tests/run.sh` note: the mock gateway's port 8791 was held by an
+unrelated MMAPP dev helper on this box, so the suite ran with `PERSONAE_MOCK_PORT=8797` — the override
+exists for precisely that.
+
+**Artifact.** `dist/personae-0.23.1.apk` — 131,873,081 B, sha256
+`18900b4a8744ddba0ee211eae6311fea2f902cd53ec0504c6a3afee4098a3cbf`, `versionName 0.23.1` /
+`versionCode 40` read back from `output-metadata.json`. The shipped Hermes bundle carries the new
+fallback label (`strings -el assets/index.android.bundle | grep -c "trying the backup route"` → 1), so
+the workflow is in the artifact and not only in the tree. Note for the next reader: `grep` on
+`index.android.bundle` silently misses non-ASCII strings because Hermes stores them UTF-16 —
+`grep -a "Connecting"` returns 0 on a bundle that certainly contains it. Use `strings -el` for those.
+
+**Install: tap-link.** `~/.hermes/scripts/ship-apk.sh` found the phone not answering on the tailnet at
+ship time, so no adb branch: served at `http://100.106.51.4:8099/personae-0.23.1.apk`. The installed
+version has NOT been read back, and the behaviour itself (minimise → return) needs the device: the run
+is proven by the suite, not yet by the phone.

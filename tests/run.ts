@@ -425,6 +425,17 @@ import {
   toggleKey,
   verbScope,
 } from '../src/logic/selection';
+import {
+  beginRun,
+  mayPaintError,
+  mayResetTransport,
+  noteDataFail,
+  noteDataOk,
+  noteTransport,
+  runExpired,
+  runLive,
+  shouldSuppressError,
+} from '../src/logic/connectionRun';
 import { showsConnectionBanner, CONNECTION_STRIP_ALWAYS } from '../src/roster/banner';
 import { horizontalInset, isShortViewport, screenInsets } from '../src/insets';
 import { sheetHeightFraction, sheetMaxHeight } from '../src/roster/sheet';
@@ -5105,22 +5116,101 @@ async function main(): Promise<void> {
   test('0.9.0 F: the routine connection strip is gone; the FAILURE disclosure stays', () => {
     assert.equal(CONNECTION_STRIP_ALWAYS, false, 'the routine strip is off by default');
     // a routine, healthy connection says nothing on the main screen
-    assert.equal(showsConnectionBanner({ stage: 'ready', contactError: false, feedError: false, rowCount: 12 }), false);
-    assert.equal(showsConnectionBanner({ stage: 'idle', contactError: false, feedError: false, rowCount: 0 }), false);
+    assert.equal(showsConnectionBanner({ stage: 'ready', runLive: false, contactError: false, feedError: false, rowCount: 12 }), false);
+    assert.equal(showsConnectionBanner({ stage: 'idle', runLive: false, contactError: false, feedError: false, rowCount: 0 }), false);
     // …but the three states the banner was BUILT for still speak
     assert.equal(
-      showsConnectionBanner({ stage: 'failed', contactError: false, feedError: false, rowCount: 0 }),
+      showsConnectionBanner({ stage: 'failed', runLive: false, contactError: false, feedError: false, rowCount: 0 }),
       true,
       'the connection failed AND the list is empty: this is the empty-list lie the banner kills',
     );
-    assert.equal(showsConnectionBanner({ stage: 'ready', contactError: true, feedError: false, rowCount: 0 }), true);
-    assert.equal(showsConnectionBanner({ stage: 'ready', contactError: false, feedError: true, rowCount: 3 }), true);
+    assert.equal(showsConnectionBanner({ stage: 'ready', runLive: false, contactError: true, feedError: false, rowCount: 0 }), true);
+    assert.equal(showsConnectionBanner({ stage: 'ready', runLive: false, contactError: false, feedError: true, rowCount: 3 }), true);
     // a failed connection WITH rows on screen is not an empty list — the rows speak for themselves
-    assert.equal(showsConnectionBanner({ stage: 'failed', contactError: false, feedError: false, rowCount: 7 }), false);
+    assert.equal(showsConnectionBanner({ stage: 'failed', runLive: false, contactError: false, feedError: false, rowCount: 7 }), false);
     // the flag §5 promises: one line restores 0.8.0, and the screen is wired to the module
     const src = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
     assert.match(src, /showsConnectionBanner\(bannerInput\)/);
     assert.match(src, /rowCount: roster\.listRows\.length/, 'the decision reads what would PAINT');
+  });
+
+  test('0.23.1: one reconnect run — connecting, then ONE fallback, and the error only at the end', () => {
+    const connecting = beginRun(1000, 'foreground');
+    assert.equal(connecting.stage, 'connecting');
+    assert.equal(runLive(connecting), true);
+    assert.equal(mayPaintError(connecting), false, 'nothing is shown while it is still trying');
+    assert.equal(shouldSuppressError(connecting), true);
+
+    const straight = noteTransport(beginRun(1000), true);
+    assert.equal(straight.stage, 'ready', 'transport good and nothing failed: done, no message');
+    assert.equal(straight.error, null);
+
+    // A call failed BEFORE the pass settled -> absorbed, never answered. This is the resume race.
+    const absorbed = noteDataFail(beginRun(1000, 'foreground'), new Error('boom'));
+    assert.equal(absorbed.stage, 'connecting', 'the pass is still choosing a route: do not retry yet');
+    assert.notEqual(absorbed.error, null, 'the failure is kept for the diagnostics line');
+    assert.equal(shouldSuppressError(absorbed), true, 'and it is NOT painted');
+
+    // …then the pass answers: the fallback attempt is armed, still nothing shown.
+    const retrying = noteTransport(absorbed, true);
+    assert.equal(retrying.stage, 'retrying');
+    assert.equal(retrying.attempt, 'fallback');
+    assert.equal(retrying.error, null, 'the old failure is cleared when the retry is armed');
+    assert.equal(mayPaintError(retrying), false, 'the backup has not tried yet');
+
+    assert.equal(noteDataOk(retrying).stage, 'ready', 'the retry answered');
+
+    const failed = noteDataFail(retrying, new Error('still down'));
+    assert.equal(failed.stage, 'failed');
+    assert.equal(mayPaintError(failed), true, 'NOW it is an error');
+    assert.equal(runLive(failed), false);
+
+    // A transport that never comes back ends it with no second attempt: the pass already tried every
+    // route in priority order, so there is nothing left to fall back to.
+    const down = noteTransport(beginRun(1000), false);
+    assert.equal(down.stage, 'failed');
+    assert.equal(down.transport, 'down');
+
+    // a settled run ignores late data noise instead of resurrecting itself
+    assert.equal(noteDataFail(straight, new Error('late')).stage, 'ready');
+    assert.equal(noteTransport(failed, true).stage, 'failed', 'a dead run cannot be revived by a pass');
+
+    // …and the screen consults it before painting the profiles failure
+    const idx = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+    assert.match(idx, /if \(runLive\(roster\.run\)\) return null/, 'a live run owns the banner');
+
+    // MUTATION: make `noteDataFail` go straight to 'failed' -> `absorbed.stage` reads 'failed' and the
+    // "not painted while trying" assertions go red: the reported bug, re-created exactly.
+    // MUTATION: let `noteTransport` return 'ready' regardless of `dataFailed` -> `retrying` never
+    // happens and the fallback assertions go red (no second attempt at all).
+  });
+
+  test('0.23.1: only a FOREGROUND return drops the socket, and a stale run cannot spin forever', () => {
+    assert.equal(mayResetTransport(beginRun(1, 'foreground')), true);
+    assert.equal(mayResetTransport(beginRun(1, 'network')), false, 'a live turn may be riding this socket');
+    assert.equal(mayResetTransport(beginRun(1, 'manual')), false);
+    assert.equal(mayResetTransport(beginRun(1, 'start')), false);
+    assert.equal(
+      mayResetTransport(noteDataOk(noteTransport(beginRun(1, 'foreground'), true))),
+      false,
+      'a settled run has nothing to reset',
+    );
+
+    const live = beginRun(1000, 'foreground');
+    assert.equal(runExpired(live, 5000, 8000), false);
+    assert.equal(runExpired(live, 9500, 8000), true, 'past the budget a live run counts as failed');
+    assert.equal(runExpired(live, 9500, 0), false, 'no budget configured imposes no deadline here');
+    assert.equal(runExpired(noteTransport(live, true), 99999, 8000), false, 'a settled run never expires');
+
+    // the strip is on screen WHILE the run lives, whatever the roster already holds
+    assert.equal(
+      showsConnectionBanner({ stage: 'ready', runLive: true, contactError: false, feedError: false, rowCount: 40 }),
+      true,
+    );
+    assert.equal(
+      showsConnectionBanner({ stage: 'ready', runLive: false, contactError: false, feedError: false, rowCount: 40 }),
+      false,
+    );
   });
 
   test('0.9.0 F: the trailing "51 automatic…" line is gone and the honesty line is not', () => {

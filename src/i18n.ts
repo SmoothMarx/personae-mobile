@@ -697,6 +697,12 @@ const en = {
     tunnelUp: 'Connected',
     tunnelDown: 'Disconnected',
     tunnelProbing: 'Connecting…',
+    /**
+     * 0.19.2 — the second attempt of a reconnect run. Says "backup" rather than "failed": the first try
+     * has not failed yet, it just did not answer in time, and the sentence must not accuse anything
+     * until the run is over.
+     */
+    connectingFallback: 'Connecting… trying the backup route',
     noneChosen: 'None',
     diagTrigger: 'Last request to the tunnel',
     diagVpnHint: 'The active network has a VPN — a hint, not proof',
@@ -1687,6 +1693,7 @@ const pt: PtStrings = {
     tunnelUp: 'Ligado',
     tunnelDown: 'Desligado',
     tunnelProbing: 'A ligar…',
+    connectingFallback: 'A ligar… a tentar a rota alternativa',
     noneChosen: 'Nenhuma',
     diagTrigger: 'Último pedido ao túnel',
     diagVpnHint: 'A rede ativa tem VPN — indício, não prova',

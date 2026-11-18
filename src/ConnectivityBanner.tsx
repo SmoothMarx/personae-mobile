@@ -11,6 +11,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import type { Diagnostic } from './ConnectivityContext';
 import { t } from './i18n';
+import { runLive, type ConnectionRun } from './logic/connectionRun';
 import { colors, font, radius, space } from './theme';
 import { scalePx, type TextScaleStep } from './textScale';
 import { useTextScale } from './SettingsContext';
@@ -18,12 +19,31 @@ import { useTextScale } from './SettingsContext';
 export function ConnectivityBanner(props: {
   diagnostic: Diagnostic;
   busy: boolean;
+  /** 0.23.1 — the reconnect run; when live it owns this banner. */
+  run?: ConnectionRun | null;
   onRecheck: () => void;
   onOpenSettings: () => void;
 }) {
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
-  const { diagnostic, busy } = props;
+  const { diagnostic, busy, run } = props;
+
+  /**
+   * 0.23.1 — THE RECONNECT RUN OWNS THE STRIP. While it is live this is a spinner and nothing else:
+   * no message, no "Check again", no route — an error during a reconnect is not information, it is
+   * noise from a call that raced the pass. The label names the attempt (main or backup), so a slow
+   * fallback looks different from a stalled first try.
+   */
+  if (run && runLive(run)) {
+    return (
+      <View style={[styles.banner, styles.info]}>
+        <ActivityIndicator color={colors.accent} size="small" />
+        <Text style={styles.text} numberOfLines={2}>
+          {run.attempt === 'fallback' ? t.connectivity.connectingFallback : t.connectivity.tunnelProbing}
+        </Text>
+      </View>
+    );
+  }
 
   if (diagnostic.stage === 'connecting' || busy) {
     return (

@@ -24,6 +24,12 @@ export const CONNECTION_STRIP_ALWAYS = false;
 
 export type BannerInput = {
   stage: ConnectStage;
+  /**
+   * 0.23.1 — a reconnect run is in flight. The strip is shown while it runs, because "Connecting…" is
+   * exactly the thing he asked to see instead of an accusation; it is not a status strip in the sense
+   * this module rejects (it never says "connected", and it leaves when the run settles).
+   */
+  runLive: boolean;
   /** `/api/profiles` failed on a surface that has profiles (F7). */
   contactError: boolean;
   /** The feed call failed. */
@@ -34,6 +40,8 @@ export type BannerInput = {
 
 export function showsConnectionBanner(input: BannerInput): boolean {
   if (CONNECTION_STRIP_ALWAYS) return true;
+  // A reconnect in flight always says so, even over a painted roster: that is the whole request.
+  if (input.runLive) return true;
   if (input.contactError || input.feedError) return true;
   return input.stage === 'failed' && input.rowCount === 0;
 }

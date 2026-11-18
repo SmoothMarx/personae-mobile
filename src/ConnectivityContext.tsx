@@ -32,6 +32,15 @@ import {
   triggerTailscaleConnect,
   vpnTransportActive,
 } from './native/tailscale';
+import {
+  beginRun,
+  IDLE_RUN,
+  noteDataFail,
+  noteDataOk,
+  noteTransport,
+  type ConnectionRun,
+  type RunReason,
+} from './logic/connectionRun';
 import { effectiveRoutes, hostOf, portOf, type RouteCandidate, type RouteProblem } from './routes';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 import { useSettings } from './SettingsContext';
@@ -80,6 +89,15 @@ export type ConnectivityValue = {
   diagnostic: Diagnostic;
   /** True while a connect pass is in flight. */
   busy: boolean;
+  /**
+   * 0.23.1 — the reconnect run. One owner for "is a reconnect in flight, and may an error be shown
+   * yet"; `src/logic/connectionRun.ts` holds the policy. Screens read it, they do not reason about it.
+   */
+  run: ConnectionRun;
+  /** A real call answered — the run may settle (see `noteDataOk`). */
+  reportDataOk: () => void;
+  /** A real call failed — absorbed while the transport is unknown, retried once, then shown. */
+  reportDataFail: (error: unknown) => void;
   recheck: () => void;
   openTailscale: () => Promise<boolean>;
 };
@@ -88,6 +106,9 @@ const ConnectivityContext = createContext<ConnectivityValue>({
   activeUrl: '',
   diagnostic: EMPTY_DIAGNOSTIC,
   busy: false,
+  run: IDLE_RUN,
+  reportDataOk: () => undefined,
+  reportDataFail: () => undefined,
   recheck: () => undefined,
   openTailscale: async () => false,
 });
@@ -119,6 +140,18 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
   const [activeUrl, setActiveUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [signal, setSignal] = useState(0);
+  /**
+   * 0.23.1 — the resume/reconnect run. Begun by the pass below (which is exactly the set of triggers a
+   * reconnect has: cold start, foreground return, network change, manual re-check), settled by the pass
+   * result and by whatever the screens' own calls did while it ran.
+   */
+  const [run, setRun] = useState<ConnectionRun>(IDLE_RUN);
+  /**
+   * 0.23.1 — WHY this pass is starting. Set by each trigger before it bumps `signal`, because the pass
+   * effect cannot tell a foreground return from a network change and only a foreground return may drop
+   * the cached transport (see `mayResetTransport`).
+   */
+  const reason = useRef<RunReason>('start');
 
   const settingsRef = useRef<Settings>(settings);
   settingsRef.current = settings;
@@ -128,7 +161,10 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
   /** Survives between runs on purpose: a route that is dead stays dead until the network changes. */
   const cache = useRef(createProbeCache());
 
-  const recheck = useCallback(() => setSignal((value) => value + 1), []);
+  const recheck = useCallback(() => {
+    reason.current = 'manual';
+    setSignal((value) => value + 1);
+  }, []);
 
   // ── network change + foreground/background ────────────────────────────────────
   useEffect(() => {
@@ -146,6 +182,7 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
           // Any transition (wifi -> cellular, tunnel up, tunnel down) invalidates every cached
           // probe: the addresses that answered a moment ago may not be reachable now.
           cache.current.reset();
+          reason.current = 'network';
           setSignal((value) => value + 1);
         });
       }
@@ -160,6 +197,7 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
       // Leaving the foreground cancels in-flight polling; returning re-probes from scratch.
       if (next === 'active' && !wasForeground) {
         cache.current.reset();
+        reason.current = 'foreground';
         setSignal((value) => value + 1);
       }
     });
@@ -181,12 +219,17 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
 
     if (!configured) {
       setActiveUrl('');
+      setRun(IDLE_RUN);
       setDiagnostic((prev) => ({ ...prev, stage: 'idle', chosenRoute: null, gatewayAnswering: false, message: null }));
       return;
     }
 
     let cancelled = false;
     setBusy(true);
+    /** 0.23.1 — a new pass is a new run, and every stale failure dies with the old one. */
+    setRun(beginRun(Date.now(), reason.current));
+    // Spent: the next pass defaults to `start` unless a trigger names itself.
+    reason.current = 'start';
     setDiagnostic((prev) => ({
       ...prev,
       stage: 'connecting',
@@ -267,6 +310,11 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
         message,
         canTrigger,
       }));
+      /**
+       * 0.23.1 — the transport half of the run. `reachable` is the pass's own verdict across every
+       * route in priority order, so `false` here means there is no second transport to try.
+       */
+      setRun((prev) => noteTransport(prev, reachable));
       setBusy(false);
 
       // Persist the diagnostics that are meant to survive a restart. `everReachedGateway` is the
@@ -282,6 +330,7 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
     })().catch(() => {
       if (cancelled || runToken.current !== token) return;
       setBusy(false);
+      setRun((prev) => noteTransport(prev, false));
       setDiagnostic((prev) => ({ ...prev, stage: 'failed', message: t.connectivity.setupIncomplete }));
     });
 
@@ -297,9 +346,13 @@ export function ConnectivityProvider({ children }: { children: React.ReactNode }
     return openPackage(pkg);
   }, []);
 
+  /** 0.23.1 — the screens feed their own outcomes in; the policy lives in `connectionRun.ts`. */
+  const reportDataOk = useCallback(() => setRun((prev) => noteDataOk(prev)), []);
+  const reportDataFail = useCallback((error: unknown) => setRun((prev) => noteDataFail(prev, error)), []);
+
   const value = useMemo<ConnectivityValue>(
-    () => ({ activeUrl, diagnostic, busy, recheck, openTailscale }),
-    [activeUrl, diagnostic, busy, recheck, openTailscale],
+    () => ({ activeUrl, diagnostic, busy, run, reportDataOk, reportDataFail, recheck, openTailscale }),
+    [activeUrl, diagnostic, busy, run, reportDataOk, reportDataFail, recheck, openTailscale],
   );
 
   return <ConnectivityContext.Provider value={value}>{children}</ConnectivityContext.Provider>;

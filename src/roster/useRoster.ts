@@ -147,7 +147,7 @@ export function useRoster() {
   const router = useRouter();
   const { settings, ready, update } = useSettings();
   const { backend } = useBackend();
-  const { diagnostic, busy, recheck } = useConnectivity();
+  const { diagnostic, busy, recheck, run, reportDataOk, reportDataFail } = useConnectivity();
 
   const [prefs, setPrefs] = useState<RosterPrefs>(EMPTY_PREFS);
   const [prefsReady, setPrefsReady] = useState(false);
@@ -315,6 +315,8 @@ export function useRoster() {
           if (loadToken.current !== token) return;
           setProfiles(rows);
           setProfileError(null);
+          // 0.23.1 — the run's data half: this call answering is what settles a reconnect.
+          reportDataOk();
         })
         .catch((error) => {
           if (loadToken.current !== token) return;
@@ -323,6 +325,11 @@ export function useRoster() {
           log.error('api', `GET /api/profiles → ${normalizeError(error).message}`);
           setProfiles([]);
           setProfileError(error);
+          /**
+           * 0.23.1 — reported, not painted yet. The run decides: absorbed while the connect pass is
+           * still choosing a route, one fallback retry once it has, and only then a visible error.
+           */
+          reportDataFail(error);
         });
 
       const feedPromise = backend
@@ -355,13 +362,44 @@ export function useRoster() {
       setLoading(false);
       setRefreshing(false);
     },
-    [backend, configured],
+    [backend, configured, reportDataFail, reportDataOk],
   );
 
   useEffect(() => {
     if (!ready) return;
     void loadAll();
   }, [ready, loadAll]);
+
+  /**
+   * 0.23.1 — A RETURN FROM THE BACKGROUND IS A RECONNECT, NOT A REFRESH.
+   *
+   * The socket the OS killed while the app was suspended is still marked open (`state.closed` never
+   * flipped), so the next call rides the corpse to its timeout and comes back as "could not reach the
+   * gateway" — a second before the app had reconnected. Drop the transport first, then reload through
+   * the run, which absorbs the failure and retries once before anything is shown.
+   */
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      backend.resetTransport();
+      void loadAll({ silent: true });
+    });
+    return () => subscription.remove();
+  }, [backend, loadAll]);
+
+  /**
+   * 0.23.1 — THE FALLBACK ATTEMPT. When the run arms `retrying` (transport good, data failed) this is
+   * the one retry, on whichever route the pass chose. Guarded by the run's own identity so a re-render
+   * or a second failure can never start a second retry — the ladder is one rung, and `failed` has no
+   * successor.
+   */
+  const retriedFor = useRef(0);
+  useEffect(() => {
+    if (run.stage !== 'retrying' || run.attempt !== 'fallback') return;
+    if (retriedFor.current === run.startedAt) return;
+    retriedFor.current = run.startedAt;
+    void loadAll({ silent: true });
+  }, [run.stage, run.attempt, run.startedAt, loadAll]);
 
   // ── contacts: the server's rows, or the honest failure (F7) ─────────────────
   const contactsResult = useMemo(
@@ -1076,6 +1114,8 @@ export function useRoster() {
     diagnostic,
     connectivityBusy: busy,
     recheck,
+    /** 0.23.1 — the reconnect run: who is in flight, and whether an error may be shown yet. */
+    run,
     syncStatus,
     /** 0.9.0 I — the portable-preference document's own status, shown on the Settings page. */
     preferenceSyncStatus: preferenceSync,
