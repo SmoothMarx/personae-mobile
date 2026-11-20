@@ -626,7 +626,11 @@ export default function ThreadScreen() {
 
   useEffect(
     () => () => {
-      handleRef.current?.close();
+      // 0.23.3 — leaving the thread DETACHES, it does not stop. `handleRef` is the prompt stream;
+      // its `close()` sends `session.interrupt` unless told otherwise, so a bare close here killed a
+      // running turn on the back button / thread switch / app kill. The Stop button still interrupts
+      // (`stop()` below); this cleanup only drops the subscription and the turn keeps running.
+      handleRef.current?.close({ interrupt: false });
       watchRef.current?.close();
       watchRef.current = null;
       backend.dispose();

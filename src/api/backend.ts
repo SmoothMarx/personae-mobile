@@ -1215,7 +1215,28 @@ function createDashboardBackend(settings: Settings): Backend {
       })();
 
       return {
-        close: () => {
+        close: (options?: { interrupt?: boolean }) => {
+          /**
+           * 0.23.3 — LEAVING IS NOT STOPPING.
+           *
+           * `close()` used to do both: drop the stream AND send `session.interrupt`. The screen's
+           * unmount cleanup calls it, so the back button, opening another thread, a profile switch or
+           * an app kill each killed the running turn — the phone's version of "closing the tab kills
+           * the work". The turn belongs to the GATEWAY, not to this screen: the gateway already keeps
+           * a clientless turn alive and the next mount follows it through `watchSession`.
+           *
+           * So the interrupt is now the caller's explicit choice. `{ interrupt: false }` unsubscribes
+           * and says NOTHING to the server — not even `onClose({ aborted: true })`, which would paint
+           * a live turn as truncated. The Stop button stays `close()`, whose default is unchanged.
+           */
+          if (options?.interrupt === false) {
+            if (!settled) {
+              settled = true;
+              for (const off of offs.splice(0)) off();
+              offDeath();
+            }
+            return;
+          }
           const target = live;
           if (target && !target.closed) {
             // 0.14.0 W1 — the interrupt is session-scoped too, so it names the LEASE: an interrupt sent

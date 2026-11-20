@@ -38,7 +38,7 @@ export type StreamRequest = {
   body: string;
 };
 
-export type StreamHandle = { close: () => void };
+export type StreamHandle = { close: (options?: { interrupt?: boolean }) => void };
 
 export type StreamTransport = (request: StreamRequest, callbacks: StreamCallbacks) => StreamHandle;
 

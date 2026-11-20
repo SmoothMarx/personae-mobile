@@ -4529,3 +4529,48 @@ document (`plugin.js` `buildPut`). It is the authoritative author for its own id
 is narrower — a stale pane pushing its list over a phone-created section — but it is the same class of
 bug and the same writer pattern would close it. Not touched here: the pane is on hq-windows and this
 release is a client build.
+
+## 0.23.3 — leaving a thread detaches; only Stop stops
+
+**Report (Pedro, 2026-11-20).** "When the message is sent by the client, it should continue regardless.
+It should be working in the background. When the user returns, it should re-connect automatically,
+probably with the answer already done." Measured on the gateway: the turn died with
+`Interrupt requested (hard): explicit stop requested` 18 ms BEFORE its socket closed, with
+`reaped_sessions=0 detached_sessions=0` — so nothing on the server killed it.
+
+**Cause.** `chatStream`'s handle did two jobs in one call: `close()` dropped the stream **and** sent
+`session.interrupt` (`src/api/backend.ts`), and the thread screen calls `close()` from its unmount
+cleanup (`app/thread/[id].tsx`). The back button, opening another thread, a profile switch or an app
+kill therefore killed the running turn — the phone's version of "closing the tab kills the work". The
+turn belongs to the GATEWAY: it already keeps a clientless turn alive (activity-fresh, interrupted only
+after 600 s of no API wait / token / tool heartbeat), and the app already reattaches through
+`watchSession` + `session.activate` (0.11.0 R7).
+
+**Fix.** `StreamHandle.close(options?: { interrupt?: boolean })`; `{ interrupt: false }` unsubscribes
+and says nothing to the server — not even `onClose({ aborted: true })`, which would paint a live turn as
+truncated. The unmount cleanup passes it. `close()` keeps its old meaning, so the Stop button, the
+gradient Stop in the composer and the notification's Stop action all still interrupt.
+
+**Verified.** `npm run typecheck` silent; `npx tsx tests/run.ts` → **455/455** (453 + 2). The two new
+checks are behavioural, not source-reading: the mock dashboard records every WS method, so check 142
+asserts NO `session.interrupt` after a `{ interrupt: false }` close and check 143 asserts exactly one
+after a default `close()`. **Mutant confirmed red**: with `backend.ts` reverted, 142 fails (454/455) and
+the first draft of 142 was itself caught passing for the wrong reason (it waited for `submits() >= 1`,
+already true from an earlier test, so it closed a handle that had not opened yet — fixed to wait for the
+count to GROW before closing).
+
+**Artifact.** `dist/personae-0.23.3.apk` — 131,876,801 B, sha256
+`eee6db645727b34c5e95a547af49671c920edbd132413412c0f8be4cba985193`, `versionName 0.23.3` /
+`versionCode 42` from `output-metadata.json`, release key `bd40e005…37f26` (same as 0.23.2, so it
+installs straight over it). The bundle is a rebuild, not a copy: `assets/index.android.bundle` is
+`43e5f019…9fd70` where 0.23.2 shipped `f3be9b10…9af6`. Note the generated `android/app/build.gradle`
+carries its own copy of the version fields — `app.json` alone does not reach the APK; both were bumped
+here (a future `expo prebuild` re-derives 42 from `app.json`).
+Install: tap-link (`http://100.106.51.4:8099/personae-0.23.3.apk`) — the phone was not answering on the
+tailnet at ship time, so no adb branch.
+
+**Still open, and named so it is not mistaken for done.** (1) The desktop's `?resume=` route and this
+phone's `watchSession` both reattach, but nothing proves the *answer was already complete* on a real
+device — that is a MANUAL check: send a long turn, press back, wait, return. (2) The 600 s
+activity-stale interrupt is server policy and untouched; a turn that goes quiet for 10 minutes without a
+tool heartbeat is still stopped.

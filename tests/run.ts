@@ -3440,6 +3440,52 @@ async function main(): Promise<void> {
     await expectRawSocketFailure(`${dashboard.wsUrl}?ticket=${ticket}`);
   });
 
+  /**
+   * 0.23.3 L1 — LEAVING IS NOT STOPPING.
+   *
+   * `chatStream`'s handle used to do both jobs: `close()` dropped the stream AND sent
+   * `session.interrupt`. The thread screen calls it from its unmount cleanup, so the back button, a
+   * thread switch, a profile switch or an app kill each killed the running turn — measured on the
+   * phone as "Response stopped" under a reply the person never stopped. The turn belongs to the
+   * gateway; the screen only holds a subscription.
+   *
+   * Both halves are pinned here, because a fix that made `close()` silent everywhere would trade one
+   * bug for another: the Stop button must still interrupt.
+   */
+  test('0.23.3 L1: leaving a thread detaches the stream and sends NO interrupt', async () => {
+    const backend = createBackend(settingsFor(dashboard.url, { apiKey: DASH_BEARER, surface: 'dashboard' }));
+    const interrupts = () => dashboard.rpcCalls.filter((call) => call.method === 'session.interrupt').length;
+    const submits = () => dashboard.rpcCalls.filter((call) => call.method === 'prompt.submit').length;
+    const baseline = interrupts();
+    const before = submits();
+
+    const leaving = backend.chatStream('sess-1', 'Olá', { onError: () => {}, onClose: () => {} });
+    await waitFor(() => submits() > before);
+    leaving.close({ interrupt: false });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    assert.equal(interrupts(), baseline, 'the unmount path must leave the turn running');
+
+    backend.dispose();
+  });
+
+  test('0.23.3 L1: the Stop button still interrupts on the default close()', async () => {
+    const backend = createBackend(settingsFor(dashboard.url, { apiKey: DASH_BEARER, surface: 'dashboard' }));
+    const interrupts = () => dashboard.rpcCalls.filter((call) => call.method === 'session.interrupt').length;
+    const submits = () => dashboard.rpcCalls.filter((call) => call.method === 'prompt.submit').length;
+    const baseline = interrupts();
+    const before = submits();
+
+    const stopping = backend.chatStream('sess-1', 'Outra', { onError: () => {}, onClose: () => {} });
+    await waitFor(() => submits() > before);
+    stopping.close();
+
+    await waitFor(() => interrupts() > baseline);
+    assert.equal(interrupts(), baseline + 1, 'an explicit Stop is still one interrupt');
+
+    backend.dispose();
+  });
+
   // ══════════════════════ 0.5.0 — the roster becomes the plugin's roster (F5) ══════════════════
   // The main view is a vertical list of FACES that expand in place, with groups, a search bar,
   // status lights and colour that fills. Everything that decides what the screen draws lives in
