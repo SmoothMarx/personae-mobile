@@ -19,7 +19,13 @@ export type ErrorKind =
   | 'timeout'
   | 'http'
   | 'parse'
-  | 'stream';
+  | 'stream'
+  /** The native loopback listener is absent from this build (an older APK, Expo Go, tests). */
+  | 'unavailable'
+  /** The session could not be refreshed; the credential has been cleared and sign-in is required. */
+  | 'signed-out'
+  /** `/auth/native/token` refused a single-use code (400). */
+  | 'invalid_code';
 
 export class ApiError extends Error {
   readonly kind: ErrorKind;

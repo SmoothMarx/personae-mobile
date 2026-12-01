@@ -1,0 +1,7 @@
+{
+  "name": "loopback-auth",
+  "version": "0.1.0",
+  "description": "Personae: the RFC 8252 loopback listener that receives the dashboard's native sign-in code.",
+  "main": "index.ts",
+  "private": true
+}

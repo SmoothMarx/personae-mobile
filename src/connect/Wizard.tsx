@@ -34,6 +34,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { createBackend } from '../api/backend';
+import { isApiError } from '../api/errors';
+import { loginUrlState, exchangeCode } from '../auth/native';
+import { startLoopback, type LoopbackSession } from '../auth/loopback';
+import { authorizeUrl, challengeFor, makeVerifier } from '../auth/pkce';
+import { saveSessionTail } from '../auth/session';
 import { peerAddress, peerRoute, peersPort, type PeerRow, type PeersResult } from '../logic/peers';
 import { isPackageInstalled, probeTcp } from '../native/tailscale';
 import { inferRole, normalizeRouteUrl, orderRoutes } from '../routes';
@@ -79,6 +84,7 @@ import {
   type ProbeVerdict,
 } from '../pairing';
 import { checkBaseUrl } from '../settings';
+import { saveSettings } from '../settingsStore';
 import { useSettings, useTextScale } from '../SettingsContext';
 import { colors, font, radius, space } from '../theme';
 import { scalePx, type TextScaleStep } from '../textScale';
@@ -91,6 +97,27 @@ const SYSTEMD_LINES = [
   'systemctl --user status hermes-serve.service',
   'systemctl --user enable --now hermes-serve.service',
 ];
+
+/** 0.24.0 — the native sign-in's 180 s budget, so the button always returns to idle. */
+const SIGN_IN_TIMEOUT_MS = 180_000;
+
+class SignInTimeout extends Error {}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new SignInTimeout('sign-in timed out')), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 
 function failureText(error: unknown): string {
   if (!(error instanceof PairingError)) return t.connect.failNetwork;
@@ -495,6 +522,99 @@ export default function ConnectWizard(props: WizardProps = {}) {
     }
   }, [address, complete, settings.deviceLabel]);
 
+  /**
+   * 0.24.0 — native sign-in, the primary action on a gated dashboard.
+   *
+   * A loopback listener (RFC 8252) receives the gateway code, PKCE proves this phone started the
+   * request, and the resulting ACCESS token becomes `settings.apiKey` while the rotating refresh tail
+   * goes to its own secure-store entry. Every exit path dismisses the browser and closes the socket.
+   */
+  const signInNative = useCallback(async () => {
+    const checked = checkBaseUrl(address);
+    if (!checked.ok) {
+      setMessage({ text: t.errors.badBaseUrl(address), tone: 'bad' });
+      return;
+    }
+    let loop: LoopbackSession | null = null;
+    setBusy(true);
+    setMessage({ text: t.connect.nativeSignInBusy, tone: 'info' });
+    try {
+      loop = await startLoopback();
+      const verifier = makeVerifier();
+      const state = loginUrlState();
+      const challenge = await challengeFor(verifier);
+      const link = authorizeUrl(checked.value, { challenge, state, redirectUri: loop.redirectUri });
+      // The browser is dismissed in `finally`; the listener's callback is the thing we await.
+      void WebBrowser.openBrowserAsync(link).catch(() => null);
+      const callback = await withTimeout(loop.wait, SIGN_IN_TIMEOUT_MS);
+      if (callback.state !== state) {
+        setMessage({ text: t.errors.authStateMismatch, tone: 'bad' });
+        return;
+      }
+      if (!callback.code) {
+        setMessage({ text: t.errors.authInvalidCode, tone: 'bad' });
+        return;
+      }
+      const exchanged = await exchangeCode({
+        baseUrl: checked.value,
+        code: callback.code,
+        verifier,
+        fetchImpl: fetch,
+      });
+      const next = {
+        ...settings,
+        baseUrl: checked.value,
+        apiKey: exchanged.accessToken,
+        routes: [
+          {
+            role: inferRole(checked.value),
+            priority: 0,
+            url: checked.value,
+            insecure: checked.value.startsWith('http://'),
+            label: '',
+          },
+        ],
+      };
+      await saveSettings(next);
+      update(next, { persist: false });
+      await saveSessionTail(exchanged.tail);
+      try {
+        const response = await fetch(`${checked.value}/api/profiles`, {
+          headers: { Authorization: `Bearer ${exchanged.accessToken}`, Accept: 'application/json' },
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status} · /api/profiles`);
+        const body = (await response.json()) as { profiles?: unknown[] };
+        setAddress(checked.value);
+        setMessage({
+          text: `${t.connect.found((body.profiles ?? []).length)} · ${t.settings.wizSaved}`,
+          tone: 'ok',
+        });
+        setStep('check');
+      } catch (error) {
+        setMessage({ text: t.connect.verifyFailed(String((error as Error)?.message ?? error)), tone: 'bad' });
+      }
+    } catch (error) {
+      if (error instanceof SignInTimeout) {
+        setMessage({ text: t.errors.authTimeout(Math.round(SIGN_IN_TIMEOUT_MS / 1000)), tone: 'bad' });
+      } else if (isApiError(error) && error.kind === 'unavailable') {
+        setMessage({ text: t.errors.authUnavailable, tone: 'info' });
+      } else if (isApiError(error)) {
+        setMessage({ text: error.message, tone: 'bad' });
+      } else {
+        setMessage({ text: t.errors.authStateMismatch, tone: 'bad' });
+      }
+    } finally {
+      try {
+        WebBrowser.dismissBrowser();
+      } catch {
+        /* no browser is open */
+      }
+      loop?.close();
+      if (loop) void loop.wait.catch(() => undefined);
+      setBusy(false);
+    }
+  }, [address, settings, update]);
+
   const onScanned = useCallback(({ data }: { data: string }) => {
     if (scannedRef.current) return;
     const link = parseConnectLink(data);
@@ -856,6 +976,8 @@ export default function ConnectWizard(props: WizardProps = {}) {
       {dashboardOk && (
         <>
           <Text style={styles.step}>{stepSignIn.title}</Text>
+          <Btn label={t.connect.nativeSignIn} onPress={() => void signInNative()} disabled={busy} />
+          <Text style={styles.help}>{t.connect.nativeSignInHelp}</Text>
           {pairingAvailable ? (
             <>
               <Text style={styles.help}>{t.connect.pairHelp}</Text>

@@ -33,7 +33,15 @@ import { ApiError, httpError, normalizeError } from './errors';
 import { t } from '../i18n';
 import { addSecret, log } from '../logging';
 import { STATE_PLUGIN_PREFIX } from './client';
+import {
+  clearSessionCredential,
+  isSessionExpiredResponse,
+  loadSessionTail,
+  refreshOnce,
+  signedOutError,
+} from '../auth/session';
 import { checkBaseUrl, joinUrl, type Settings } from '../settings';
+import { saveSettings } from '../settingsStore';
 import type { InboundRequest, RequestCancel } from '../logic/requests';
 
 /**
@@ -294,22 +302,17 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
   // The live credential is registered with the redactor the moment the client exists, so it can
   // never reach an exported log — not even through a message someone else wrote.
   addSecret(settings.apiKey);
+  /** A refresh replaces the access token for every later request made by this client. */
+  let active = settings;
 
   let seq = 0;
 
-  async function json<T>(
-    path: string,
+  async function requestOnce(
+    url: string,
     init: RequestInit,
-    query?: Record<string, string | number | undefined>,
-  ): Promise<T> {
-    const connection = resolveDashboardConnection(settings);
-    let url = joinUrl(connection.baseUrl, path);
-    if (query) {
-      const params = Object.entries(query)
-        .filter(([, value]) => value !== undefined && value !== null && value !== '')
-        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
-      if (params.length) url = `${url}?${params.join('&')}`;
-    }
+    path: string,
+  ): Promise<{ response: Response; parsed: unknown }> {
+    const connection = resolveDashboardConnection(active);
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     const startedAt = Date.now();
@@ -343,8 +346,50 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
         if (response.ok) throw new ApiError(t.errors.badJson, { kind: 'parse', status: response.status });
       }
     }
-    if (!response.ok) throw httpError(response.status, parsed);
-    return (parsed ?? {}) as T;
+    return { response, parsed };
+  }
+
+  async function json<T>(
+    path: string,
+    init: RequestInit,
+    query?: Record<string, string | number | undefined>,
+  ): Promise<T> {
+    const connection = resolveDashboardConnection(active);
+    let url = joinUrl(connection.baseUrl, path);
+    if (query) {
+      const params = Object.entries(query)
+        .filter(([, value]) => value !== undefined && value !== null && value !== '')
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+      if (params.length) url = `${url}?${params.join('&')}`;
+    }
+    const first = await requestOnce(url, init, path);
+    // A refresh tail only exists for a native sign-in. A typed key on the legacy `:9222` surface that
+    // the server refuses is a WRONG KEY, not an expired session: never refresh it away.
+    const expired = first.response.status === 401
+      && isSessionExpiredResponse(first.response.status, first.parsed, path)
+      && Boolean(await loadSessionTail());
+    if (!first.response.ok && expired) {
+      const refreshed = await refreshOnce(doFetch);
+      if (!refreshed) {
+        active = await clearSessionCredential(active);
+        throw signedOutError();
+      }
+      active = { ...active, apiKey: refreshed.accessToken };
+      addSecret(active.apiKey);
+      await saveSettings(active);
+      const replay = await requestOnce(url, init, path);
+      if (!replay.response.ok) {
+        // A second 401 is final: clear the credential and land on sign-in, never loop.
+        if (replay.response.status === 401) {
+          active = await clearSessionCredential(active);
+          throw signedOutError();
+        }
+        throw httpError(replay.response.status, replay.parsed);
+      }
+      return (replay.parsed ?? {}) as T;
+    }
+    if (!first.response.ok) throw httpError(first.response.status, first.parsed);
+    return (first.parsed ?? {}) as T;
   }
 
   /** Mint a fresh, single-use WS ticket. Never cached: one ticket per connection. */
@@ -366,7 +411,7 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
    * events `{jsonrpc,method:"event",params:{type,payload,session_id,seq}}`.
    */
   async function connect(handlers: SocketHandlers = {}): Promise<DashboardSocket> {
-    const connection = resolveDashboardConnection(settings);
+    const connection = resolveDashboardConnection(active);
     const { ticket, ttlSeconds: ticketTtl } = await wsTicket();
     log.info('ws', t.log.wsOpening(connection.baseUrl, ticketTtl));
     const socket = socketFactory(wsUrlOf(connection.baseUrl, '/api/ws', ticket));
@@ -594,7 +639,7 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
   }
 
   return {
-    resolve: () => resolveDashboardConnection(settings),
+    resolve: () => resolveDashboardConnection(active),
     wsTicket,
 
     /** GET /api/profiles — the roster's source of truth, including `has_avatar`. */

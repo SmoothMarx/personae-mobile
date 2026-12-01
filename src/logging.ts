@@ -48,12 +48,12 @@ const PATTERNS: [RegExp, string][] = [
   // Authorization headers, wherever they are echoed.
   [/(authorization"?\s*[:=]\s*"?)(bearer\s+)?[A-Za-z0-9._~+/=-]{8,}/gi, `$1$2${REDACTED}`],
   [/(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${REDACTED}`],
-  // Query credentials: ?ticket=… , ?token=… , &api_key=…
-  [/([?&](?:ticket|token|api_key|apikey|key|access_token|refresh_token|password)=)[^&\s"']+/gi, `$1${REDACTED}`],
-  // JSON credential fields.
-  [/("(?:ticket|token|access_token|refresh_token|apiKey|api_key|password|secret|authorization)"\s*:\s*")[^"]*(")/gi, `$1${REDACTED}$2`],
+  // Query credentials: ?ticket=… , ?token=… , &api_key=… , and 0.24.0's native-auth values.
+  [/([?&](?:ticket|token|api_key|apikey|key|access_token|refresh_token|code|code_verifier|password)=)[^&\s"']+/gi, `$1${REDACTED}`],
+  // JSON credential fields (0.24.0 adds the PKCE code/verifier and both token names).
+  [/("(?:ticket|token|access_token|refresh_token|code|code_verifier|apiKey|api_key|password|secret|authorization)"\s*:\s*")[^"]*(")/gi, `$1${REDACTED}$2`],
   // Form-encoded credentials.
-  [/(\b(?:ticket|token|password|secret)=)[^&\s"']+/gi, `$1${REDACTED}`],
+  [/(\b(?:ticket|token|access_token|refresh_token|password|secret|code|code_verifier)=)[^&\s"']+/gi, `$1${REDACTED}`],
 ];
 
 const knownSecrets = new Set<string>();

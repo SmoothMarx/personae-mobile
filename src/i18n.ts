@@ -750,6 +750,12 @@ const en = {
     noBaseUrl: 'The server address is missing. Open Settings and enter it.',
     badBaseUrl: (v: string) => `The address "${v}" is not valid. It must start with http:// or https://`,
     noKey: 'The API key is missing. Open Settings and enter it.',
+    /** 0.24.0 — the access token lapsed and the refresh could not recover the session. */
+    signedOut: 'The session expired. Sign in to the dashboard again to continue.',
+    authInvalidCode: 'That sign-in code was already used or expired. Start sign-in again.',
+    authUnavailable: 'Native sign-in is not available in this build. Scan the QR code or paste a link instead.',
+    authTimeout: (sec: number) => `Sign-in did not finish within ${sec} s. Try again.`,
+    authStateMismatch: 'The sign-in response did not match this request. Nothing was saved.',
     unauthorized:
       'The gateway refused the API key (401). Check the key in Settings.',
     unauthorizedProfile: (p: string) =>
@@ -911,6 +917,10 @@ const en = {
     disconnected: 'Disconnected — the token and the address were removed from this phone.',
     /** The login screen's reason line: the gateway refused the stored token, so say why we are here. */
     loginRequired: (reason: string) => `The stored connection was refused. Sign in again. (${reason})`,
+    // ── 0.24.0 — the primary action on a gated dashboard ─────────────────────────────────────────
+    nativeSignIn: 'Sign in to the dashboard',
+    nativeSignInHelp: 'Opens the dashboard’s own sign-in page and returns to this phone with a 12-hour token.',
+    nativeSignInBusy: 'Waiting for the dashboard sign-in…',
   },
 
   // ── notifications (0.8.0 H): device-side, and never called "push" ──────
@@ -1741,6 +1751,12 @@ const pt: PtStrings = {
     noBaseUrl: 'Falta o endereço do gateway. Abre Definições e escreve-o.',
     badBaseUrl: (v: string) => `O endereço "${v}" não é válido. Tem de começar por http:// ou https://`,
     noKey: 'Falta a chave de API. Abre Definições e escreve-a.',
+    /** 0.24.0 — o token de acesso expirou e a renovação não recuperou a sessão. */
+    signedOut: 'A sessão expirou. Entra outra vez no dashboard para continuar.',
+    authInvalidCode: 'Esse código de entrada já foi usado ou expirou. Começa a entrada de novo.',
+    authUnavailable: 'A entrada nativa não está disponível nesta versão. Lê o código QR ou cola uma ligação.',
+    authTimeout: (sec: number) => `A entrada não terminou em ${sec} s. Tenta de novo.`,
+    authStateMismatch: 'A resposta da entrada não corresponde a este pedido. Nada foi guardado.',
     unauthorized:
       'A chave de API foi recusada pelo gateway (401). Confirma a chave em Definições.',
     unauthorizedProfile: (p: string) =>
@@ -1896,6 +1912,10 @@ const pt: PtStrings = {
     disconnect: 'Desligar',
     disconnected: 'Ligação removida — o token e o endereço foram apagados deste telefone.',
     loginRequired: (reason: string) => `A ligação guardada foi recusada. Entra de novo. (${reason})`,
+    // ── 0.24.0 — a ação principal num dashboard com autenticação ────────────────────────────────
+    nativeSignIn: 'Entrar no dashboard',
+    nativeSignInHelp: 'Abre a página de entrada do próprio dashboard e volta a este telefone com um token de 12 horas.',
+    nativeSignInBusy: 'À espera da entrada no dashboard…',
   },
 
   // ── notificações (0.8.0 H): locais, nunca chamadas "push" ────────────

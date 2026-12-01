@@ -4574,3 +4574,51 @@ phone's `watchSession` both reattach, but nothing proves the *answer was already
 device — that is a MANUAL check: send a long turn, press back, wait, return. (2) The 600 s
 activity-stale interrupt is server policy and untouched; a turn that goes quiet for 10 minutes without a
 tool heartbeat is still stopped.
+
+## 0.24.0 — the phone holds a gateway session, not a paired token (2026-12-01)
+
+**Report (Pedro, 2026-12-01 23:06).** The Android app 0.23.0 could not log in: every call answered
+`401` — `/api/profiles`, `/api/profiles/sessions/sidebar`,
+`/api/plugins/personae-mobile-state/health` — with the app saying "the gateway refused the API key".
+
+**Cause (measured, server-side).** Core commit `3e33ec2a9d` ("keep loopback Webapp launch-link-only",
+2026-11-26 05:29 UTC) made the gated Webapp refuse every bearer it did not itself hand to a native
+sign-in: `dashboard_auth/middleware.py::_serve_bearer` calls
+`webapp_sign_in.access_token_works_alone`, and a token whose sha256 is not in
+`~/.hermes/webapp/native-sign-in-tokens.json` gets `401 invalid_or_expired_session` **before any auth
+provider runs**. The `personae-mobile-auth` plugin minted its own device tokens and never recorded
+them. Evidence: a freshly minted, non-revoked device token from the live store answered 401 on
+`GET /api/profiles`; `grep -c device_session dashboard-auth.log*` → **0 in all four logs**; 7 pairings
+since 29 Nov, every one `last_seen_at: null`; `HERMES_PERSONAE_BEARER` unset on the gateway process, so
+the typed-key mode could not work either.
+
+**Fix — the app now signs in the way a native app is supposed to (RFC 8252).** A loopback listener on
+`127.0.0.1` (new local Expo module `modules/loopback-auth`, Kotlin, ephemeral port, one request, 180 s
+watchman) receives the gateway code from the phone's own browser; PKCE S256 proves this phone started
+the request; `POST /auth/native/token` returns an access + rotating refresh pair. `settings.apiKey`
+stays the bearer and becomes the 12-hour ACCESS token; the tail lives in its own secure-store entry
+(`personae.session`). A 401 with `reason: invalid_or_expired_session` refreshes **once** (single-flight,
+so concurrent lapsed requests share one POST) and replays **once**; a second 401 clears the credential
+and lands on the connect screen. A 401 with **no** session tail is a wrong typed key on the legacy
+`:9222` surface and is never refreshed away. The old QR/link pairing path is untouched and still works
+against an older server.
+
+**Verified.** `npm test` **470/470** (455 baseline untouched + 15 new in four `auth:` sections);
+`npm run typecheck` exit 0. Mutation checks: removing the no-tail guard turns
+`auth: retry — a refused typed key with no session tail…` red (469/470); the PKCE vector is RFC 7636
+Appendix B. Build: `CI=1 npx expo prebuild -p android --no-install` → signing/branding patches →
+container gradle `BUILD SUCCESSFUL in 11m 45s`; the autolinker lists `loopback-auth (0.1.0)` beside
+`tailscale-trigger (0.2.0)`.
+
+**Artifact.** `dist/personae-0.24.0.apk` — 131,947,361 B, sha256
+`baad1e37a8889dd5a1cc2c2fbdf3b0ff8ad8c1a2f7c03c9dfb9b24a2bd2ef35c`, `versionCode 43` /
+`versionName 0.24.0` (aapt2), release key `bd40e005…37f26` — the same certificate as 0.23.x, so it
+installs straight over it. Not installed at ship time: the Pixel 8 was not answering on the tailnet.
+
+**Still open, and named so it is not mistaken for done.** (1) Device acceptance needs Pedro's
+password once in the phone's browser — the loopback redirect, the refresh replay and the WS ticket
+after a refresh are MANUAL checks (the suite covers the logic against mocks, not Android). (2) A
+refresh record lives 30 days; an app left unopened longer than that needs one new password sign-in —
+stated in the UI copy, not silently absorbed. (3) `needsRefresh()` is implemented and tested but no
+caller uses it yet: refresh is reactive (on 401), so the first request after 12 hours pays one extra
+round-trip.

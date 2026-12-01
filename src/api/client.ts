@@ -23,7 +23,15 @@
  */
 
 import { t } from '../i18n';
+import {
+  clearSessionCredential,
+  isSessionExpiredResponse,
+  loadSessionTail,
+  refreshOnce,
+  signedOutError,
+} from '../auth/session';
 import { checkBaseUrl, joinUrl, profilePrefix, type Settings } from '../settings';
+import { saveSettings } from '../settingsStore';
 import { ApiError, httpError, normalizeError, StreamHttpError } from './errors';
 import type { StreamHandle, StreamTransport } from './transport';
 
@@ -187,16 +195,21 @@ export function createApi(settings: Settings, options: ClientOptions) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const stallMs = options.stallMs ?? DEFAULT_STALL_MS;
   const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args));
+  /** The live credential: a refresh replaces the access token for every later request too. */
+  let active = settings;
 
-  async function json<T>(path: string, init: RequestInit, profile = '', query?: Record<string, string | number | undefined>): Promise<T> {
-    const url = buildUrl(settings, path, profile, query);
+  async function requestOnce(
+    url: string,
+    init: RequestInit,
+    profile: string,
+  ): Promise<{ response: Response; parsed: unknown }> {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let response: Response;
     try {
       response = await doFetch(url, {
         ...init,
-        headers: { ...requestHeaders(settings, profile), ...(init.headers || {}) },
+        headers: { ...requestHeaders(active, profile), ...(init.headers || {}) },
         ...(controller ? { signal: controller.signal } : {}),
       });
     } catch (error) {
@@ -220,8 +233,38 @@ export function createApi(settings: Settings, options: ClientOptions) {
         if (response.ok) throw new ApiError(t.errors.badJson, { kind: 'parse', status: response.status });
       }
     }
-    if (!response.ok) throw httpError(response.status, parsed, profile);
-    return (parsed ?? {}) as T;
+    return { response, parsed };
+  }
+
+  async function json<T>(path: string, init: RequestInit, profile = '', query?: Record<string, string | number | undefined>): Promise<T> {
+    const url = buildUrl(active, path, profile, query);
+    const first = await requestOnce(url, init, profile);
+    // A refresh tail only exists for a native sign-in. A typed key on the legacy `:9222` surface that
+    // the server refuses is a WRONG KEY, not an expired session: never refresh it away.
+    const expired = first.response.status === 401
+      && isSessionExpiredResponse(first.response.status, first.parsed, path)
+      && Boolean(await loadSessionTail());
+    if (!first.response.ok && expired) {
+      const refreshed = await refreshOnce(doFetch);
+      if (!refreshed) {
+        active = await clearSessionCredential(active);
+        throw signedOutError();
+      }
+      active = { ...active, apiKey: refreshed.accessToken };
+      await saveSettings(active);
+      const replay = await requestOnce(url, init, profile);
+      if (!replay.response.ok) {
+        // A second 401 is final: clear the credential and land on sign-in, never loop.
+        if (replay.response.status === 401) {
+          active = await clearSessionCredential(active);
+          throw signedOutError();
+        }
+        throw httpError(replay.response.status, replay.parsed, profile);
+      }
+      return (replay.parsed ?? {}) as T;
+    }
+    if (!first.response.ok) throw httpError(first.response.status, first.parsed, profile);
+    return (first.parsed ?? {}) as T;
   }
 
   return {
@@ -235,7 +278,7 @@ export function createApi(settings: Settings, options: ClientOptions) {
 
     /** GET /v1/health — the only route without auth, so the status dot never needs the key. */
     async health(profile = ''): Promise<HealthResponse> {
-      const url = buildUrl(settings, '/v1/health', profile);
+      const url = buildUrl(active, '/v1/health', profile);
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), Math.min(timeoutMs, 6000)) : null;
       try {
@@ -258,7 +301,7 @@ export function createApi(settings: Settings, options: ClientOptions) {
     createSession(title: string, profile = ''): Promise<{ object: string; session: HermesSession }> {
       const body: Record<string, unknown> = {};
       if (title.trim()) body.title = title.trim();
-      if (settings.model.trim()) body.model = settings.model.trim();
+      if (active.model.trim()) body.model = active.model.trim();
       return json<{ object: string; session: HermesSession }>(
         '/api/sessions',
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
@@ -287,7 +330,7 @@ export function createApi(settings: Settings, options: ClientOptions) {
     /** POST /api/sessions/{id}/chat — the non-streaming path, used if streaming fails mid-turn. */
     chatOnce(sessionId: string, message: string, profile = ''): Promise<ChatOnceResponse> {
       const body: Record<string, unknown> = { message };
-      if (settings.model.trim()) body.model = settings.model.trim();
+      if (active.model.trim()) body.model = active.model.trim();
       return json<ChatOnceResponse>(
         `/api/sessions/${encodeURIComponent(sessionId)}/chat`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
@@ -305,7 +348,7 @@ export function createApi(settings: Settings, options: ClientOptions) {
      */
     chatStream(sessionId: string, message: string, handlers: ChatStreamHandlers, profile = ''): StreamHandle {
       const body: Record<string, unknown> = { message };
-      if (settings.model.trim()) body.model = settings.model.trim();
+      if (active.model.trim()) body.model = active.model.trim();
       const payload = JSON.stringify(body);
       let stallTimer: ReturnType<typeof setTimeout> | null = null;
       let closed = false;
@@ -318,8 +361,8 @@ export function createApi(settings: Settings, options: ClientOptions) {
 
       const stream: StreamHandle = options.transport(
         {
-          url: buildUrl(settings, `/api/sessions/${encodeURIComponent(sessionId)}/chat/stream`, profile),
-          headers: { ...requestHeaders(settings, profile), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          url: buildUrl(active, `/api/sessions/${encodeURIComponent(sessionId)}/chat/stream`, profile),
+          headers: { ...requestHeaders(active, profile), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
           body: payload,
         },
         {

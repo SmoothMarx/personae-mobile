@@ -316,6 +316,18 @@ import {
 // 0.18.1 — row identity: every id a listing row answers to (its compression lineage).
 import { rowIdentities, storedKeyFor } from '../src/logic/identity';
 import { addSecret, appVersion, buildLogDocument, createLog, redact } from '../src/logging';
+import { authorizeUrl, challengeFor, makeVerifier } from '../src/auth/pkce';
+import {
+  SESSION_STORE_KEY,
+  __resetRefreshFlight,
+  clearSessionTail,
+  loadSessionTail,
+  needsRefresh,
+  refreshOnce,
+  saveSessionTail,
+  type SessionTail,
+} from '../src/auth/session';
+import { exchangeCode, loginUrlState } from '../src/auth/native';
 import { NO_CONNECTION, UNKNOWN as UNKNOWN_VERSION, systemLine, versionDetails, versionFrom, versionLabel } from '../src/logic/appVersion';
 import { contentToText, formatAge, formatDate, formatDateTime, formatHours, initialOf } from '../src/format';
 import { DEFAULT_LANGUAGE, EN_ONLY_SETTINGS_KEYS, getLanguage, setLanguage, stringsFor, t } from '../src/i18n';
@@ -12855,6 +12867,422 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.equal(buildPut({ ...EMPTY_META, dirty: { 'sections-v1': base } } as never), null, 'a dirty sections value never reaches the wire as a document');
     // MUTATION: drop ENTRY_WISE_KEYS from buildPut's guard → the last assertion goes red; move
     // sections-v1 back to a plain SYNC_KEY → the DOCUMENT_KEYS assertion goes red.
+  });
+}
+
+
+
+// ─────────────────────────────────────────────── 0.24.0: native sign-in ──
+{
+  const AUTH_BASE = 'http://127.0.0.1:9119';
+  const OLD_TOKEN = 'access-old';
+  const NEW_TOKEN = 'access-new';
+  const NEW_REFRESH = 'refresh-new';
+
+  type FetchCall = { url: string; init: RequestInit };
+
+  function jsonResponse(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  function makeFetch(handler: (call: FetchCall) => Promise<Response> | Response): typeof fetch {
+    return (async (input: RequestInfo | URL, init?: RequestInit) =>
+      handler({ url: String(input), init: init ?? {} })) as typeof fetch;
+  }
+
+  function headerOf(init: RequestInit, name: string): string {
+    const headers = (init.headers ?? {}) as Record<string, string>;
+    return headers[name] ?? headers[name.toLowerCase()] ?? '';
+  }
+
+  function pathOf(url: string): string {
+    return new URL(url).pathname;
+  }
+
+  function authTail(overrides: Partial<SessionTail> = {}): SessionTail {
+    return {
+      refresh: 'refresh-old',
+      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+      provider: 'basic',
+      userId: 'personae-mobile:dev_test',
+      ...overrides,
+    };
+  }
+
+  async function prepareAuthStore(): Promise<void> {
+    __resetStoreProbe();
+    __resetRefreshFlight();
+    await saveSettings({ ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: OLD_TOKEN });
+    await saveSessionTail(authTail());
+  }
+
+  test('auth: pkce — the RFC 7636 Appendix B S256 vector', async () => {
+    assert.equal(
+      await challengeFor('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'),
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    );
+    // MUTATION: hash the challenge, add padding, or swap '-'/'_' for '+'/'/' → this vector goes red.
+  });
+
+  test('auth: pkce — the verifier is 64 characters from the RFC alphabet', () => {
+    for (let i = 0; i < 8; i += 1) {
+      const verifier = makeVerifier();
+      assert.equal(verifier.length, 64);
+      assert.match(verifier, /^[A-Za-z0-9\-._~]{64}$/);
+    }
+    assert.equal(loginUrlState().length, 64, 'the state uses the same URL-safe generator');
+  });
+
+  test('auth: pkce — authorizeUrl is the measured route, with redirect_uri and state encoded', () => {
+    const url = authorizeUrl('http://127.0.0.1:9119/', {
+      challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      state: 'a b&c',
+      redirectUri: 'http://127.0.0.1:43210/callback',
+      provider: 'basic',
+    });
+    assert.equal(
+      url,
+      'http://127.0.0.1:9119/auth/native/authorize?code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=a%20b%26c&provider=basic',
+    );
+    const parsed = new URL(url);
+    assert.equal(parsed.pathname, '/auth/native/authorize');
+    assert.equal(parsed.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(parsed.searchParams.get('state'), 'a b&c');
+    const withoutProvider = authorizeUrl('http://127.0.0.1:9119', {
+      challenge: 'x',
+      state: 's',
+      redirectUri: 'http://127.0.0.1:1/callback',
+    });
+    assert.equal(withoutProvider.includes('provider='), false);
+  });
+
+  test('auth: session — a tail round-trips, and a corrupt blob is null rather than a throw', async () => {
+    __resetStoreProbe();
+    __resetRefreshFlight();
+    const tail = authTail();
+    await saveSessionTail(tail);
+    assert.deepEqual(await loadSessionTail(), tail);
+    await clearSessionTail();
+    assert.equal(await loadSessionTail(), null);
+
+    await storeSet(SESSION_STORE_KEY, '{"refresh":');
+    assert.equal(await loadSessionTail(), null, 'corrupt JSON');
+    await storeSet(SESSION_STORE_KEY, '{"expiresAt":1}');
+    assert.equal(await loadSessionTail(), null, 'no refresh token');
+    await storeSet(SESSION_STORE_KEY, '{"refresh":"r","expiresAt":"soon"}');
+    assert.equal(await loadSessionTail(), null, 'expiresAt must be a number');
+  });
+
+  test('auth: session — needsRefresh is strict at the 120 s boundary', () => {
+    const tail = authTail({ expiresAt: 1_000_000 });
+    assert.equal(needsRefresh(tail, 880_001), true, '119 999 ms left → refresh now');
+    assert.equal(needsRefresh(tail, 880_000), false, 'exactly 120 000 ms left → still valid');
+    assert.equal(needsRefresh(tail, 880_002), true);
+  });
+
+  test('auth: session — two concurrent refreshes share exactly one POST', async () => {
+    await prepareAuthStore();
+    const calls: FetchCall[] = [];
+    const fetchImpl = makeFetch(async (call) => {
+      calls.push(call);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return jsonResponse(200, {
+        access_token: NEW_TOKEN,
+        refresh_token: NEW_REFRESH,
+        token_type: 'Bearer',
+        expires_at: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+        provider: 'basic',
+        user_id: 'personae-mobile:dev_test',
+      });
+    });
+    const [first, second] = await Promise.all([refreshOnce(fetchImpl), refreshOnce(fetchImpl)]);
+    assert.equal(calls.length, 1, 'the rotating refresh token is spent ONCE');
+    assert.equal(pathOf(calls[0].url), '/auth/native/refresh');
+    assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+      refresh_token: 'refresh-old',
+      provider: 'basic',
+    });
+    assert.equal(first?.accessToken, NEW_TOKEN);
+    assert.equal(second?.accessToken, NEW_TOKEN);
+    assert.deepEqual(first?.tail, second?.tail);
+    assert.equal((await loadSessionTail())?.refresh, NEW_REFRESH, 'the rotated tail is stored');
+    // MUTATION: drop the in-flight promise → calls.length becomes 2, and a real gateway rotates the
+    // token twice (one caller then holds a spent refresh token).
+  });
+
+  test('auth: session — a 401 refresh clears the tail; a 503 keeps it', async () => {
+    await prepareAuthStore();
+    const expired = makeFetch(() =>
+      jsonResponse(401, { error: 'session_expired', reason: 'invalid_or_expired_session' }),
+    );
+    assert.equal(await refreshOnce(expired), null);
+    assert.equal(await loadSessionTail(), null, '401 means re-login, so the tail is gone');
+
+    await prepareAuthStore();
+    const before = await loadSessionTail();
+    const busy = makeFetch(() => jsonResponse(503, { error: 'provider_unreachable' }));
+    await expectApiError(
+      () => refreshOnce(busy),
+      (error) => {
+        assert.equal(error.status, 503);
+        assert.equal(error.kind, 'http');
+      },
+    );
+    assert.deepEqual(await loadSessionTail(), before, 'a temporary outage never signs the phone out');
+    // MUTATION: clear the tail on every !ok → the last assertion goes red.
+  });
+
+  test('auth: exchange — a 200 returns the access token and the session tail', async () => {
+    const calls: FetchCall[] = [];
+    const fetchImpl = makeFetch((call) => {
+      calls.push(call);
+      return jsonResponse(200, {
+        access_token: NEW_TOKEN,
+        refresh_token: 'exchange-refresh',
+        token_type: 'Bearer',
+        expires_at: 1_800_000_000,
+        provider: 'basic',
+        user_id: 'personae-mobile:dev_exchange',
+      });
+    });
+    const result = await exchangeCode({
+      baseUrl: AUTH_BASE,
+      code: 'gateway-code',
+      verifier: 'the-verifier',
+      fetchImpl,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, `${AUTH_BASE}/auth/native/token`);
+    assert.equal(calls[0].init.method, 'POST');
+    assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+      code: 'gateway-code',
+      code_verifier: 'the-verifier',
+    });
+    assert.equal(result.accessToken, NEW_TOKEN);
+    assert.equal(result.tail.refresh, 'exchange-refresh');
+    assert.equal(result.tail.provider, 'basic');
+    assert.equal(result.tail.userId, 'personae-mobile:dev_exchange');
+    assert.equal(result.tail.expiresAt, 1_800_000_000_000, 'seconds are converted to milliseconds');
+  });
+
+  test('auth: exchange — a 400 is typed invalid_code; a thrown fetch is network', async () => {
+    const refused = makeFetch(() => jsonResponse(400, { detail: 'invalid or expired code' }));
+    await expectApiError(
+      () => exchangeCode({ baseUrl: AUTH_BASE, code: 'used', verifier: 'v', fetchImpl: refused }),
+      (error) => {
+        assert.equal(error.kind, 'invalid_code');
+        assert.equal(error.status, 400);
+        assert.equal(error.code, 'invalid_code');
+      },
+    );
+    const offline = makeFetch(() => {
+      throw new Error('socket closed');
+    });
+    await expectApiError(
+      () => exchangeCode({ baseUrl: AUTH_BASE, code: 'c', verifier: 'v', fetchImpl: offline }),
+      (error) => {
+        assert.equal(error.kind, 'network');
+        assert.match(error.message, /socket closed/);
+      },
+    );
+  });
+
+  test('auth: exchange — a refresh token can never appear in a log line', () => {
+    const refresh = 'rotating-refresh-token-0123456789';
+    const verifier = 'verifier-0123456789';
+    const log = createLog();
+    log.info('auth', `refresh_token=${refresh}`);
+    log.info('auth', `{"refresh_token":"${refresh}","access_token":"access-0123456789"}`);
+    log.info('auth', `code=one-time-code code_verifier=${verifier}`);
+    for (const entry of log.entries) {
+      assert.equal(entry.message.includes(refresh), false, entry.message);
+      assert.equal(entry.message.includes(verifier), false, entry.message);
+      assert.ok(entry.message.includes('[REDACTED]'), entry.message);
+    }
+    assert.equal(redact('?code=one-time-code').includes('one-time-code'), false);
+  });
+
+  // ── the request path: one refresh, one replay, never a loop ──
+  test('auth: retry — a session 401 refreshes once, replays once, and stores the new access token', async () => {
+    await prepareAuthStore();
+    const calls: FetchCall[] = [];
+    const fetchImpl = makeFetch((call) => {
+      calls.push(call);
+      const path = pathOf(call.url);
+      if (path === '/auth/native/refresh') {
+        return jsonResponse(200, {
+          access_token: NEW_TOKEN,
+          refresh_token: NEW_REFRESH,
+          expires_at: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+          provider: 'basic',
+          user_id: 'personae-mobile:dev_test',
+        });
+      }
+      if (path === '/api/sessions') {
+        return headerOf(call.init, 'Authorization') === `Bearer ${OLD_TOKEN}`
+          ? jsonResponse(401, { error: 'session_expired', reason: 'invalid_or_expired_session' })
+          : jsonResponse(200, { object: 'list', data: [] });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    });
+    const api = createApi(
+      { ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: OLD_TOKEN },
+      { transport: nodeTransport, fetchImpl },
+    );
+    const page = await api.listSessions();
+    assert.deepEqual(page.data, []);
+    assert.equal(calls.length, 3, 'one request + one refresh + one replay');
+    assert.equal(calls.filter((call) => pathOf(call.url) === '/auth/native/refresh').length, 1);
+    assert.equal(headerOf(calls[2].init, 'Authorization'), `Bearer ${NEW_TOKEN}`);
+    assert.equal((await loadSettings()).apiKey, NEW_TOKEN, 'the replay token is persisted');
+  });
+
+  test('auth: retry — 401 → refresh → 401 is exactly two calls plus one refresh, then signed-out', async () => {
+    await prepareAuthStore();
+    let apiCalls = 0;
+    let refreshCalls = 0;
+    const fetchImpl = makeFetch((call) => {
+      const path = pathOf(call.url);
+      if (path === '/auth/native/refresh') {
+        refreshCalls += 1;
+        return jsonResponse(200, {
+          access_token: NEW_TOKEN,
+          refresh_token: NEW_REFRESH,
+          expires_at: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+          provider: 'basic',
+          user_id: 'personae-mobile:dev_test',
+        });
+      }
+      if (path === '/api/profiles') {
+        apiCalls += 1;
+        // A bare 401 (no body) from /api/* is the other shape the gate sends before a provider runs.
+        return apiCalls === 1
+          ? new Response('', { status: 401 })
+          : jsonResponse(401, { error: 'session_expired', reason: 'invalid_or_expired_session' });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    });
+    const client = createDashboardClient(
+      { ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: OLD_TOKEN },
+      { fetchImpl },
+    );
+    await expectApiError(
+      () => client.profiles(),
+      (error) => {
+        assert.equal(error.kind, 'signed-out');
+        assert.equal(error.status, 401);
+      },
+    );
+    assert.equal(apiCalls, 2, 'the replay is the last attempt');
+    assert.equal(refreshCalls, 1, 'a second 401 never starts another refresh');
+    assert.equal((await loadSettings()).apiKey, '');
+    assert.equal(await loadSessionTail(), null);
+    // MUTATION: retry on the replay 401 too → apiCalls keeps growing and this assertion is red.
+  });
+
+  test('auth: retry — a refresh 401 signs out without replaying the API call', async () => {
+    await prepareAuthStore();
+    let apiCalls = 0;
+    let refreshCalls = 0;
+    const fetchImpl = makeFetch((call) => {
+      const path = pathOf(call.url);
+      if (path === '/auth/native/refresh') {
+        refreshCalls += 1;
+        return jsonResponse(401, { error: 'session_expired' });
+      }
+      if (path === '/api/profiles') {
+        apiCalls += 1;
+        return jsonResponse(401, { error: 'session_expired' });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    });
+    const client = createDashboardClient(
+      { ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: OLD_TOKEN },
+      { fetchImpl },
+    );
+    await expectApiError(
+      () => client.profiles(),
+      (error) => {
+        assert.equal(error.kind, 'signed-out');
+        assert.match(error.message, /sessão expirou|session expired/i);
+      },
+    );
+    assert.equal(apiCalls, 1);
+    assert.equal(refreshCalls, 1);
+    assert.equal((await loadSettings()).apiKey, '');
+    assert.equal(await loadSessionTail(), null);
+  });
+
+  test('auth: retry — concurrent 401s produce exactly one refresh', async () => {
+    await prepareAuthStore();
+    let apiCalls = 0;
+    let refreshCalls = 0;
+    const fetchImpl = makeFetch(async (call) => {
+      const path = pathOf(call.url);
+      if (path === '/auth/native/refresh') {
+        refreshCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return jsonResponse(200, {
+          access_token: NEW_TOKEN,
+          refresh_token: NEW_REFRESH,
+          expires_at: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+          provider: 'basic',
+          user_id: 'personae-mobile:dev_test',
+        });
+      }
+      if (path === '/api/profiles') {
+        apiCalls += 1;
+        return headerOf(call.init, 'Authorization') === `Bearer ${OLD_TOKEN}`
+          ? jsonResponse(401, { reason: 'invalid_or_expired_session' })
+          : jsonResponse(200, { profiles: [{ name: 'cora' }] });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    });
+    const client = createDashboardClient(
+      { ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: OLD_TOKEN },
+      { fetchImpl },
+    );
+    const [first, second] = await Promise.all([client.profiles(), client.profiles()]);
+    assert.equal(first.length, 1);
+    assert.equal(second.length, 1);
+    assert.equal(refreshCalls, 1, 'single-flight: one POST for both lapsed requests');
+    assert.equal(apiCalls, 4, 'two originals + two replays, and no more');
+    // MUTATION: call refreshOnce per request without the shared promise → refreshCalls becomes 2.
+  });
+
+  test('auth: retry — a refused typed key with no session tail is a wrong key, never a sign-out', async () => {
+    __resetStoreProbe();
+    __resetRefreshFlight();
+    const TYPED_KEY = 'typed-static-key';
+    await saveSettings({ ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: TYPED_KEY });
+    await clearSessionTail();
+    let refreshCalls = 0;
+    const fetchImpl = makeFetch((call) => {
+      if (pathOf(call.url) === '/auth/native/refresh') {
+        refreshCalls += 1;
+        return jsonResponse(200, {});
+      }
+      // The legacy `:9222` surface refuses a bad static key with a bare 401, exactly like the gate.
+      return new Response('', { status: 401 });
+    });
+    const api = createApi(
+      { ...DEFAULT_SETTINGS, baseUrl: AUTH_BASE, apiKey: TYPED_KEY },
+      { transport: nodeTransport, fetchImpl },
+    );
+    await expectApiError(
+      () => api.listSessions(),
+      (error) => {
+        assert.equal(error.kind, 'http');
+        assert.equal(error.status, 401);
+      },
+    );
+    assert.equal(refreshCalls, 0, 'no session tail, so no refresh is even attempted');
+    assert.equal((await loadSettings()).apiKey, TYPED_KEY, 'the typed key is never wiped');
+    // MUTATION: drop the `loadSessionTail()` guard in createApi().json → the key is cleared and the
+    // error becomes signed-out instead of the server's 401.
   });
 }
 
