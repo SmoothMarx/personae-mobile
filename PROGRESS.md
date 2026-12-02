@@ -4622,3 +4622,45 @@ refresh record lives 30 days; an app left unopened longer than that needs one ne
 stated in the UI copy, not silently absorbed. (3) `needsRefresh()` is implemented and tested but no
 caller uses it yet: refresh is reactive (on 401), so the first request after 12 hours pays one extra
 round-trip.
+
+## 0.25.0 — Perso gets the rail (2026-12-02)
+
+**Directive (Pedro, 2026-12-02).** "the rail is exactly what i want. on the perso view" — after the
+parity audit (`../PARITY-0.25.md`) had filed the desk's rail as `by-design` for a phone. He overruled
+it, and he is right for one reason the audit missed: the rail answers "narrow this stream to one
+profile", which a phone needs MORE than a desktop does, not less.
+
+**What the desk's rail is.** `plugin.js:8633+`: **All** on top, then one disc per profile, each with
+its own light, clicking a disc narrows the flat list to it. (`README.md` §"🎛️ The rail".)
+
+**What the phone got.** `src/perso/rail.ts` (pure) + `src/perso/PersoRail.tsx` (paint only):
+a 38 px disc column down the left edge of Perso, **All** on top, one disc per profile in the server's
+order (then any profile only the feed knows, alphabetically — the dashboard returns an empty profile
+list while the feed still carries sessions, and those rows must stay reachable), a 10 px light bead
+per disc, and a tap to filter.
+
+**Three rules that are load-bearing:**
+1. **The light is `profileRollup`'s** — the same function the roster's profile row calls. A rail with
+   its own opinion about "is anything waiting for me" is a second source of truth, and the two
+   surfaces would eventually disagree. Counts `needs-input + unread`, never a running turn.
+2. **The filter is applied to the feed BEFORE `buildPerso`**, so the dividers, `counts` and "Show
+   more" describe the filtered list rather than the whole feed.
+3. **A stored filter is honoured only while the rail can draw it** — a profile deleted between
+   launches self-heals to All instead of leaving an empty list with no disc pressed.
+
+Deliberately absent (pointer affordances with no thumb equivalent): drag-to-reorder, the disc's
+right-click menu (new session / edit profile / move up / down), groups folded inside the rail.
+
+**Verified.** `npm test` **474/474** (470 + 4 new rail checks), `npm run typecheck` exit 0. Mutant
+confirmed red: `filterSessions` returning the whole feed turns
+`perso: rail — the filter narrows the stream…` red (473/474) while the other three stay green — the
+four checks test four different rules, not one rule four times. The sheet-set check (0.20.0 T2) now
+lists `src/perso/PersoRail.tsx`: the disc scales with the text-size step, because a frozen 38 px disc
+clips its own monogram at the larger steps.
+
+**Artifact.** `dist/personae-0.25.0.apk` — 131,953,913 B, sha256
+`492c05c1c65f2883ae67887dda84cee3fc830c5a879cdbde39d7361913b6544f`, `versionCode 44` /
+`versionName 0.25.0` (aapt2), release key `bd40e005…37f26` (same as 0.24.0, installs over it).
+
+**Still open.** Not device-checked yet (the APK below is the first build with it): the rail's tap
+targets with a thumb, and whether 56 px of chrome is the right width beside the list on a 6″ screen.

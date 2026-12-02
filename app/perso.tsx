@@ -13,17 +13,23 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useLanguage, t } from '../src/i18n';
 import { PersoDivider, PersoRow } from '../src/perso/PersoRow';
+import { PersoRail } from '../src/perso/PersoRail';
+import { parseActive, railEntries, railOrder } from '../src/perso/rail';
+import { storeGet, storeSet } from '../src/storage';
 import type { PersoItem } from '../src/perso/model';
 import { usePerso } from '../src/perso/usePerso';
 import { useTextScale } from '../src/SettingsContext';
 import { scalePx, type TextScaleStep } from '../src/textScale';
 import { colors, font, radius, space } from '../src/theme';
+
+/** Device-local, like the desk's per-window choice: which profile this phone is looking at. */
+const PERSO_FILTER_KEY = 'personae.perso.filter';
 
 export default function PersoScreen() {
   const router = useRouter();
@@ -32,7 +38,52 @@ export default function PersoScreen() {
   const styles = useMemo(() => makeStyles(scale), [scale]);
   /** Re-render on a language switch, exactly as the roster does. */
   useLanguage();
-  const perso = usePerso();
+  /**
+   * The rail's selection, remembered per device (the desk remembers it per window).
+   *
+   * Order matters: the filter is handed to `usePerso` first, and validation runs AFTER the feed has
+   * arrived (`names` is empty until then, and a guess made on an empty rail would clear the user's
+   * filter on every cold start). A profile that disappeared between launches self-heals to All
+   * instead of leaving a permanently empty list with no disc to press.
+   */
+  const [active, setActive] = useState<string | null>(null);
+  const persoList = usePerso(active);
+  const names = useMemo(() => railOrder(persoList.profiles, persoList.sessions), [persoList.profiles, persoList.sessions]);
+
+  const selectProfile = useCallback((profile: string | null) => {
+    setActive(profile);
+    void storeSet(PERSO_FILTER_KEY, profile ?? '');
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void storeGet(PERSO_FILTER_KEY).then((value) => {
+      if (alive && value) setActive(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!names.length) return;
+    const next = parseActive(active, names);
+    if (next !== active) selectProfile(next);
+  }, [active, names, selectProfile]);
+
+  const rail = useMemo(
+    () =>
+      railEntries({
+        profiles: persoList.profiles,
+        sessions: persoList.sessions,
+        live: persoList.live,
+        avatarUrls: persoList.avatarUrls,
+        labels: persoList.labels,
+        active,
+        allLabel: t.perso.railAllLabel,
+      }),
+    [persoList.profiles, persoList.sessions, persoList.live, persoList.avatarUrls, persoList.labels, active],
+  );
 
   const openSession = useCallback(
     (profile: string, id: string, title: string) => {
@@ -54,14 +105,14 @@ export default function PersoScreen() {
       return (
         <PersoRow
           row={row}
-          label={perso.labels[row.profile] ?? row.profile}
-          avatarUrl={perso.avatarUrls[row.profile] ?? null}
+          label={persoList.labels[row.profile] ?? row.profile}
+          avatarUrl={persoList.avatarUrls[row.profile] ?? null}
           // The LIVE continuation, not the ancestor a compacted row is stored under (0.18.1's rule).
           onOpen={() => openSession(row.profile, row.openId, row.title)}
         />
       );
     },
-    [openSession, perso.avatarUrls, perso.labels],
+    [openSession, persoList.avatarUrls, persoList.labels],
   );
 
   const header = (
@@ -78,13 +129,17 @@ export default function PersoScreen() {
       <View style={styles.headerTitles}>
         <Text style={styles.headerTitle}>{t.perso.title}</Text>
         <Text style={styles.headerSubtitle}>
-          {perso.list.total ? t.perso.count(perso.list.total) : t.perso.subtitle}
+          {active
+            ? `${persoList.labels[active] ?? active} · ${t.perso.count(persoList.list.total)}`
+            : persoList.list.total
+              ? t.perso.count(persoList.list.total)
+              : t.perso.subtitle}
         </Text>
       </View>
     </View>
   );
 
-  if (!perso.ready || (!perso.configured && perso.loading)) {
+  if (!persoList.ready || (!persoList.configured && persoList.loading)) {
     return (
       <View style={[styles.screen, styles.centered, { paddingTop: insets.top }]}>
         <ActivityIndicator color={colors.accent} />
@@ -93,7 +148,7 @@ export default function PersoScreen() {
     );
   }
 
-  if (!perso.configured) {
+  if (!persoList.configured) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top }]}>
         {header}
@@ -115,36 +170,39 @@ export default function PersoScreen() {
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <FlatList
-        data={perso.list.items}
+      {header}
+      <View style={styles.body}>
+        <PersoRail entries={rail} onSelect={selectProfile} />
+        <FlatList
+        style={styles.list}
+        data={persoList.list.items}
         keyExtractor={(item) => item.key}
-        ListHeaderComponent={header}
         renderItem={renderItem}
         // A divider and a row can share a key prefix but not a key; the language changes the copy.
-        extraData={perso.labels}
+        extraData={persoList.labels}
         removeClippedSubviews
         initialNumToRender={14}
         windowSize={9}
         contentContainerStyle={{ paddingBottom: insets.bottom + space.xl }}
         refreshControl={
           <RefreshControl
-            refreshing={perso.refreshing}
-            onRefresh={() => void perso.refresh()}
+            refreshing={persoList.refreshing}
+            onRefresh={() => void persoList.refresh()}
             tintColor={colors.muted}
           />
         }
         ListEmptyComponent={
-          perso.loading ? (
+          persoList.loading ? (
             <View style={styles.centered}>
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.help}>{t.loading}</Text>
             </View>
-          ) : perso.feedError ? (
+          ) : persoList.feedError ? (
             <View style={styles.errorCard}>
-              <Text style={styles.errorText}>{perso.feedError.message}</Text>
-              {perso.feedError.technical ? <Text style={styles.errorDetail}>{perso.feedError.technical}</Text> : null}
+              <Text style={styles.errorText}>{persoList.feedError.message}</Text>
+              {persoList.feedError.technical ? <Text style={styles.errorDetail}>{persoList.feedError.technical}</Text> : null}
               <Pressable
-                onPress={() => void perso.refresh()}
+                onPress={() => void persoList.refresh()}
                 accessibilityRole="button"
                 accessibilityLabel={t.retry}
                 style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
@@ -154,26 +212,31 @@ export default function PersoScreen() {
             </View>
           ) : (
             <View style={styles.centered}>
-              <Text style={styles.emptyTitle}>{t.perso.emptyTitle}</Text>
-              <Text style={styles.emptyBody}>{t.perso.emptyBody}</Text>
+              <Text style={styles.emptyTitle}>
+                {active ? t.perso.emptyProfileTitle : t.perso.emptyTitle}
+              </Text>
+              <Text style={styles.emptyBody}>
+                {active ? t.perso.emptyProfileBody : t.perso.emptyBody}
+              </Text>
             </View>
           )
         }
         ListFooterComponent={
-          perso.hasMore ? (
+          persoList.hasMore ? (
             <Pressable
-              onPress={perso.showMore}
+              onPress={persoList.showMore}
               accessibilityRole="button"
-              accessibilityLabel={t.perso.showMore(perso.list.total - perso.list.shown)}
+              accessibilityLabel={t.perso.showMore(persoList.list.total - persoList.list.shown)}
               style={({ pressed }) => [styles.more, pressed && styles.pressed]}
             >
-              <Text style={styles.moreText}>{t.perso.showMore(perso.list.total - perso.list.shown)}</Text>
+              <Text style={styles.moreText}>{t.perso.showMore(persoList.list.total - persoList.list.shown)}</Text>
             </Pressable>
-          ) : perso.list.total > 0 ? (
-            <Text style={styles.footer}>{t.perso.end(perso.list.total)}</Text>
+          ) : persoList.list.total > 0 ? (
+            <Text style={styles.footer}>{t.perso.end(persoList.list.total)}</Text>
           ) : null
         }
-      />
+        />
+      </View>
     </View>
   );
 }
@@ -181,6 +244,8 @@ export default function PersoScreen() {
 const makeStyles = (scale: TextScaleStep) => {
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: colors.bg },
+    body: { flex: 1, flexDirection: 'row' },
+    list: { flex: 1 },
     centered: { alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.sm, flexGrow: 1 },
     headerRow: {
       flexDirection: 'row',

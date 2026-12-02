@@ -258,6 +258,7 @@ import {
 // 0.23.0 — Perso: the flat list's own model. Order, buckets and the page are pure, so they are
 // asserted here rather than by eye on a phone.
 import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
+import { filterSessions, parseActive, railEntries, railOrder } from '../src/perso/rail';
 import type { FeedSession } from '../src/logic/rosterFeed';
 import {
   EMPTY_PREFS,
@@ -11870,6 +11871,8 @@ async function main(): Promise<void> {
       // ignores the text-size setting, so they are migrated on arrival rather than later.
       ['src/perso/PersoRow.tsx', 2],
       ['app/perso.tsx', 1],
+      // 0.25.0 — the rail's disc scales with the step too: a frozen disc clips its own monogram.
+      ['src/perso/PersoRail.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -12775,6 +12778,83 @@ test('perso: the roster has a door to it, and the words exist in both languages'
   // MUTATION: copy the EN block into PT → the notEqual assertions go red; delete the glyph → the
   // router.push assertion goes red.
 });
+
+// ───────────────────────────────────────────── 0.25.0: Perso's rail (the profile filter) ──
+{
+  test('perso: rail — All first, then the server order, then a profile only the feed knows', () => {
+    const sessions = [
+      persoSession({ id: 'a', profile: 'work' }),
+      persoSession({ id: 'b', profile: 'ghost' }),
+    ];
+    const order = railOrder([{ name: 'default' }, { name: 'work' }, { name: 'bizzy' }], sessions);
+    assert.deepEqual(order, ['default', 'work', 'bizzy', 'ghost'], 'server order first, feed-only last');
+    const entries = railEntries({
+      profiles: [{ name: 'default' }, { name: 'work' }, { name: 'bizzy' }],
+      sessions,
+      active: 'work',
+      allLabel: 'All',
+      labels: { work: 'Trabalho' },
+    });
+    assert.equal(entries[0].profile, null, 'All is the fixed head');
+    assert.deepEqual(entries.map((entry) => entry.profile), [null, 'default', 'work', 'bizzy', 'ghost']);
+    assert.equal(entries[0].active, false);
+    assert.equal(entries[2].active, true, 'the selected disc says so');
+    assert.equal(entries[2].label, 'Trabalho', 'the server label wins over the raw name');
+    // MUTATION: drop the feed-only tail or sort the server order → the deepEqual goes red.
+  });
+
+  test('perso: rail — a disc lights with the rollup the roster would paint, and never for a running turn', () => {
+    const states = (sessions: FeedSession[]) =>
+      railEntries({ profiles: [{ name: 'default' }], sessions, allLabel: 'All' })[1].rollup;
+
+    const quiet = states([persoSession({ id: 'q', profile: 'default' })]);
+    assert.equal(quiet.state, 'idle');
+    assert.equal(quiet.count, 0);
+
+    // A watermark is REQUIRED for "unread": a null `last_read_at` means "never read", which
+    // `src/logic/lights.ts` treats as quiet rather than inventing a light.
+    const green = states([persoSession({ id: 'g', profile: 'default', last_read_at: 1_700_000_000, last_active: 1_700_000_900 })]);
+    assert.equal(green.state, 'unread');
+
+    const running = states([persoSession({ id: 'r', profile: 'default', is_active: true, last_read_at: 0, last_active: 0 })]);
+    assert.equal(running.state, 'idle', 'a producing turn is not a light on a profile');
+
+    const amberWins = states([
+      persoSession({ id: 'g2', profile: 'default', last_read_at: 1_700_000_000, last_active: 1_700_000_900 }),
+      persoSession({ id: 'a2', profile: 'default', waiting: true }),
+    ]);
+    assert.equal(amberWins.state, 'needs-input', 'amber outranks emerald');
+    assert.equal(amberWins.count, 2, 'the count is everything awaiting the user');
+    // MUTATION: derive the disc's light locally instead of profileRollup → the running case turns
+    // this red first, then the amber priority drifts from the roster's.
+  });
+
+  test('perso: rail — the filter narrows the stream, and an unknown name draws nothing rather than everything', () => {
+    const sessions = [
+      persoSession({ id: 'a', profile: 'work', last_active: 1_700_000_300 }),
+      persoSession({ id: 'b', profile: 'default', last_active: 1_700_000_200 }),
+    ];
+    assert.equal(filterSessions(sessions, null).length, 2, 'All is the whole feed');
+    assert.deepEqual(filterSessions(sessions, 'work').map((row) => row.id), ['a']);
+
+    const narrowed = buildPerso({ sessions: filterSessions(sessions, 'work'), now: 1_700_000_000_000 });
+    assert.equal(narrowed.total, 1, 'the list is built from the filtered feed');
+    assert.equal(narrowed.items.filter((item) => item.kind === 'divider').length, 1);
+
+    const missing = buildPerso({ sessions: filterSessions(sessions, 'deleted'), now: 1_700_000_000_000 });
+    assert.equal(missing.total, 0, 'an unknown filter must not silently show the whole feed');
+    // MUTATION: filter inside the renderer instead of before buildPerso → the divider count still
+    // looks right, but `total` and "Show more" describe the wrong list.
+  });
+
+  test('perso: rail — a stored filter survives only while the rail can still draw it', () => {
+    assert.equal(parseActive('work', ['default', 'work']), 'work');
+    assert.equal(parseActive('deleted', ['default', 'work']), null, 'a gone profile falls back to All');
+    assert.equal(parseActive('', ['work']), null);
+    assert.equal(parseActive(null, ['work']), null);
+    // MUTATION: trust the stored name → a deleted profile leaves an empty list with no disc pressed.
+  });
+}
 
 // ─────────────────────────────────── 0.23.2 sections: one op, never a document ──
 {

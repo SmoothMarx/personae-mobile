@@ -18,6 +18,7 @@ import { normalizeError, type ApiError } from '../api/errors';
 import { useSettings } from '../SettingsContext';
 import { log } from '../logging';
 import { buildPerso, PERSO_PAGE, type PersoList } from './model';
+import { filterSessions } from './rail';
 import { conversations, type FeedSession } from '../logic/rosterFeed';
 import { useBackend } from '../useBackend';
 
@@ -34,6 +35,10 @@ export type PersoState = {
   refreshing: boolean;
   feedError: ApiError | null;
   profiles: ProfileInfo[];
+  /** The UNFILTERED feed, so the rail can compute one light per profile from the same rows. */
+  sessions: FeedSession[];
+  /** Sessions holding an OPEN request — the rail's amber has to agree with the rows'. */
+  live: ReadonlySet<string>;
   avatarUrls: Record<string, string | null>;
   /** Display label per profile: the server's, else the name itself. */
   labels: Record<string, string>;
@@ -44,7 +49,12 @@ export type PersoState = {
   refresh: () => Promise<void>;
 };
 
-export function usePerso(): PersoState {
+/**
+ * `active` narrows the stream to one profile (the rail's selection); `null` is All. The filter is
+ * applied to the feed BEFORE the list is built, so the dividers, the counts and "Show more" all
+ * describe what is on screen rather than the whole feed.
+ */
+export function usePerso(active: string | null = null): PersoState {
   const { settings, ready } = useSettings();
   const { backend, ready: backendReady } = useBackend();
 
@@ -121,9 +131,15 @@ export function usePerso(): PersoState {
     await load({ silent: true });
   }, [load]);
 
+  // A new filter starts the page over: showing 100 rows of a profile after switching to it would
+  // look like the feed grew, not like the list narrowed.
+  useEffect(() => {
+    setLimit(PERSO_PAGE);
+  }, [active]);
+
   const list = useMemo(
-    () => buildPerso({ sessions, live, limit }),
-    [sessions, live, limit],
+    () => buildPerso({ sessions: filterSessions(sessions, active), live, limit }),
+    [sessions, live, limit, active],
   );
 
   const labels = useMemo(() => {
@@ -146,6 +162,8 @@ export function usePerso(): PersoState {
     refreshing,
     feedError,
     profiles,
+    sessions,
+    live,
     avatarUrls,
     labels,
     list,

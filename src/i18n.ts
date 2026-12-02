@@ -254,6 +254,12 @@ const en = {
     end: (n: number) => `All ${n} shown`,
     emptyTitle: 'No sessions yet',
     emptyBody: 'Every profile’s sessions appear here, newest activity first.',
+    // 0.25.0 — the rail down the left edge filters this list to one profile.
+    railAllLabel: 'Show every profile',
+    railProfileLabel: (label: string, waiting: number) =>
+      waiting > 0 ? `Show ${label} — ${waiting} waiting` : `Show ${label}`,
+    emptyProfileTitle: 'Nothing from this profile',
+    emptyProfileBody: 'This profile has no sessions in the window the app has loaded. Press All to see every profile again.',
   },
 
   thread: {
@@ -1379,6 +1385,12 @@ const pt: PtStrings = {
     end: (n: number) => `${n} no total`,
     emptyTitle: 'Ainda não há conversas',
     emptyBody: 'As conversas de todos os perfis aparecem aqui, da mais recente para a mais antiga.',
+    // 0.25.0 — o rail à esquerda filtra esta lista para um perfil.
+    railAllLabel: 'Mostrar todos os perfis',
+    railProfileLabel: (label: string, waiting: number) =>
+      waiting > 0 ? `Mostrar ${label} — ${waiting} à espera` : `Mostrar ${label}`,
+    emptyProfileTitle: 'Nada deste perfil',
+    emptyProfileBody: 'Este perfil não tem conversas na janela que a app carregou. Carrega em Tudo para voltares a ver todos os perfis.',
   },
 
   thread: {
