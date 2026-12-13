@@ -4725,3 +4725,47 @@ launched clean on the device: pid alive, no ReactNativeJS fatal and no unresolve
 new `Drawer` import resolves in the shipped bundle. The one thing not proven on the device is the visual
 pass (the phone was asleep): tapping the hamburger, the slide-in, and a send that now reaches the
 gateway.
+
+## 0.26.1 — the bars: no hamburger on Personae, the roster's controls on Perso (2026-12-13)
+
+Pedro, on the phone, two corrections to 0.26.0: the Perso bar should carry **the same buttons as
+Personae's** and needs no back arrow (the view switch replaces it), and the hamburger comes **off
+Personae** — its own rows already are the profile list, so the drawer was a second door to one thing.
+
+**What the bars are now.** Personae: title gone, no hamburger, the five glyphs on the right (+,
+filters, activity, view switch, settings) held right by a spacer. Perso: `[hamburger → rail]`, the
+filter/count line, then the roster's right-hand pair in the roster's order — `[view switch]` (labelled
+by where the press GOES TO, `t.perso.openRoster`, and a `router.back`/`replace`, never a push) then
+`[settings]`. No back chevron anywhere on Perso.
+
+**Still roster-only, deliberately:** `+` (new session / new profile), `filters` and `activity` are the
+roster's sheets over the roster's model — wiring them into Perso as they stand would draw three
+controls that change nothing on that screen. They land when the two views become ONE screen with a body
+switch (the desk's settled shape), which is what makes "the same bar" true by construction instead of
+by copy. Named as the open item, not quietly dropped.
+
+**A landmine, recorded because it cost a release's diff:** at 12:14:18 today every TRACKED file this
+release had modified (`src/api/backend.ts`, `app/index.tsx`, `app/perso.tsx`, `src/i18n.ts`,
+`tests/run.ts`, `package.json`, `app.json`, `android/app/build.gradle`) was reverted to its 0.25.0
+content — same sub-second mtime on all of them, i.e. one bulk checkout — while UNTRACKED files
+(`src/Drawer.tsx`, `scripts/submit-probe.ts`) survived, and `PROGRESS.md` survived because it was
+written after. The 0.26.0 commit then went in with three files instead of eleven and the APK on the
+phone was one release ahead of the tree. Nothing in `agent.log`, no `git checkout|restore` anywhere in
+`ship-apk.sh`, no second builder found; the cause is unidentified. **Rule going forward: re-read
+`git show --stat HEAD` before believing a commit carries the release**, and re-run the suite after any
+gap in a long session, because a clean `git status` here does not mean "my edits are in".
+`/tmp/be.bak` (the copy taken for the mutant test) was what restored `backend.ts`, which is also why the
+pre-mutant copy is worth taking even when the mutation is trivial.
+
+**Suite:** 477/477. New: the admission key on the wire (present, identical across the cold retry,
+different on the next send), no brand title on either bar, no hamburger and no drawer state on the
+roster, the drawer shell is one Modal with `onRequestClose`, Perso's bar has hamburger + switch +
+settings and no `chevron-back`, the switch precedes settings, the rail is mounted once inside the
+drawer, no `body` wrapper, no width cap.
+
+**Artifact:** `dist/personae-0.26.1.apk`, 131,956,073 bytes,
+`sha256 7a9219a3c0324e9ca74e4c4f12f7639a1d3b7cfbdb3a81e269794b987ade77d8`, `versionCode 46` /
+`versionName 0.26.1` (aapt2), release key `bd40e005…37f26`.
+**Install:** `adb -s 10.0.4.17:34249 install -r` → Success; `dumpsys package` reads vc46 / 0.26.1,
+`lastUpdateTime 12:51:30`, `firstInstallTime` unchanged (2026-10-13 12:42:38) — in place. App launches
+clean (pid alive, zero ReactNativeJS fatals).

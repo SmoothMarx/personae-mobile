@@ -18,6 +18,7 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useLanguage, t } from '../src/i18n';
+import { Drawer } from '../src/Drawer';
 import { PersoDivider, PersoRow } from '../src/perso/PersoRow';
 import { PersoRail } from '../src/perso/PersoRail';
 import { parseActive, railEntries, railOrder } from '../src/perso/rail';
@@ -47,6 +48,8 @@ export default function PersoScreen() {
    * instead of leaving a permanently empty list with no disc to press.
    */
   const [active, setActive] = useState<string | null>(null);
+  /** 0.26.1 — the rail is an overlay, so its open/closed state lives here. */
+  const [railOpen, setRailOpen] = useState(false);
   const persoList = usePerso(active);
   const names = useMemo(() => railOrder(persoList.profiles, persoList.sessions), [persoList.profiles, persoList.sessions]);
 
@@ -85,6 +88,12 @@ export default function PersoScreen() {
     [persoList.profiles, persoList.sessions, persoList.live, persoList.avatarUrls, persoList.labels, active],
   );
 
+  /**
+   * 0.26.1 — the drawer's width is the rail's OWN: `PersoRail` draws `DISC + space.md`, and a panel
+   * any wider would leave the discs hanging in dead space.
+   */
+  const railWidth = scalePx(scale, 38) + space.md;
+
   const openSession = useCallback(
     (profile: string, id: string, title: string) => {
       router.push({
@@ -115,27 +124,53 @@ export default function PersoScreen() {
     [openSession, persoList.avatarUrls, persoList.labels],
   );
 
+  /**
+   * 0.26.1 — the bar, as Pedro asked for it the moment he saw it: the SAME controls as Personae's, and
+   * no back arrow, because the view switch replaces it.
+   *
+   *   [hamburger] the rail        this view's profile control (Personae has none)
+   *   [subtitle, flex]            who is filtered, and how many
+   *   [switch] [settings]         the roster's own right-hand pair, in the roster's order
+   *
+   * The switch is labelled by the view the press GOES TO (`t.perso.openRoster`) — the desk's rule for
+   * the same button — and it is a REPLACE, not a push: a view switch is not a navigation step.
+   */
   const header = (
     <View style={styles.headerRow}>
       <Pressable
-        onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+        onPress={() => setRailOpen(true)}
         accessibilityRole="button"
-        accessibilityLabel={t.perso.back}
+        accessibilityLabel={t.perso.railOpen}
         hitSlop={10}
         style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
       >
-        <Ionicons name="chevron-back" size={22} color={colors.text} />
+        <Ionicons name="menu" size={22} color={colors.text} />
       </Pressable>
-      <View style={styles.headerTitles}>
-        <Text style={styles.headerTitle}>{t.perso.title}</Text>
-        <Text style={styles.headerSubtitle}>
-          {active
-            ? `${persoList.labels[active] ?? active} · ${t.perso.count(persoList.list.total)}`
-            : persoList.list.total
-              ? t.perso.count(persoList.list.total)
-              : t.perso.subtitle}
-        </Text>
-      </View>
+      <Text style={styles.headerSubtitle} numberOfLines={1}>
+        {active
+          ? `${persoList.labels[active] ?? active} · ${t.perso.count(persoList.list.total)}`
+          : persoList.list.total
+            ? t.perso.count(persoList.list.total)
+            : t.perso.subtitle}
+      </Text>
+      <Pressable
+        onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+        accessibilityRole="button"
+        accessibilityLabel={t.perso.openRoster}
+        hitSlop={10}
+        style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
+      >
+        <Ionicons name="albums-outline" size={22} color={colors.text} />
+      </Pressable>
+      <Pressable
+        onPress={() => router.push('/settings')}
+        accessibilityRole="button"
+        accessibilityLabel={t.a11y.settings}
+        hitSlop={10}
+        style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
+      >
+        <Ionicons name="settings-outline" size={20} color={colors.text} />
+      </Pressable>
     </View>
   );
 
@@ -171,9 +206,7 @@ export default function PersoScreen() {
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       {header}
-      <View style={styles.body}>
-        <PersoRail entries={rail} onSelect={selectProfile} />
-        <FlatList
+      <FlatList
         style={styles.list}
         data={persoList.list.items}
         keyExtractor={(item) => item.key}
@@ -235,8 +268,21 @@ export default function PersoScreen() {
             <Text style={styles.footer}>{t.perso.end(persoList.list.total)}</Text>
           ) : null
         }
+      />
+
+      {/* 0.26.1 — the profile bar is an OVERLAY: the list above runs the full width of the screen and
+          this is the only thing that draws the rail. Tapping a disc narrows the stream and shuts the
+          drawer — the rail's whole job is that one press, so leaving it open would be a second press
+          for nothing. */}
+      <Drawer visible={railOpen} onClose={() => setRailOpen(false)} width={railWidth}>
+        <PersoRail
+          entries={rail}
+          onSelect={(profile) => {
+            selectProfile(profile);
+            setRailOpen(false);
+          }}
         />
-      </View>
+      </Drawer>
     </View>
   );
 }
@@ -244,7 +290,6 @@ export default function PersoScreen() {
 const makeStyles = (scale: TextScaleStep) => {
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: colors.bg },
-    body: { flex: 1, flexDirection: 'row' },
     list: { flex: 1 },
     centered: { alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.sm, flexGrow: 1 },
     headerRow: {
@@ -256,9 +301,8 @@ const makeStyles = (scale: TextScaleStep) => {
       paddingBottom: space.sm,
     },
     headerIcon: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-    headerTitles: { flex: 1 },
-    headerTitle: { color: colors.text, fontSize: scalePx(scale, font.large), fontWeight: '700' },
-    headerSubtitle: { color: colors.muted, fontSize: scalePx(scale, font.small) },
+    // 0.26.1 — no brand title on this bar either; the subtitle carries the flex and is the label.
+    headerSubtitle: { flex: 1, color: colors.muted, fontSize: scalePx(scale, font.small) },
     help: { color: colors.muted, fontSize: scalePx(scale, font.small), textAlign: 'center' },
     pressed: { opacity: 0.6 },
     emptyTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', textAlign: 'center' },

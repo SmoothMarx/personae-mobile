@@ -8881,6 +8881,29 @@ async function main(): Promise<void> {
       assert.equal(submits.length, 3, 'two turns: attempt + retry, then ONE more call');
       assert.equal(String(submits[2].params.session_id), lease, 'and it names the ADOPTED lease');
       assert.equal(cold.rpcCalls.filter((call) => call.method === 'session.resume').length, 1, 'still exactly ONE resume');
+
+      /**
+       * 0.26.1 W1 — THE ADMISSION KEY. `gateway/session_controls.py::submission` refuses a submit with
+       * no `submission_id`/`input_id` (`invalid_params`, wire 4001) before any session is looked up,
+       * which is why the FIRST message of every new session died as "4001 invalid_params" while
+       * `profiles.list` and `session.create` worked. Asserted on the WIRE: what the mock received is
+       * what the gateway's own contract validates.
+       */
+      for (const [index, call] of submits.entries()) {
+        const key = call.params.submission_id;
+        assert.equal(typeof key, 'string', `submit ${index} carries a submission_id`);
+        assert.ok(typeof key === 'string' && key.length > 0, `submit ${index} carries a NON-EMPTY submission_id`);
+      }
+      assert.equal(
+        String(submits[0].params.submission_id),
+        String(submits[1].params.submission_id),
+        'the cold retry REPLAYS one admission — it must not mint a second key for the same send',
+      );
+      assert.notEqual(
+        String(submits[1].params.submission_id),
+        String(submits[2].params.submission_id),
+        'and a NEW send mints a NEW key: (principal, session, request_id) is UNIQUE, so a reused key is refused',
+      );
     } finally {
       backend.dispose();
       await cold.close();
@@ -11873,6 +11896,8 @@ async function main(): Promise<void> {
       ['app/perso.tsx', 1],
       // 0.25.0 — the rail's disc scales with the step too: a frozen disc clips its own monogram.
       ['src/perso/PersoRail.tsx', 1],
+      // 0.26.1 — the drawer shell builds a sheet, so it is held to the same shape as everything else.
+      ['src/Drawer.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -12778,6 +12803,60 @@ test('perso: the roster has a door to it, and the words exist in both languages'
   // MUTATION: copy the EN block into PT → the notEqual assertions go red; delete the glyph → the
   // router.push assertion goes red.
 });
+
+// ────────────── 0.26.1: the bars, the drawer, and a full-width conversation list ──
+{
+  const rosterSrc = readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8');
+  const persoSrc = readFileSync(join(process.cwd(), 'app', 'perso.tsx'), 'utf8');
+  const drawerSrc = readFileSync(join(process.cwd(), 'src', 'Drawer.tsx'), 'utf8');
+
+  test('0.26.1 L1: no brand title and no hamburger on the roster; the drawer shell is one implementation', () => {
+    // The TITLE is no longer DRAWN on either bar. The strings stay in the table, because deleting a
+    // string is not the same as removing a line.
+    assert.ok(!/styles\.headerTitle/.test(rosterSrc), 'the roster bar draws no brand title');
+    assert.ok(!/styles\.headerTitle/.test(persoSrc), 'the Perso bar draws no brand title');
+    assert.ok(!/t\.perso\.title/.test(persoSrc), 'and Perso does not render its own name either');
+    // NO hamburger on the roster: its own rows are the profile list (Pedro, seeing 0.26.0 on the phone).
+    assert.ok(!/name="menu"/.test(rosterSrc), 'the roster bar has no hamburger');
+    assert.ok(!/setProfilesOpen/.test(rosterSrc), 'and no profiles-drawer state survives');
+    // ONE shell, and it is a Modal so Android's back button CLOSES the drawer instead of popping a route.
+    assert.match(drawerSrc, /<Modal[\s\S]{0,400}onRequestClose=\{props\.onClose\}/, 'back closes the drawer');
+    assert.match(drawerSrc, /transparent[\s\S]{0,200}statusBarTranslucent[\s\S]{0,200}navigationBarTranslucent/,
+      'and it covers both system bars, or Android letterboxes it between them');
+  });
+
+  test('0.26.1 L2: Perso carries the roster\'s controls and a view switch, never a back arrow', () => {
+    // The hamburger is Perso's alone: it opens the RAIL (this view's profile control).
+    assert.match(persoSrc, /onPress=\{\(\) => setRailOpen\(true\)\}[\s\S]{0,600}?name="menu"/,
+      'the Perso hamburger opens the rail drawer');
+    assert.match(persoSrc, /<Drawer[\s\S]{0,600}?<PersoRail/, 'and the drawer holds the rail');
+    // NO back chevron: the view switch replaces it (Pedro: "it doesn't need a back button").
+    assert.ok(!/chevron-back/.test(persoSrc), 'no back arrow on the Perso bar');
+    // The SAME right-hand pair the roster draws, in the roster's order: switch, then settings.
+    const switchAt = persoSrc.indexOf("albums-outline");
+    const settingsAt = persoSrc.indexOf('settings-outline');
+    assert.ok(switchAt > 0 && settingsAt > switchAt, 'the switch comes before settings, as on the roster');
+    // Labelled by the view the press GOES TO, which is the desk's rule for the same button.
+    assert.match(persoSrc, /accessibilityLabel=\{t\.perso\.openRoster\}/, 'the switch names its destination');
+    assert.match(persoSrc, /router\.push\('\/settings'\)/, 'and settings is the roster\'s own door');
+    // Every glyph on this bar inflates its target (hitSlop 10), or a thumb misses it — three of them,
+    // and the subtitle deliberately has none: it is text on the bar, not a control.
+    assert.equal(persoSrc.split('hitSlop={10}').length - 1, 3, 'hamburger, switch and settings all inflate');
+    // A disc press narrows the stream AND shuts the drawer.
+    assert.match(persoSrc, /selectProfile\(profile\)[\s\S]{0,80}?setRailOpen\(false\)/, 'a disc press narrows and shuts the drawer');
+  });
+
+  test('0.26.1 L3: the conversation list is the full width of the screen', () => {
+    // The rail used to be a COLUMN: a row wrapper holding it beside the list. That wrapper is gone,
+    // the list is a direct child of the screen, and the only place the rail is drawn is the overlay.
+    assert.ok(!/styles\.body/.test(persoSrc), 'no side-by-side body wrapper survives');
+    assert.equal(persoSrc.split('<PersoRail').length - 1, 1, 'the rail is mounted exactly once');
+    const railAt = persoSrc.indexOf('<PersoRail');
+    const drawerAt = persoSrc.indexOf('<Drawer');
+    assert.ok(drawerAt >= 0 && drawerAt < railAt, 'and that one mount is INSIDE the drawer');
+    assert.ok(!/maxWidth/.test(persoSrc), 'the list keeps no width cap');
+  });
+}
 
 // ───────────────────────────────────────────── 0.25.0: Perso's rail (the profile filter) ──
 {

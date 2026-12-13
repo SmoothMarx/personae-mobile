@@ -586,7 +586,11 @@ export default function RosterScreen() {
   const header = (
     <View>
       <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>{t.roster.title}</Text>
+        {/* 0.26.1 — the brand title is off this bar (Pedro's call) and so is the hamburger: the
+            roster's own rows ARE the profile list, so a drawer of profiles was a second door to one
+            thing. This spacer keeps the glyph cluster on the right, exactly where the title used to
+            hold the left. */}
+        <View style={styles.headerSpacer} />
         {/* 0.7.0 — ONE "+" for everything that creates something (Telegram puts this action in a
             bottom-right FAB; the user asked for the top, and that departure is the requirement). */}
         <Pressable
@@ -1403,7 +1407,8 @@ const makeStyles = (scale: TextScaleStep) =>
   screen: { flex: 1, backgroundColor: colors.bg },
   centered: { alignItems: 'center', gap: space.sm, padding: space.xl },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm },
-  headerTitle: { flex: 1, color: colors.text, fontSize: scalePx(scale, font.large), fontWeight: '700' },
+  // 0.26.1 — the title is gone; the spacer holds its flex so the controls stay right-aligned.
+  headerSpacer: { flex: 1 },
   /**
    * 0.9.0 F (item 9) — "Make the + and settings buttons bigger, but with a transparent background."
    * The size comes from `headerMetrics()` (ONE constant, superseded 1.1 → 1.25); the background is

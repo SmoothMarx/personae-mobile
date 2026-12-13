@@ -539,6 +539,16 @@ export function clearDraftSession(id: string): void {
  */
 const mintedLeases = new Map<string, string>();
 
+/**
+ * 0.26.0 W1 — the ADMISSION counter behind `chatStream`'s `submission_id` (see the note there).
+ *
+ * Module-level, like the two registries above and for the same reason: the roster and the thread
+ * screen hold different `Backend` objects, and an id minted per instance could collide across them.
+ * Monotonic for the life of the process — the gateway's uniqueness key is
+ * `(principal, session, request_id)`, so two sends in one session must never share one.
+ */
+let submissionSeq = 0;
+
 /** Remember the runtime id the gateway minted alongside a stored key. */
 export function rememberMintedLease(stored: string, runtime: string): void {
   const key = String(stored ?? '');
@@ -1167,6 +1177,30 @@ function createDashboardBackend(settings: Settings): Backend {
      *     turn, while the comment above it promised the caller was told "never silently".
      */
     chatStream(sessionId, text, handlers, profile = '') {
+      /**
+       * 0.26.0 W1 — THE ADMISSION KEY, and why the first message of every new session was refused.
+       *
+       * The gateway's admission path (`gateway/session_controls.py::submission`) refuses a
+       * `prompt.submit` that carries no client request identity:
+       *
+       *     request_id = params.get('submission_id') or params.get('input_id')
+       *     if not isinstance(request_id, str) or not request_id:
+       *         raise AuthorityRefusal('invalid_params')
+       *
+       * `invalid_params` reaches the user as JSON-RPC **4001** — the same code the in-memory session
+       * map miss uses, which is why it read as a cold-session bug. It is not one, and it is not the
+       * network: the key is required at PARAM level, before any session is looked up. Measured
+       * against the real handler, the shape this file used to send (`{session_id, text}`) answers
+       * `{"code":4001,"message":"invalid_params"}` and the same shape with a `submission_id` passes
+       * the gate. `session.create` and `profiles.list` take no such key, so the roster loads and a
+       * new chat opens — only the SEND was refused.
+       *
+       * One id per SEND, minted here and carried by every attempt of that send: the cold-session
+       * retry below spreads the same params, so a resume-and-retry replays ONE admission instead of
+       * asking for two. `(principal, session, request_id)` is UNIQUE in `session_admissions`, so the
+       * key must not be reused across sends either — hence the counter, not a timestamp alone.
+       */
+      const submissionId = `pm-${Date.now().toString(36)}-${(submissionSeq += 1).toString(36)}`;
       let live: DashboardSocket | null = null;
       let settled = false;
       let sawCompletion = false;
@@ -1207,7 +1241,11 @@ function createDashboardBackend(settings: Settings): Backend {
            * goes through the same one-resume/one-retry step as the attach RPCs — and, like them, the
            * retry carries the lease the resume returned.
            */
-          await withColdSession('prompt.submit', { session_id: sessionId, text, ...(profile ? { profile } : {}) }, profile);
+          await withColdSession(
+            'prompt.submit',
+            { session_id: sessionId, text, submission_id: submissionId, ...(profile ? { profile } : {}) },
+            profile,
+          );
         } catch (error) {
           handlers.onError(normalizeError(error));
           finish(false);

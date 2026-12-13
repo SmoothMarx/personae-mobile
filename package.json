@@ -1,6 +1,6 @@
 {
   "name": "personae-mobile",
-  "version": "0.25.0",
+  "version": "0.26.1",
   "private": true,
   "main": "expo-router/entry",
   "expo": {

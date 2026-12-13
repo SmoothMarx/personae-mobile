@@ -258,6 +258,9 @@ const en = {
     railAllLabel: 'Show every profile',
     railProfileLabel: (label: string, waiting: number) =>
       waiting > 0 ? `Show ${label} — ${waiting} waiting` : `Show ${label}`,
+    // 0.26.1 — the rail is an overlay, and the bar swaps this view for the roster's.
+    railOpen: 'Show the profile bar',
+    openRoster: 'Show Personae',
     emptyProfileTitle: 'Nothing from this profile',
     emptyProfileBody: 'This profile has no sessions in the window the app has loaded. Press All to see every profile again.',
   },
@@ -861,6 +864,8 @@ const en = {
     toolFailed: 'the call failed',
     surface: (label: string) => `Connection type: ${label}`,
     exportLog: 'Export the support log',
+    /** 0.26.1 — the drawer's backdrop; the panel has no close button of its own. */
+    drawerClose: 'Close the profiles panel',
   },
 
   connect: {
@@ -1389,6 +1394,9 @@ const pt: PtStrings = {
     railAllLabel: 'Mostrar todos os perfis',
     railProfileLabel: (label: string, waiting: number) =>
       waiting > 0 ? `Mostrar ${label} — ${waiting} à espera` : `Mostrar ${label}`,
+    // 0.26.1 — a barra é uma gaveta, e a barra troca esta vista pelo roster.
+    railOpen: 'Mostrar a barra de perfis',
+    openRoster: 'Mostrar a Personae',
     emptyProfileTitle: 'Nada deste perfil',
     emptyProfileBody: 'Este perfil não tem conversas na janela que a app carregou. Carrega em Tudo para voltares a ver todos os perfis.',
   },
@@ -1865,6 +1873,8 @@ const pt: PtStrings = {
     toolFailed: 'a chamada falhou',
     surface: (label: string) => `Tipo de ligação: ${label}`,
     exportLog: 'Exportar o registo de diagnóstico',
+    // 0.26.1 — o fundo da gaveta; o painel não tem botão de fechar próprio.
+    drawerClose: 'Fechar o painel de perfis',
   },
 
   connect: {
