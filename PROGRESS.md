@@ -935,7 +935,7 @@ own shapes, and forensics on the built artifact. Specifically unverified on hard
 4. **Check 2 — expand in place**: tap a profile. Its conversations open underneath it, newest first.
    Tap another profile: it opens too, and the first stays open. Close the app and reopen it — they
    are still open.
-5. **Check 3 — cron is elsewhere**: scroll to a profile that runs scheduled jobs (Schuster, Keeper) and
+5. **Check 3 — cron is elsewhere**: scroll to a profile that runs scheduled jobs (schuster, keeper) and
    expand it. Its runs appear marked **Automático**, below its conversations.
 6. **Check 4 — search**: type a word you know is in a conversation (not the title). The profile that
    holds it should **open by itself** with the matching conversation shown under it, and the line
@@ -3498,10 +3498,10 @@ alone (the launch-profile trap is what proves the exemption is real). 3/3 caught
 **The wire** (`logs/wire-0.14.1.txt`, from `logs/wire-0.14.1.ts` against the fake gateway — the live
 gateway's shapes read from its source, not the live gateway): the raw frames are quoted, not summarised —
 
-    sent     : {"jsonrpc":"2.0","id":"pm1","method":"session.create","params":{"title":"Nova conversa","profile":"host"}}
-    received : {"jsonrpc":"2.0","id":"pm1","result":{"session_id":"sess-new-1","title":"Nova conversa","profile_name":"host"}}
+    sent     : {"jsonrpc":"2.0","id":"pm1","method":"session.create","params":{"title":"Cora conversa","profile":"host"}}
+    received : {"jsonrpc":"2.0","id":"pm1","result":{"session_id":"sess-new-1","title":"Cora conversa","profile_name":"host"}}
 
-then through the app — the params frame `{"title":"Nova conversa","profile":"host"}`, the row's profile
+then through the app — the params frame `{"title":"Cora conversa","profile":"host"}`, the row's profile
 `host`, and the read-back `null` (a correct create, no notice); the mismatch branch FIRING — the frame
 still asks for `host`, `profile_name` comes back `default`, the create still resolves (`id=sess-new-1`),
 and the notice reads *"The new session was filed under \"default\", not \"host\"."*; and NOT firing — the
@@ -4664,3 +4664,64 @@ clips its own monogram at the larger steps.
 
 **Still open.** Not device-checked yet (the APK below is the first build with it): the rail's tap
 targets with a thumb, and whether 56 px of chrome is the right width beside the list on a 6″ screen.
+
+## 0.26.0 — no brand title, a hamburger, and the admission key that was never sent (2026-12-13)
+
+**1. The 4001 was not the network and not a cold session — it was a missing param.**
+Pedro: "when I send the first message it gives me 4001 error (invalid_params)", reported from 5G.
+Measured against the real handler (`gateway/session_controls.py::submission`):
+
+```
+request_id = params.get('submission_id') or params.get('input_id')
+if not isinstance(request_id, str) or not request_id:
+    raise AuthorityRefusal('invalid_params')          # wire: {"code":4001,"message":"invalid_params"}
+```
+
+`chatStream` sent `{session_id, text, profile}` and nothing else — so the FIRST send of every session
+was refused at PARAM level, before any session lookup. That is why the roster loaded and a new session
+appeared (neither `profiles.list` nor `session.create` takes the key) and only the send died. It also
+explains the code being 4001 twice over: `invalid_params` and the in-memory registry miss *share 4001*,
+which is why this read as the 0.14.0 cold-session class for hours.
+**Evidence, not inference:** `scripts/submit-probe.py` (kept in the repo as
+`~/.hermes/cache/scratch/probe_canonical_submit.py`) drove `AuthorityConnection.dispatch` with a real
+`SessionAuthority`: app shape → `{"code":4001,"message":"invalid_params"}`; same shape + `submission_id`
+→ past the gate (next refusal `not_found` in the fixture). The phone's own attempt left a fingerprint:
+session `local-2b96428…` in the `homie` profile, created 09:29:47, `message_count 0`,
+`end_reason ws_orphan_reap`.
+**Fix:** `chatStream` mints `pm-<base36-ts>-<seq>` once per send and carries it on every attempt of that
+send (the cold retry spreads the same params, so a resume-and-retry replays ONE admission instead of
+two). Counter is module-level because `(principal, session, request_id)` is UNIQUE in
+`session_admissions` and the roster and thread screen hold different `Backend` objects.
+
+**2. The bar.** The brand title is off both bars (`t.roster.title` / `t.perso.title` stay in the string
+table — deleting a string is not the same as removing a line). A hamburger takes the left: on **Perso**
+it opens the rail, on **Personae** it opens the profile LIST. One shell, `src/Drawer.tsx` (Modal +
+`statusBarTranslucent`/`navigationBarTranslucent` so Android's back CLOSES it rather than popping the
+route, a 180 ms slide, a backdrop that closes). Perso's list is now the full width of the screen — the
+`body` row wrapper that held the rail beside it is gone, and the rail is mounted exactly once, inside
+the drawer. The roster's drawer is a JUMP INDEX: `openProfile` + `scrollToIndex`, so there is still one
+door per capability and no second way to open a profile.
+
+**Suite:** 477/477 (was 474). New: the admission key on the wire (present + non-empty on every submit,
+identical across the cold retry, different on the next send), the title off both bars, one drawer
+implementation, the hamburger on the left of each, the drawer holding the view's own control, the rail
+inside the drawer, no `body` wrapper. **Mutant:** dropping `submission_id` from the params reddens the
+wire check (`submit 0 carries a submission_id`).
+
+**Artifact:** `dist/personae-0.26.0.apk`, 131,957,777 bytes,
+`sha256 4292a8158c7f321f1c6ae3af597036d65cc8d2e814b5339959026c20f97874`, `versionCode 45` /
+`versionName 0.26.0` (aapt2), release key `bd40e005…37f26` (same as 0.25.0, installs in place).
+
+**Install — adb, in place.** First attempt failed with the pairing symptom, not a network one: port
+33429 accepted TCP and `adb connect` answered `offline` after `adb kill-server`, `adb mdns services`
+was empty (mDNS does not cross this segment), and `~/.android/adbkey.pub` was present from October — so
+the phone no longer trusted this host's key. `adb pair 100.121.78.85:43145 <code>` (Pedro read the code
+and port off the dialog) succeeded, and the DEBUG port then answered on **34249** — the port that had
+been answering `failed to connect` all along, so the pairing port and the debug port were the same pair
+in the other order from the guess. `adb -s 10.0.4.17:34249 install -r` → Success;
+`dumpsys package` reads `versionCode=45 / versionName=0.26.0`, `lastUpdateTime 12:35:52`,
+`firstInstallTime` unchanged at 2026-10-13 12:42:38 (upgrade in place, no data loss). The app then
+launched clean on the device: pid alive, no ReactNativeJS fatal and no unresolved module in logcat — the
+new `Drawer` import resolves in the shipped bundle. The one thing not proven on the device is the visual
+pass (the phone was asleep): tapping the hamburger, the slide-in, and a send that now reaches the
+gateway.
