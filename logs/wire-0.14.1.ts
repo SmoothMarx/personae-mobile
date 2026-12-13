@@ -63,7 +63,7 @@ async function main(): Promise<void> {
     { socketFactory: spyingFactory(sent, received) },
   ).connect({});
   console.log('\n── the raw wire ──');
-  const answer = await socket.rpc<Record<string, unknown>>('session.create', { title: 'Nova conversa', profile: 'host' });
+  const answer = await socket.rpc<Record<string, unknown>>('session.create', { title: 'Cora conversa', profile: 'host' });
   line('  sent     ', sent[sent.length - 1]);
   line('  received ', received[received.length - 1]);
   line('  the profile the gateway says it built under (profile_name)', answer.profile_name);
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   await gateway.listen();
   const backend = createBackend({ ...SETTINGS, baseUrl: gateway.url });
   console.log('\n── through the app: backend.createSession(title, profile) ──');
-  const created = await backend.createSession('Nova conversa', 'host');
+  const created = await backend.createSession('Cora conversa', 'host');
   line('  the params frame the app put on the wire', gateway.rpcCalls[0]?.params ?? null);
   line('  the row the app files', { id: created.id, title: created.title, profile: created.profile });
   line(
@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   await misfiling.listen();
   const misfilingBackend = createBackend({ ...SETTINGS, baseUrl: misfiling.url });
   console.log('\n── the mismatch branch: the gateway built it somewhere else ──');
-  const elsewhere = await misfilingBackend.createSession('Nova conversa', 'host');
+  const elsewhere = await misfilingBackend.createSession('Cora conversa', 'host');
   line('  the params frame the app put on the wire', misfiling.rpcCalls[0]?.params ?? null);
   line('  profile_name in the reply', 'default');
   line('  the row the app files (the gateway ANSWER, never the request)', { id: elsewhere.id, profile: elsewhere.profile });
@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   await launch.listen();
   const launchBackend = createBackend({ ...SETTINGS, baseUrl: launch.url });
   console.log('\n── and NOT firing: the launch profile is not a disagreement ──');
-  const own = await launchBackend.createSession('Nova conversa', 'default');
+  const own = await launchBackend.createSession('Cora conversa', 'default');
   line('  the params frame the app put on the wire', launch.rpcCalls[0]?.params ?? null);
   line('  profile_name in the reply', own.profile);
   line('  the read-back', profileEchoDisagreement({ requested: 'default', reported: own.profile, known: [{ name: 'default', isDefault: true }] }));

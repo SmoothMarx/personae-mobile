@@ -29,7 +29,7 @@ Frontier models are used for **planning and gates only**. The mechanical build s
   `~/.hermes/config.yaml` at `auxiliary.goal_judge.{provider,model,timeout}`.
 
 **Hard cap: the Opus audit runs to at most $1.50 total, then hard-stops** and reports whatever
-verdict it reached. Watchman: `~/.hermes/cache/scratch/opus_cap_watchdog.py`,
+verdict it reached. watchman: `~/.hermes/cache/scratch/opus_cap_watchdog.py`,
 log `audit-cap.log`.
 
 **Measured cost reality — read this before choosing Opus for bulk work:**

@@ -24,7 +24,7 @@ is selectable and honest but inert.
 2. Map it in `src/sync/useUiSync.ts` (`sharedFromPrefs` + `applyShared`) through a total normaliser:
    profile → array of non-empty string ids; malformed entries drop, never throw. Persist it in
    `rosterPrefs` (new store key beside `APROPOS_STORE_KEY`).
-3. `src/logic/rosterFeed.ts` already accepts a per-profile order (Cora added the parameter in 0.17.0 —
+3. `src/logic/rosterFeed.ts` already accepts a per-profile order (cora added the parameter in 0.17.0 —
    find it, it is the `manual` branch). Feed it from the prefs slice for that profile.
 4. Test: a stored order reorders sessions inside a group box; an id the order does not name keeps its
    place below the named ones (the pane's rule, which the phone's profile sort already follows); a

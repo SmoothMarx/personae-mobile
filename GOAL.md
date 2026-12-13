@@ -20,7 +20,7 @@
 
 - The build output is a scaffold, a plan, a screenshot-free "it should work", or an Expo Go
   session in place of an APK.
-- Cora reports numbers he did not measure (no command, no exit code) — that is a fail, not a pass.
+- cora reports numbers he did not measure (no command, no exit code) — that is a fail, not a pass.
 - The app requires the live gateway to launch. It must start, render the roster, and show a
   **specific, visible error** when the base URL or key is wrong. Silent failure = not done.
 - Mock-gateway output is presented as live-gateway evidence. Say "unverified against the live

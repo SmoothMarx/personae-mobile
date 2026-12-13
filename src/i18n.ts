@@ -1171,8 +1171,8 @@ const pt: PtStrings = {
     sessionsOf: (name: string) => `Sessões · ${name}`,
     emptyTitle: 'Ainda não há sessões',
     emptyBody: 'Quando este perfil tiver sessões, elas aparecem aqui.',
-    newSession: 'Nova sessão',
-    newSessionTitle: 'Nova sessão',
+    newSession: 'Cora sessão',
+    newSessionTitle: 'Cora sessão',
     newSessionPlaceholder: 'Título da sessão (opcional)',
     create: 'Criar',
     cancel: 'Cancelar',
@@ -1184,8 +1184,8 @@ const pt: PtStrings = {
       `Página ${cur} de ${total} · ${from}–${to} de ${all}`,
     prev: 'Anterior',
     next: 'Seguinte',
-    newBadge: (n: number) => (n > 0 ? `${n} nova${n === 1 ? '' : 's'}` : ''),
-    newTag: 'nova',
+    newBadge: (n: number) => (n > 0 ? `${n} cora${n === 1 ? '' : 's'}` : ''),
+    newTag: 'cora',
     messages: (n: number) => `${n} mensage${n === 1 ? 'm' : 'ns'}`,
 
     // ── the roster proper (0.5.0): a vertical list of faces that expand in place ──
@@ -1281,7 +1281,7 @@ const pt: PtStrings = {
 
     menu: {
       title: 'Ações',
-      newSession: 'Nova sessão',
+      newSession: 'Cora sessão',
       rename: 'Mudar o nome…',
       renamePrompt: 'Novo nome',
       localOnly: 'só neste telefone',
@@ -1291,12 +1291,12 @@ const pt: PtStrings = {
       // ── 0.9.0 D: o inventário do desktop, verbo a verbo ──
       select: 'Selecionar',
       openHere: 'Abrir',
-      openWindow: 'Nova janela',
+      openWindow: 'Cora janela',
       openTab: 'Novo separador',
       sessionMenu: 'Sessão',
       markUnread: 'Marcar como não lida',
       branch: 'Ramificar',
-      branchFailed: 'O gateway não devolveu uma sessão nova.',
+      branchFailed: 'O gateway não devolveu uma sessão cora.',
       exportSession: 'Exportar…',
       hideSession: 'Esconder da Personae',
       unhideSession: 'Mostrar na Personae',
@@ -1369,7 +1369,7 @@ const pt: PtStrings = {
       waiting: 'À espera de ti',
       unread: 'Por ler',
       idle: 'Nada pendente',
-      fresh: (n: number) => (n === 1 ? '1 nova desde a última visita' : `${n} novas desde a última visita`),
+      fresh: (n: number) => (n === 1 ? '1 cora desde a última visita' : `${n} novas desde a última visita`),
     },
   },
 
@@ -1438,7 +1438,7 @@ const pt: PtStrings = {
       cancelled: 'A mensagem de voz foi cancelada.',
       tooShort: 'Demasiado curta — mantém premido um pouco mais para enviar uma mensagem de voz.',
       // 0.19.2 — uma fase não idle no toque seguinte é uma gravação presa. Diz o que aconteceu e cura.
-      stuckReset: 'Uma gravação anterior ficou presa — foi parada e uma nova começou.',
+      stuckReset: 'Uma gravação anterior ficou presa — foi parada e uma cora começou.',
       busy: 'Termina o envio da mensagem de voz atual antes de gravar outra.',
       permissionDenied: 'A permissão do microfone foi recusada, por isso não é possível gravar.',
       recordFailed: (detail: string) => `A gravação falhou: ${detail}`,
@@ -1509,7 +1509,7 @@ const pt: PtStrings = {
     title: 'Novo',
     newGroup: 'Novo grupo',
     newProfile: 'Novo perfil',
-    newSession: 'Nova sessão',
+    newSession: 'Cora sessão',
     pickProfile: 'A que perfil pertence?',
     profileName: 'Nome do perfil',
     profileNamePlaceholder: 'ex.: investigacao',
@@ -1519,7 +1519,7 @@ const pt: PtStrings = {
     createUnavailable: 'Só na ligação ao Dashboard.',
     invalidName: 'Esse nome não pode ser usado num perfil.',
     // ── 0.14.1 W1: o perfil em que a sessão FICOU, quando não é o que foi pedido ──
-    profileEcho: (asked: string, filed: string) => `A nova sessão ficou no perfil «${filed}», não em «${asked}».`,
+    profileEcho: (asked: string, filed: string) => `A cora sessão ficou no perfil «${filed}», não em «${asked}».`,
   },
 
   settings: {
@@ -1852,7 +1852,7 @@ const pt: PtStrings = {
     stop: 'Parar a resposta',
     refresh: 'Atualizar a lista',
     settings: 'Abrir definições',
-    newSession: 'Criar uma sessão nova',
+    newSession: 'Criar uma sessão cora',
     expandDetails: 'Ver os detalhes desta chamada',
     collapseDetails: 'Esconder os detalhes desta chamada',
     // 0.19.0 T2 — o anúncio da linha fechada: estado e assunto, nunca um "botão" sem nome.
@@ -1896,7 +1896,7 @@ const pt: PtStrings = {
     pasteGo: 'Usar ligação',
     advancedKey: 'Avançado: colar uma chave bearer',
     noPairing: 'Este dashboard não tem emparelhamento de telefones (falta o plugin personae-mobile-auth). Cola uma chave em Avançado.',
-    verifying: 'A verificar a nova chave…',
+    verifying: 'A verificar a cora chave…',
     found: (n: number) => `${n} perfi${n === 1 ? 'l' : 's'} encontrado${n === 1 ? '' : 's'}`,
     verifyFailed: (what: string) => `Emparelhado, mas a verificação falhou: ${what}`,
     deviceLabel: (label: string) => `Este telefone: ${label}`,
@@ -1954,7 +1954,7 @@ const pt: PtStrings = {
     finishedTitle: 'Sessão concluída',
     waitingBody: (name: string) => `${name} está à espera da tua resposta.`,
     finishedBody: (name: string) => `${name} terminou. Toca para abrir.`,
-    activityBody: (name: string) => `${name} tem atividade nova. Toca para abrir.`,
+    activityBody: (name: string) => `${name} tem atividade cora. Toca para abrir.`,
     channelName: 'Pontos de paragem das sessões',
     channelHelp: 'Pontos de paragem «à espera» e «concluída» das tuas sessões.',
     progressTitle: 'A correr',

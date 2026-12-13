@@ -25,7 +25,7 @@ Verified against the live dashboard with the app's own credential (`HERMES_PERSO
 | Probe | Result |
 |---|---|
 | `GET /api/profiles` | **200 · 22 profiles**; keys incl. `display_name, name, model, provider, gateway_running, role, skill_count, has_avatar` (**`has_avatar` is `null` for all 22** — hence the background avatar probe) |
-| `GET /api/profiles/sessions?limit=8` (what the app calls) | **200 · `total: 1771`** — and the page mixes `source` values: `desktop`, `api_server`, `cli`, **`cron`** (`'Schuster - Daily School Digest · Oct 11 05:31'`, `'Keeper - Birthday Briefing · Oct 11 06:03'`) |
+| `GET /api/profiles/sessions?limit=8` (what the app calls) | **200 · `total: 1771`** — and the page mixes `source` values: `desktop`, `api_server`, `cli`, **`cron`** (`'schuster - Daily School Digest · Oct 11 05:31'`, `'keeper - Birthday Briefing · Oct 11 06:03'`) |
 | `GET /api/profiles/sessions/sidebar` | **200**; slices `recents` (22) / `cron` (5) / `messaging` (22) / `errors` / `storage` — **`recents` is the plugin's feed and it contains no cron runs** |
 | `GET /api/plugins/messenger/search?q=&profile=&limit=` | **200** `{profile, query, results:[{session_id, role, snippet}]}` — message-body FTS, no new server work needed |
 | Unauth `GET /api/profiles` | **401** (the gate is intact; the bearer is the app credential, `~/.hermes/.env`, provider at `~/.hermes/plugins/personae-mobile-auth/`) |

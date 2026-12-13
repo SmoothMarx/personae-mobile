@@ -2219,9 +2219,9 @@ async function main(): Promise<void> {
   });
 
   test('client: POST /api/sessions creates and returns a session', async () => {
-    const created = await api.createSession('Nova conversa');
+    const created = await api.createSession('Cora conversa');
     assert.equal(created.object, 'hermes.session');
-    assert.equal(created.session.title, 'Nova conversa');
+    assert.equal(created.session.title, 'Cora conversa');
     assert.ok(created.session.id.startsWith('api_mock_'));
   });
 
@@ -2684,7 +2684,7 @@ async function main(): Promise<void> {
 
   // ─────────────────────────────────────────────────────── settings ──
   test('settings: profile names are cleaned, deduped and validated', () => {
-    assert.deepEqual(splitProfiles('cora, verity\ncody\n/p/cora/\n\nbad name\n'), ['cora', 'verity']);
+    assert.deepEqual(splitProfiles('cora, verity\ncora\n/p/cora/\n\nbad name\n'), ['cora', 'verity']);
   });
 
   test('settings: base URL validation accepts a real origin and names the failures', () => {
@@ -8644,7 +8644,7 @@ async function main(): Promise<void> {
     await mock.listen();
     const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
     try {
-      const created = await backend.createSession('Nova conversa');
+      const created = await backend.createSession('Cora conversa');
       assert.ok(created.id, 'the socket mint answered an id');
       assert.equal(isDraftSession(created.id), true, 'the app knows it minted this id — that is the whole rule');
       await expectApiError(
@@ -9120,11 +9120,11 @@ async function main(): Promise<void> {
     await mock.listen();
     const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
     try {
-      const created = await backend.createSession('Nova conversa', 'host');
+      const created = await backend.createSession('Cora conversa', 'host');
       const call = mock.rpcCalls.find((entry) => entry.method === 'session.create');
       assert.ok(call, 'the create reached the gateway over the socket');
       assert.equal(String(call.params.profile), 'host', 'THE PROFILE IS ON THE WIRE — this is the defect');
-      assert.equal(String(call.params.title), 'Nova conversa', 'and the title did not move');
+      assert.equal(String(call.params.title), 'Cora conversa', 'and the title did not move');
       assert.equal(created.profile, 'host', 'the row carries what the gateway reported as the profile it built under');
 
       // The two shapes that must NOT gain a `profile: ""` (R1): no profile asked for ⇒ no key at all.
@@ -9160,7 +9160,7 @@ async function main(): Promise<void> {
     await misfiling.listen();
     const backend = createBackend(settingsFor(misfiling.url, { apiKey: DASH_BEARER }));
     try {
-      const created = await backend.createSession('Nova conversa', 'host');
+      const created = await backend.createSession('Cora conversa', 'host');
       assert.ok(created.id, 'the create SUCCEEDED — a bookkeeping disagreement is not a failure');
       assert.equal(created.profile, 'default', 'the row carries the profile the gateway REPORTED, not the one asked for');
       const createCall = misfiling.rpcCalls.find((call) => call.method === 'session.create');
@@ -9203,7 +9203,7 @@ async function main(): Promise<void> {
     await mock.listen();
     const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
     try {
-      const created = await backend.createSession('Nova conversa', 'default');
+      const created = await backend.createSession('Cora conversa', 'default');
       assert.equal(created.profile, 'default', 'the launch profile resolves to itself');
       const launch = [{ name: 'default', isDefault: true }];
       assert.equal(profileEchoDisagreement({ requested: 'default', reported: created.profile, known: launch }), null, 'the launch row: NO notice');
@@ -9247,7 +9247,7 @@ async function main(): Promise<void> {
     await quiet.listen();
     const quietBackend = createBackend(settingsFor(quiet.url, { apiKey: DASH_BEARER }));
     try {
-      const created = await quietBackend.createSession('Nova conversa', 'host');
+      const created = await quietBackend.createSession('Cora conversa', 'host');
       assert.ok(created.id, 'the create still succeeded');
       assert.equal(created.profile, null, 'no reported profile ⇒ null, never the requested name echoed back');
     } finally {
@@ -9405,7 +9405,7 @@ async function main(): Promise<void> {
       return false;
     };
     try {
-      const created = await roster.createSession('Nova conversa', 'host');
+      const created = await roster.createSession('Cora conversa', 'host');
       assert.equal(
         created.id,
         '20260101_000001_mint1',

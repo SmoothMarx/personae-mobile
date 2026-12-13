@@ -178,7 +178,7 @@ else failed 'THE RESTORE FAILED — src/logic/profileEcho.ts is not the original
 
 printf '\n── 4. the wire log, re-run ──\n'
 npx tsx logs/wire-0.14.1.ts > logs/verify-0.14.1-wire.log 2> "$TMP/wire.err"
-if grep -qF '"params":{"title":"Nova conversa","profile":"host"}' logs/verify-0.14.1-wire.log; then
+if grep -qF '"params":{"title":"Cora conversa","profile":"host"}' logs/verify-0.14.1-wire.log; then
   pass 'the raw session.create frame carries profile:"host" in its params'
 else failed 'the raw frame does not show the profile'; fi
 if grep -qF '"profile_name":"host"' logs/verify-0.14.1-wire.log; then pass "the reply's profile_name is in the frame"

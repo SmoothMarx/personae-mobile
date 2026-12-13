@@ -121,7 +121,7 @@ as `profile_name` the way `_response_profile_name` does (`params.profile || 'def
 
 **Required checks:**
 
-1. **Payload (the defect).** `backend.createSession('Nova conversa', 'host')` → the recorded
+1. **Payload (the defect).** `backend.createSession('Cora conversa', 'host')` → the recorded
    `session.create` params must contain `profile: 'host'`. **This check must FAIL on today's tree**
    (today the payload is `{title}` — no `profile` key at all). Prove that by running it against the
    unfixed tree, or by `git stash`ing the fix; a green check on the unfixed tree means the check is

@@ -424,16 +424,16 @@ Every phase: git commit, `npm test` green, `tsc --noEmit` clean. Android first, 
 7. **Security sitting:** the new bearer secret (≥256-bit), the token-route list, the firewall rule,
    Funnel's Pharmacy entry confirmed untouched. (API-key rotation declined — leave it.)
 8. **Versioning:** UI work ships as **0.4.0**, same release key.
-9. **Scope discipline for Cora:** one goal doc, phases in order, per-phase `verify:` commands, no
+9. **Scope discipline for cora:** one goal doc, phases in order, per-phase `verify:` commands, no
    regression of the existing suite, no hardcoded IPs in source, no secrets in the repo.
 
 ---
 
 ## 11. Sequencing and gates
 
-- No collision: Cora's remote-access run finished (48m 8s, `logs/CORA-DONE.txt`), tree free → build
+- No collision: cora's remote-access run finished (48m 8s, `logs/cora-DONE.txt`), tree free → build
   **in place** (warm toolchain, keystore, gradle cache).
-- **This document is the gate artifact** — it can go to Step5/Opus before Cora builds; Cora builds on
+- **This document is the gate artifact** — it can go to Step5/Opus before cora builds; cora builds on
   deepseek-flash.
 - Android first, then iOS via EAS. Deliverable = a working APK **installed on the Pixel 8**, not
   "ships".

@@ -12,10 +12,10 @@ built into the item list as machinery and its prose is thrown away.** The thread
 
 | Session | rows | final answer chars | reasoning on that row | answer rendered? |
 |---|---|---|---|---|
-| Max – Inbox Monitor · Nov 05 20:06 | 8 | 968 | 1421 | **NO** |
+| max – Inbox Monitor · Nov 05 20:06 | 8 | 968 | 1421 | **NO** |
 | Estimate Pharmacy app cost | 10 | 1424 | 3859 | **NO** |
-| Max – Inbox Monitor · Nov 05 17:03 | 10 | 833 | 772 | **NO** |
-| Max – Inbox Monitor · Nov 05 14:03 | 22 | 1704 | 1875 | **NO** |
+| max – Inbox Monitor · Nov 05 17:03 | 10 | 833 | 772 | **NO** |
+| max – Inbox Monitor · Nov 05 14:03 | 22 | 1704 | 1875 | **NO** |
 | Plan Hermes Desktop plugin… | 200 | 2497 | 1128 | **NO** |
 | Alter line spacing in responses | 200 | 2830 | 613 | **NO** |
 | Cahier Plug-in | 200 | 4080 | 2361 | **NO** |

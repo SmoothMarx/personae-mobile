@@ -11,7 +11,7 @@ answer "how many messages are unread".
 
 **Implemented instead:** "new since your last visit on this phone" — the app stores a last-seen
 timestamp per profile in secure store and marks sessions whose `last_active` is newer, showing the
-count on the contact pill and a `nova` tag on the row. The badge stays for the whole visit and only
+count on the contact pill and a `cora` tag on the row. The badge stays for the whole visit and only
 resets on the next one.
 
 **The question for you:** is "new since you last looked" the right notion, or do you want a real
@@ -62,7 +62,7 @@ status text, is **PT-PT**, in one table (`src/i18n.ts`).
 The brief says both ("every profile as a contact row" *and* "Roster renders the session list"). The
 screen shows **both layers**: a contact pill row for profiles, and below it the session list for the
 selected profile. Long-press on a pill (or on a session row) creates a new session in that profile,
-with a confirmation naming the profile first; the `Nova sessão` button does the same inline.
+with a confirmation naming the profile first; the `Cora sessão` button does the same inline.
 
 **The question for you:** if you would rather have one flat list of conversations without the
 profile rail, that is a layout change in `app/index.tsx` only.
