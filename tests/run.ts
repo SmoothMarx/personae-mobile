@@ -14061,9 +14061,9 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       /<ThreadScreen[\s\S]{0,220}embedded[\s\S]{0,220}sessionId=\{selected\.id\}/,
       "the chat pane is the thread route's own screen, embedded",
     );
-    assert.match(split, /const openRow = useCallback\(\(model: SessionRowModel\) => \{\s*setSelected\(\{ id: model\.openId \|\| model\.id/, 'a row selects the live continuation (resolved_id), never the ancestor id');
+    assert.match(split, /const target = \{ id: model\.openId \|\| model\.id, profile: model\.profile, title: model\.title \};/, 'a row selects the live continuation (resolved_id), never the ancestor id');
     assert.ok(!/pathname: '\/thread\/\[id\]'/.test(split), 'selection is not a navigation');
-    assert.match(split, /router\.push\('\/perso'\)/, 'the Perso view switch is on the toolbar');
+    assert.ok(!/router\.push\('\/perso'\)/.test(split), 'no Perso view switch on the iPad (0.32.0)');
     assert.ok(!/t\.perso\.openRoster/.test(split), 'and there is no Personae switch: the split IS Personae');
 
     const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
@@ -14165,10 +14165,10 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(split, /const roster = useRoster\(\)/, 'all of it comes from the roster hook that owns the sync');
   });
 
-  test('0.30.0: hamburger, divider drag and the focus strip are wired and bounded', () => {
+  test('0.30.0/0.32.0: hamburger, divider drag and the two sidebar modes are wired and bounded', () => {
     assert.equal(LEFT_MIN_WIDTH, 220);
     assert.equal(CHAT_MIN_WIDTH, 320);
-    assert.equal(FOCUS_STRIP_WIDTH, 96);
+    assert.equal(FOCUS_STRIP_WIDTH, 132, 'wide enough for an avatar beside a 12-char title');
     assert.equal(defaultLeftWidth(1024), 341);
     assert.equal(clampLeftWidth(10, 1024), LEFT_MIN_WIDTH, 'the drag stops at the left floor');
     assert.equal(clampLeftWidth(5000, 1024), 1024 - CHAT_MIN_WIDTH, 'and at the chat floor');
@@ -14178,19 +14178,87 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.equal(retractTitle('short'), 'short', 'short titles are not cut');
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
-    assert.match(split, /setListCollapsed\(true\)/, 'the hamburger collapses the list');
-    assert.match(split, /onPress=\{\(\) => setListCollapsed\(false\)\}/, 'the hamburger expands it again');
-    assert.match(split, /selectProfile\(profile\);\s*setListCollapsed\(false\);/, 'and so does a profile picture');
-    assert.match(split, /PanResponder\.create\(/, 'the separator drags');
+    assert.match(split, /const pan = useMemo\(/, 'the separator drags');
+    assert.match(split, /PanResponder\.create\(/, 'through a PanResponder');
     assert.match(split, /clampLeftWidth\(dragStart\.current \+ gesture\.dx, windowWidth\)/, 'the drag is bounded');
-    assert.match(split, /setMode\('focus'\)/, 'the Target button switches this screen into focus mode');
-    assert.match(split, /mode === 'main' \? \(\s*<View style=\{styles\.railColumn\}>/, 'the rail is drawn in main mode only');
-    assert.match(split, /onPress=\{\(\) => setRetracted\(true\)\}/, 'a touch on the chat retracts the list');
-    assert.match(split, /onPress=\{\(\) => setRetracted\(false\)\}/, 'a touch on the strip expands it');
-    assert.match(split, /retractTitle\(model\.title\)/, 'the strip shows the short title');
     assert.match(split, /style=\{\[styles\.listPane, \{ width: paneWidth \}\]\}/, 'the pane takes the dragged width');
-    assert.match(split, /retractedNow\s*\?\s*FOCUS_STRIP_WIDTH/, 'which is the strip width when retracted');
+    assert.match(split, /style=\{\[styles\.listPane, \{ width: FOCUS_STRIP_WIDTH,/, 'the mini strip is the strip width');
+
+    // 0.32.0 — one toolbar for both modes; no layers button (the Perso page is a phone view).
+    assert.equal((split.match(/const toolbar = \(/g) ?? []).length, 1, 'ONE toolbar definition');
+    assert.ok(!/layers-outline/.test(split), 'the layers/Perso button is gone from the split');
+    assert.ok(!/router\.push\('\/perso'\)/.test(split), 'so is the route push behind it');
+
+    // main: chat tap collapses to the rail; the rail (or the hamburger) expands.
+    assert.match(split, /const onChatTap = useCallback\(\(\) => \{\s*if \(mode === 'main'\) \{\s*setListCollapsed\(true\);/ , 'a chat tap in main mode collapses the list');
+    assert.match(split, /listCollapsedNow \? \(\s*<Pressable\s+onPress=\{\(\) => setListCollapsed\(false\)\}/, 'a tap on the rail expands the sidebar again');
+    assert.match(split, /const onDisc = useCallback\([\s\S]{0,160}selectProfile\(profile\);\s*setListCollapsed\(false\);/, 'and a disc selects + expands');
+    assert.match(split, /else setListCollapsed\(true\);/, 'the hamburger collapses');
+
+    // focus: selecting from the expanded list goes to the mini view with the selected row glowing.
+    assert.match(split, /if \(mode === 'focus'\) setFocusView\('mini'\);/, 'choosing a session enters the mini view');
+    assert.match(split, /if \(isSelected\) \{\s*setFocusView\('expanded'\);\s*return;\s*\}/, 'the selected mini row expands the list back');
+    assert.match(split, /style=\{\(\{ pressed \}\) => \[styles\.stripRow, isSelected && styles\.stripRowSelected, pressed && styles\.pressed\]\}/, 'the selected row glows');
+    assert.match(split, /stripRowSelected: \{[\s\S]{0,260}shadowColor: colors\.accent/, 'the glow is the accent');
+    assert.match(split, /current === 'expanded' \? 'mini' : current === 'mini' \? 'hidden' : current/, 'a chat tap walks expanded → mini → hidden in focus');
+    assert.match(split, /focusHidden \? \(\s*<Pressable\s+onPress=\{\(\) => setFocusView\('mini'\)\}/, 'a handle on the left edge brings the strip back from hidden');
+
+    // focus rows carry the profile picture.
+    const focusRowAvatar = split.slice(split.indexOf('const showAvatar = mode === \'focus\';'), split.indexOf('const renderStrip'));
+    assert.match(focusRowAvatar, /<Avatar/, 'focus rows draw the avatar beside the title');
+    assert.match(split, /const renderStrip = useCallback\([\s\S]{0,900}<Avatar/, 'and so does the mini strip');
+
+    // the selected profile page is fetched so synced groups can draw their sessions.
+    assert.match(split, /profileSessions\(active, SPLIT_PAGE\)/, 'the selected profile page is fetched');
+    assert.match(split, /const SPLIT_PAGE = 500;/, 'to the pane-sized window');
+    assert.match(split, /if \(page && active && page\.profile === active\) return \[\.\.\.base, \.\.\.page\.sessions\];/, 'and merged with the feed');
   });
+
+  test('0.32.0: groups draw under every rail selection, a page-less group still paints, and rows dedupe', () => {
+    const mk = (id: string, profile: string) =>
+      ({
+        id,
+        profile,
+        title: `S ${id}`,
+        preview: `preview ${id}`,
+        source: 'app',
+        last_active: 1_700_000_000,
+      }) as unknown as FeedSession;
+    const sessions = [mk('a', 'work'), mk('b', 'work'), mk('c', 'home'), mk('d', 'home')];
+    const groups = {
+      work: {
+        groups: [
+          { id: 'g1', name: 'Clients', apropos: false, color: 'blue' },
+          { id: 'g2', name: 'Old work', apropos: false, color: 'red' },
+        ],
+        members: { a: 'g1', 'retired-id': 'g2' },
+        order: ['g1', 'g2'],
+        collapsed: [],
+      },
+      home: {
+        groups: [{ id: 'h1', name: 'Home', apropos: false, color: null }],
+        members: { c: 'h1' },
+        order: ['h1'],
+        collapsed: [],
+      },
+    };
+
+    const all = buildSplitList({ profile: null, profileOrder: ['work', 'home'], sessions, sessionGroups: groups as never });
+    const groupNames = all.filter((i) => i.kind === 'group').map((i) => `${(i as { profile: string }).profile}/${(i as { name: string }).name}`);
+    assert.deepEqual(groupNames, ['work/Clients', 'work/Old work', 'home/Home'], 'All mode carries every profile’s groups in the roster order');
+    const zero = all.find((i) => i.kind === 'group' && (i as { name: string }).name === 'Old work') as { count: number } | undefined;
+    assert.equal(zero?.count, 0, 'a group whose members are outside the loaded window still paints its heading (count 0)');
+    const allIds = all.filter((i) => i.kind === 'session').map((i) => (i as { model: { id: string } }).model.id);
+    assert.deepEqual(allIds, ['a', 'b', 'c', 'd'], 'sessions follow their group blocks across profiles');
+
+    const deduped = buildSplitList({ profile: 'work', sessions: [...sessions, mk('a', 'work')] });
+    assert.equal(
+      deduped.filter((i) => i.kind === 'session').length,
+      2,
+      'the same session from the recents feed and the profile page appears once',
+    );
+  });
+
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
     const signIn = read(join('src', 'connect', 'SignIn.tsx'));

@@ -1,20 +1,23 @@
 /**
- * The iPad split — the desktop personae pane on the left, the chat on the right (0.30.0).
+ * The iPad split — the desktop personae pane on the left, the chat on the right (0.32.0).
  *
- *   rail │ hamburger · toolbar · search │ sessions │ chat
- *   1/3 left (resizable, or collapsed to the rail alone)      2/3 right
+ *   rail │ toolbar (same in every mode) │ sessions │ chat
  *
- * The left list is built from `useRoster` (the screen the phone uses), so every synced document
- * reaches it: session groups with their colours and collapse state, the per-profile sort mode and
- * manual order, the roster filters and their hidden axis, session colours and the focus list. The
- * model is `src/split/model.ts`, pure and asserted.
+ * The list comes from `useRoster` (the screen the phone uses) through `buildSplitList`, so every
+ * synced document reaches it: session groups (colours, collapse, membership), the per-profile sort
+ * mode and manual order, the roster filters and their hidden axis, session colours, the focus list.
+ * When a profile is on screen its own page (500) is fetched too, so a group whose sessions are
+ * older than the recents window still draws.
  *
- * Gestures and modes:
- *  - hamburger: collapses the list to the rail; hamburger again or any profile disc expands it.
- *  - the separator drags (`PanResponder`), clamped by `clampLeftWidth`.
- *  - focus mode (the Target button): the same view without the rail, list = the Focus entries only.
- *    A touch on the chat retracts the list to a narrow strip of 12-char titles; a touch on the strip
- *    expands it again.
+ * Two modes, one toolbar:
+ *   main  — the rail on the left. Hamburger collapses the list to the rail alone; a tap on the chat
+ *           pane does the same; a tap on the rail (or the hamburger) expands it again.
+ *   focus — the rail is hidden, the list shows the Focus entries with a profile picture beside each
+ *           title. Choosing a session shrinks the list to the mini strip (glowing selected row); the
+ *           strip switches sessions; a tap on the chat pane hides it entirely and a small handle on
+ *           the left edge brings the strip back.
+ *
+ * The divider drags (`PanResponder`) and its width is clamped by `clampLeftWidth`.
  */
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -34,6 +37,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '../ActivitySheet';
+import { Avatar } from '../Avatar';
 import { liveRequestSessions, subscribeLiveRequests } from '../api/backend';
 import { SignIn } from '../connect/SignIn';
 import { useFocus } from '../focus/useFocus';
@@ -49,20 +53,18 @@ import { scalePx, type TextScaleStep } from '../textScale';
 import { colors, font, radius, space } from '../theme';
 import ThreadScreen from '../thread/ThreadScreen';
 import { useBackend } from '../useBackend';
-import {
-  FOCUS_STRIP_WIDTH,
-  clampLeftWidth,
-  defaultLeftWidth,
-  retractTitle,
-} from './layout';
+import { FOCUS_STRIP_WIDTH, clampLeftWidth, defaultLeftWidth, retractTitle } from './layout';
 import { buildSplitList, type SplitItem } from './model';
 
 /** Device-local: which profile the list is narrowed to (`''` = All). */
 const SPLIT_FILTER_KEY = 'personae.split.profile';
+/** The profile page the split fetches for the selected profile (the pane's own window). */
+const SPLIT_PAGE = 500;
 
 export type SplitTarget = { id: string; profile?: string; title?: string };
 
 type SplitMode = 'main' | 'focus';
+type FocusView = 'expanded' | 'mini' | 'hidden';
 
 /** The row's dot — the same state `dotStateFor` paints everywhere else. */
 const DOT_COLOUR: Record<SessionRowModel['state'], string> = {
@@ -79,6 +81,7 @@ export function SplitScreen() {
   const styles = useMemo(() => makeStyles(scale), [scale]);
   const { backend } = useBackend();
   const { settings } = useSettings();
+  const { width: windowWidth } = useWindowDimensions();
 
   const roster = useRoster();
   const focus = useFocus();
@@ -86,21 +89,22 @@ export function SplitScreen() {
   const [active, setActive] = useState<string | null>(null);
   const [selected, setSelected] = useState<SplitTarget | null>(null);
   const [mode, setMode] = useState<SplitMode>('main');
-  /** Hamburger: hide the list column, keeping the rail (and its discs as the second way back). */
   const [listCollapsed, setListCollapsed] = useState(false);
-  /** Focus mode: a touch on the chat shrinks the list until the list is touched. */
-  const [retracted, setRetracted] = useState(false);
+  const [focusView, setFocusView] = useState<FocusView>('expanded');
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activityOpen, setActivityOpen] = useState(false);
   const [live, setLive] = useState<ReadonlySet<string>>(() => liveRequestSessions());
-  /** The divider the user dragged to; null = the default third. */
   const [leftWidth, setLeftWidth] = useState<number | null>(null);
-  const { width: windowWidth } = useWindowDimensions();
+  /** The selected profile's own page (500): groups can hold sessions older than the recents window. */
+  const [page, setPage] = useState<{ profile: string; sessions: FeedSession[] } | null>(null);
 
   useEffect(() => subscribeLiveRequests(() => setLive(liveRequestSessions())), []);
 
-  const names = useMemo(() => railOrder(roster.contacts, roster.allSessions as unknown as FeedSession[]), [roster.contacts, roster.allSessions]);
+  const names = useMemo(
+    () => railOrder(roster.contacts, roster.allSessions as unknown as FeedSession[]),
+    [roster.contacts, roster.allSessions],
+  );
 
   const selectProfile = useCallback((profile: string | null) => {
     setActive(profile);
@@ -123,6 +127,30 @@ export function SplitScreen() {
     if (next !== active) selectProfile(next);
   }, [active, names, selectProfile]);
 
+  // The selected profile's own page, fetched when the rail moves (silently: the feed already draws).
+  useEffect(() => {
+    if (!active) {
+      setPage(null);
+      return;
+    }
+    let alive = true;
+    void backend
+      .profileSessions(active, SPLIT_PAGE)
+      .then((rows) => {
+        if (alive) setPage({ profile: active, sessions: rows as unknown as FeedSession[] });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [active, backend]);
+
+  const feedSessions = useMemo<FeedSession[]>(() => {
+    const base = roster.allSessions as unknown as FeedSession[];
+    if (page && active && page.profile === active) return [...base, ...page.sessions];
+    return base;
+  }, [roster.allSessions, page, active]);
+
   const rail = useMemo<RailEntry[]>(
     () =>
       railEntries({
@@ -136,13 +164,19 @@ export function SplitScreen() {
     [roster.contacts, roster.allSessions, live, roster.avatarUrls, active],
   );
 
+  const labelOf = useCallback(
+    (profile: string) => roster.contacts.find((row) => row.name === profile)?.label ?? profile,
+    [roster.contacts],
+  );
+
   const configured = Boolean(settings.baseUrl?.trim()) && Boolean(settings.apiKey?.trim());
 
   const items = useMemo<SplitItem[]>(
     () =>
       buildSplitList({
         profile: mode === 'focus' ? null : active,
-        sessions: roster.allSessions as unknown as FeedSession[],
+        profileOrder: roster.contacts.map((row) => row.name),
+        sessions: feedSessions,
         filters: roster.prefs.filters,
         colours: roster.prefs.colours,
         sessionGroups: roster.prefs.sessionGroups,
@@ -156,7 +190,8 @@ export function SplitScreen() {
     [
       mode,
       active,
-      roster.allSessions,
+      roster.contacts,
+      feedSessions,
       roster.prefs.filters,
       roster.prefs.colours,
       roster.prefs.sessionGroups,
@@ -187,19 +222,16 @@ export function SplitScreen() {
     [windowWidth],
   );
 
-  const retractedNow = mode === 'focus' && retracted;
-  const paneWidth = retractedNow
-    ? FOCUS_STRIP_WIDTH
-    : clampLeftWidth(leftWidth ?? defaultLeftWidth(windowWidth), windowWidth);
+  const paneWidth = clampLeftWidth(leftWidth ?? defaultLeftWidth(windowWidth), windowWidth);
 
   const enterFocus = useCallback(() => {
     setMode('focus');
-    setRetracted(false);
+    setFocusView('expanded');
     setListCollapsed(false);
   }, []);
   const leaveFocus = useCallback(() => {
     setMode('main');
-    setRetracted(false);
+    setFocusView('expanded');
   }, []);
 
   const onDisc = useCallback(
@@ -210,9 +242,23 @@ export function SplitScreen() {
     [selectProfile],
   );
 
-  const openRow = useCallback((model: SessionRowModel) => {
-    setSelected({ id: model.openId || model.id, profile: model.profile, title: model.title });
-  }, []);
+  const openRow = useCallback(
+    (model: SessionRowModel) => {
+      const target = { id: model.openId || model.id, profile: model.profile, title: model.title };
+      setSelected(target);
+      if (mode === 'focus') setFocusView('mini');
+    },
+    [mode],
+  );
+
+  /** A tap on the chat pane: main collapses to the rail, focus walks expanded → mini → hidden. */
+  const onChatTap = useCallback(() => {
+    if (mode === 'main') {
+      setListCollapsed(true);
+      return;
+    }
+    setFocusView((current) => (current === 'expanded' ? 'mini' : current === 'mini' ? 'hidden' : current));
+  }, [mode]);
 
   const renderItem = useCallback(
     ({ item }: { item: SplitItem }) => {
@@ -228,7 +274,7 @@ export function SplitScreen() {
             <Ionicons name={item.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
             <View style={[styles.groupSwatch, { backgroundColor: item.color ?? colors.border }]} />
             <Text style={styles.groupName} numberOfLines={1}>
-              {item.name}
+              {active === null ? `${labelOf(item.profile)} · ${item.name}` : item.name}
             </Text>
             <Text style={styles.groupCount}>{item.count}</Text>
           </Pressable>
@@ -236,26 +282,37 @@ export function SplitScreen() {
       }
       const { model } = item;
       const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
-      const colour = model.color;
+      const showAvatar = mode === 'focus';
+      const showLabel = mode === 'focus' || active === null;
       return (
         <Pressable
           onPress={() => openRow(model)}
           accessibilityRole="button"
           accessibilityLabel={model.title}
-          style={({ pressed }) => [
-            styles.row,
-            isSelected && styles.rowActive,
-            pressed && styles.pressed,
-          ]}
+          style={({ pressed }) => [styles.row, isSelected && styles.rowActive, pressed && styles.pressed]}
         >
-          <View style={[styles.rowBar, { backgroundColor: colour ?? 'transparent' }]} />
+          <View style={[styles.rowBar, { backgroundColor: model.color ?? 'transparent' }]} />
+          {showAvatar ? (
+            <View style={styles.rowAvatar}>
+              <Avatar
+                name={model.profile || 'default'}
+                label={labelOf(model.profile)}
+                source={roster.avatarUrls[model.profile] ?? null}
+                size={20}
+              />
+            </View>
+          ) : null}
           <View style={styles.rowBody}>
             <Text style={styles.rowTitle} numberOfLines={1}>
               {model.title}
             </Text>
             {model.preview ? (
               <Text style={styles.rowPreview} numberOfLines={1}>
-                {model.preview}
+                {showLabel && !showAvatar ? `${labelOf(model.profile)} · ${model.preview}` : model.preview}
+              </Text>
+            ) : showLabel && !showAvatar ? (
+              <Text style={styles.rowPreview} numberOfLines={1}>
+                {labelOf(model.profile)}
               </Text>
             ) : null}
           </View>
@@ -266,28 +323,42 @@ export function SplitScreen() {
         </Pressable>
       );
     },
-    [openRow, roster.sessionGroupActions, selected, styles, t],
+    [active, labelOf, mode, openRow, roster.avatarUrls, roster.sessionGroupActions, selected, styles],
   );
 
-  /** The retracted focus strip: title and nothing else, twelve characters of it. */
+  /** Focus mini strip: short titles, avatars, the selected row glows; tapping another row switches. */
   const renderStrip = useCallback(
     ({ item }: { item: SplitItem }) => {
       if (item.kind !== 'session') return null;
       const model = item.model;
+      const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
       return (
         <Pressable
-          onPress={() => setRetracted(false)}
+          onPress={() => {
+            if (isSelected) {
+              setFocusView('expanded');
+              return;
+            }
+            setSelected({ id: model.openId || model.id, profile: model.profile, title: model.title });
+          }}
           accessibilityRole="button"
           accessibilityLabel={model.title}
-          style={({ pressed }) => [styles.stripRow, pressed && styles.pressed]}
+          accessibilityState={{ selected: isSelected }}
+          style={({ pressed }) => [styles.stripRow, isSelected && styles.stripRowSelected, pressed && styles.pressed]}
         >
-          <Text style={styles.stripTitle} numberOfLines={1}>
+          <Avatar
+            name={model.profile || 'default'}
+            label={labelOf(model.profile)}
+            source={roster.avatarUrls[model.profile] ?? null}
+            size={14}
+          />
+          <Text style={[styles.stripTitle, isSelected && styles.stripTitleSelected]} numberOfLines={1}>
             {retractTitle(model.title)}
           </Text>
         </Pressable>
       );
     },
-    [styles],
+    [labelOf, roster.avatarUrls, selected, styles],
   );
 
   if (!configured) {
@@ -302,19 +373,26 @@ export function SplitScreen() {
     );
   }
 
+  const listCollapsedNow = mode === 'main' && listCollapsed;
+  const focusHidden = mode === 'focus' && focusView === 'hidden';
+  const stripMode = mode === 'focus' && focusView === 'mini';
+  const showList = mode === 'main' ? !listCollapsed : focusView !== 'hidden';
+  const overlay = mode === 'main' ? !listCollapsed : focusView !== 'hidden';
+
   const toolbar = (
     <View style={styles.toolbar}>
-      {mode === 'focus' ? (
-        <Pressable
-          onPress={() => setListCollapsed(true)}
-          accessibilityRole="button"
-          accessibilityLabel={t.split.collapseList}
-          hitSlop={8}
-          style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
-        >
-          <Ionicons name="menu" size={22} color={colors.text} />
-        </Pressable>
-      ) : null}
+      <Pressable
+        onPress={() => {
+          if (mode === 'focus') setFocusView('hidden');
+          else setListCollapsed(true);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={t.split.collapseList}
+        hitSlop={8}
+        style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
+      >
+        <Ionicons name="menu" size={22} color={colors.text} />
+      </Pressable>
       <Pressable
         onPress={searchOpen ? () => { setSearchOpen(false); setQuery(''); } : () => setSearchOpen(true)}
         accessibilityRole="button"
@@ -349,15 +427,7 @@ export function SplitScreen() {
           </View>
         ) : null}
       </Pressable>
-      <Pressable
-        onPress={() => router.push('/perso')}
-        accessibilityRole="button"
-        accessibilityLabel={t.perso.title}
-        hitSlop={8}
-        style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
-      >
-        <Ionicons name="layers-outline" size={20} color={colors.text} />
-      </Pressable>
+      {/* 0.32.0 — no layers button: the Perso page is a phone view and has no place on the iPad. */}
       <View style={styles.toolbarSpacer} />
       <Pressable
         onPress={() => router.push('/settings')}
@@ -371,131 +441,121 @@ export function SplitScreen() {
     </View>
   );
 
-  const listColumn = (
-    <View style={[styles.listPane, { width: paneWidth }]}>
-      {retractedNow ? (
+  const listColumn = showList ? (
+    stripMode ? (
+      <View style={[styles.listPane, { width: FOCUS_STRIP_WIDTH, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border }]}>
         <FlatList
           data={items}
           keyExtractor={(item) => item.key}
           renderItem={renderStrip}
           contentContainerStyle={{ paddingTop: insets.top, paddingBottom: insets.bottom + space.xl }}
+          ListHeaderComponent={
+            <Pressable
+              onPress={() => setFocusView('expanded')}
+              accessibilityRole="button"
+              accessibilityLabel={t.split.expandList}
+              hitSlop={6}
+              style={styles.stripHeader}
+            >
+              <Ionicons name="chevron-forward" size={14} color={colors.muted} />
+            </Pressable>
+          }
           ListEmptyComponent={
             <View style={styles.stripEmpty}>
               <Text style={styles.stripTitle}>—</Text>
             </View>
           }
         />
-      ) : (
-        <>
-          {toolbar}
-          {searchOpen ? (
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={t.split.searchPlaceholder}
-              placeholderTextColor={colors.faint}
-              accessibilityLabel={t.split.searchLabel}
-              autoCorrect={false}
-              autoCapitalize="none"
-              style={styles.search}
-            />
-          ) : null}
-          {roster.feedError ? (
-            <Pressable onPress={() => void roster.refresh()} style={styles.noticeCard}>
-              <Text style={styles.noticeText}>{roster.feedError.message}</Text>
-            </Pressable>
-          ) : null}
-          <FlatList
-            style={styles.list}
-            data={items}
-            keyExtractor={(item) => item.key}
-            renderItem={renderItem}
-            extraData={`${selected?.id ?? ''}|${language}`}
-            keyboardShouldPersistTaps="handled"
-            refreshControl={
-              <RefreshControl refreshing={roster.refreshing} onRefresh={() => void roster.refresh()} tintColor={colors.muted} />
-            }
-            ListEmptyComponent={
-              roster.loading ? (
-                <View style={styles.centered}>
-                  <ActivityIndicator color={colors.accent} />
-                  <Text style={styles.emptyBody}>{t.loading}</Text>
-                </View>
-              ) : (
-                <View style={styles.centered}>
-                  <Text style={styles.emptyTitle}>
-                    {mode === 'focus' ? t.focus.emptyTitle : active ? t.perso.emptyProfileTitle : t.perso.emptyTitle}
-                  </Text>
-                  <Text style={styles.emptyBody}>
-                    {mode === 'focus' ? t.focus.emptyHint : active ? t.perso.emptyProfileBody : t.perso.emptyBody}
-                  </Text>
-                </View>
-              )
-            }
-            contentContainerStyle={{ paddingBottom: insets.bottom + space.xl, flexGrow: 1 }}
+      </View>
+    ) : (
+      <View style={[styles.listPane, { width: paneWidth }]}>
+        {toolbar}
+        {searchOpen ? (
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t.split.searchPlaceholder}
+            placeholderTextColor={colors.faint}
+            accessibilityLabel={t.split.searchLabel}
+            autoCorrect={false}
+            autoCapitalize="none"
+            style={styles.search}
           />
-        </>
-      )}
-    </View>
-  );
+        ) : null}
+        {roster.feedError ? (
+          <Pressable onPress={() => void roster.refresh()} style={styles.noticeCard}>
+            <Text style={styles.noticeText}>{roster.feedError.message}</Text>
+          </Pressable>
+        ) : null}
+        <FlatList
+          style={styles.list}
+          data={items}
+          keyExtractor={(item) => item.key}
+          renderItem={renderItem}
+          extraData={`${selected?.id ?? ''}|${language}`}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl refreshing={roster.refreshing} onRefresh={() => void roster.refresh()} tintColor={colors.muted} />
+          }
+          ListEmptyComponent={
+            roster.loading ? (
+              <View style={styles.centered}>
+                <ActivityIndicator color={colors.accent} />
+                <Text style={styles.emptyBody}>{t.loading}</Text>
+              </View>
+            ) : (
+              <View style={styles.centered}>
+                <Text style={styles.emptyTitle}>
+                  {mode === 'focus' ? t.focus.emptyTitle : active ? t.perso.emptyProfileTitle : t.perso.emptyTitle}
+                </Text>
+                <Text style={styles.emptyBody}>
+                  {mode === 'focus' ? t.focus.emptyHint : active ? t.perso.emptyProfileBody : t.perso.emptyBody}
+                </Text>
+              </View>
+            )
+          }
+          contentContainerStyle={{ paddingBottom: insets.bottom + space.xl, flexGrow: 1 }}
+        />
+      </View>
+    )
+  ) : null;
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      {listCollapsed ? (
-        mode === 'main' ? (
-          <View style={styles.railColumn}>
-            <Pressable
-              onPress={() => setListCollapsed(false)}
-              accessibilityRole="button"
-              accessibilityLabel={t.split.expandList}
-              hitSlop={8}
-              style={({ pressed }) => [styles.railMenu, pressed && styles.pressed]}
-            >
-              <Ionicons name="menu" size={22} color={colors.text} />
-            </Pressable>
-            <PersoRail entries={rail} onSelect={onDisc} />
-          </View>
-        ) : null
-      ) : (
-        <>
-          {mode === 'main' ? (
-            <View style={styles.railColumn}>
-              <Pressable
-                onPress={() => setListCollapsed(true)}
-                accessibilityRole="button"
-                accessibilityLabel={t.split.collapseList}
-                hitSlop={8}
-                style={({ pressed }) => [styles.railMenu, pressed && styles.pressed]}
-              >
-                <Ionicons name="menu" size={22} color={colors.text} />
-              </Pressable>
-              <PersoRail entries={rail} onSelect={onDisc} />
-            </View>
-          ) : null}
-          {listColumn}
-          {!retractedNow ? (
-            <View
-              {...pan.panHandlers}
-              accessibilityRole="adjustable"
-              accessibilityLabel={t.split.resizePane}
-              style={styles.separator}
-            >
-              <View style={styles.separatorGrip} />
-            </View>
-          ) : null}
-        </>
-      )}
-
-      <View style={styles.chatPane}>
-        {listCollapsed ? (
+      {mode === 'main' ? (
+        listCollapsedNow ? (
           <Pressable
             onPress={() => setListCollapsed(false)}
             accessibilityRole="button"
             accessibilityLabel={t.split.expandList}
-            hitSlop={10}
-            style={({ pressed }) => [styles.menuFloat, pressed && styles.pressed]}
+            style={styles.railColumn}
           >
-            <Ionicons name="menu" size={22} color={colors.text} />
+            <PersoRail entries={rail} onSelect={onDisc} />
+          </Pressable>
+        ) : (
+          <View style={styles.railColumn}>
+            <PersoRail entries={rail} onSelect={onDisc} />
+          </View>
+        )
+      ) : null}
+
+      {listColumn}
+      {listColumn ? (
+        <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t.split.resizePane} style={styles.separator}>
+          <View style={styles.separatorGrip} />
+        </View>
+      ) : null}
+
+      <View style={styles.chatPane}>
+        {focusHidden ? (
+          <Pressable
+            onPress={() => setFocusView('mini')}
+            accessibilityRole="button"
+            accessibilityLabel={t.split.expandList}
+            hitSlop={8}
+            style={styles.focusHandle}
+          >
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
         ) : null}
         {selected ? (
@@ -513,9 +573,9 @@ export function SplitScreen() {
             <Text style={styles.emptyBody}>{t.split.emptyBody}</Text>
           </View>
         )}
-        {mode === 'focus' && !retracted && !listCollapsed ? (
+        {overlay ? (
           <Pressable
-            onPress={() => setRetracted(true)}
+            onPress={onChatTap}
             accessibilityRole="button"
             accessibilityLabel={t.split.retractList}
             style={[StyleSheet.absoluteFill, styles.retractCatcher]}
@@ -542,26 +602,19 @@ const makeStyles = (scale: TextScaleStep) => {
   return StyleSheet.create({
     screen: { flex: 1, flexDirection: 'row', backgroundColor: colors.bg },
     railColumn: { flexDirection: 'row', alignItems: 'stretch' },
-    railMenu: {
-      width: 40,
-      alignItems: 'center',
-      paddingTop: space.sm,
-      borderRightWidth: StyleSheet.hairlineWidth,
-      borderRightColor: colors.border,
-      backgroundColor: colors.panel,
-    },
-    listPane: { minWidth: 0, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
+    listPane: { minWidth: 0 },
     chatPane: { flex: 1, minWidth: 0, position: 'relative' },
-    menuFloat: {
+    focusHandle: {
       position: 'absolute',
-      top: space.sm,
-      left: space.sm,
-      zIndex: 10,
-      width: 40,
-      height: 40,
-      borderRadius: radius.md,
+      left: 0,
+      top: '46%',
+      zIndex: 20,
+      width: 22,
+      height: 44,
       alignItems: 'center',
       justifyContent: 'center',
+      borderTopRightRadius: radius.md,
+      borderBottomRightRadius: radius.md,
       backgroundColor: colors.panel,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
@@ -579,13 +632,7 @@ const makeStyles = (scale: TextScaleStep) => {
       backgroundColor: colors.panel,
     },
     toolbarSpacer: { flex: 1 },
-    toolButton: {
-      width: 36,
-      height: 36,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.md,
-    },
+    toolButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
     pressed: { opacity: 0.6 },
     badge: {
       position: 'absolute',
@@ -629,14 +676,35 @@ const makeStyles = (scale: TextScaleStep) => {
     row: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
     rowActive: { backgroundColor: colors.panelAlt },
     rowBar: { width: 3, alignSelf: 'stretch' },
+    rowAvatar: { paddingLeft: space.sm },
     rowBody: { flex: 1, minWidth: 0, paddingVertical: space.sm, paddingHorizontal: space.sm, gap: 2 },
     rowTitle: { color: colors.text, fontSize: scalePx(scale, font.body), fontWeight: '600' },
     rowPreview: { color: colors.muted, fontSize: scalePx(scale, font.small) },
     rowMeta: { alignItems: 'flex-end', gap: 4, paddingRight: space.sm },
     dot: { width: 8, height: 8, borderRadius: 4 },
     rowAge: { color: colors.faint, fontSize: scalePx(scale, 10) },
-    stripRow: { paddingHorizontal: space.xs, paddingVertical: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-    stripTitle: { color: colors.text, fontSize: scalePx(scale, font.small) },
+    stripHeader: { alignItems: 'center', paddingVertical: space.xs },
+    stripRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: space.xs,
+      paddingVertical: space.sm,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+    },
+    stripRowSelected: {
+      backgroundColor: colors.panelAlt,
+      borderLeftWidth: 2,
+      borderLeftColor: colors.accent,
+      shadowColor: colors.accent,
+      shadowOpacity: 0.8,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 0 },
+      elevation: 6,
+    },
+    stripTitle: { flex: 1, color: colors.text, fontSize: scalePx(scale, font.small) },
+    stripTitleSelected: { color: colors.accent, fontWeight: '700' },
     stripEmpty: { alignItems: 'center', paddingVertical: space.xl },
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.sm },
     emptyTitle: { color: colors.text, fontSize: scalePx(scale, font.title), fontWeight: '600', textAlign: 'center' },

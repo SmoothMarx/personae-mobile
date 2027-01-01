@@ -7,7 +7,7 @@ export const SPLIT_MIN_WIDTH = 700;
 export const LEFT_MIN_WIDTH = 220;
 export const CHAT_MIN_WIDTH = 320;
 /** Focus mode's retracted list: a narrow strip of short titles. */
-export const FOCUS_STRIP_WIDTH = 96;
+export const FOCUS_STRIP_WIDTH = 132;
 export const RETRACT_TITLE_CHARS = 12;
 
 /** True when the window is wide enough to draw the rail, the session list and the chat side by side. */
