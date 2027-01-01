@@ -4769,3 +4769,52 @@ drawer, no `body` wrapper, no width cap.
 **Install:** `adb -s 10.0.4.17:34249 install -r` → Success; `dumpsys package` reads vc46 / 0.26.1,
 `lastUpdateTime 12:51:30`, `firstInstallTime` unchanged (2026-10-13 12:42:38) — in place. App launches
 clean (pid alive, zero ReactNativeJS fatals).
+
+---
+
+## 0.27.0 — focus mode + one "Worked for …" row per answered turn (2027-01-01)
+
+Two asks from Pedro (message of 2027-01-01, plan in `PLAN-0.27.0-focus-and-turnfold.md`):
+
+**F1 — Focus mode (the desktop pane's Target list, phone-local).** `src/focus/model.ts` ports the
+desktop's rules verbatim: `personae-focus-v1` entries `{profile, sessionId, addedAt, dueAt}`
+(3-day TTL, normalise/dedupe), `toggleFocusEntries` (all focused → remove all, else add missing),
+`focusPendingCount` / `focusDays` / `keepFocusEntry` (Keep 5 more days = +5d from the click),
+`pruneFocusEntries`, `focusListRows` (feed rows in focus, flat, activity desc, claimed through
+`rowIdentities` so a compaction tip does not drop a row). `src/focus/useFocus.ts` owns one
+module-level state (useSyncExternalStore) + device-local storage under the desktop's own key;
+`app/focus.tsx` is the `/focus` route drawing `PersoRow` over `usePerso(null)` with the expiry ask
+strip ("In focus N days — remove?" / Remove / Keep 5 more days); a Target glyph with the pending
+badge sits on both the roster and Perso bars; the session menu's `Session ▸` gains the
+Add/Remove to focus toggle; deleting a session prunes its focus entries. List is phone-local,
+like the desktop's own device-local store — not the shared document.
+
+**T3 — turn-level fold (the official Nous Android app's model).** The official APK
+(`ai.nousresearch.hermes.mobile`, pulled and decompiled) carries: "Collapses tool calls and
+thinking into one row once Hermes has answered." (default on), "Shows the tools Hermes uses
+between messages.", "Shows the full reasoning"; the row reads "Worked for %s" · "%d tool(s)" and
+expands to verb summaries ("ran 2 commands", "read 3 files", "edited a file", "searched the web 2
+times", "read a webpage", "made N tool calls"). `src/logic/turnFold.ts` implements the post-pass
+over `buildItems`: an ANSWERED turn (contains an assistant bubble) folds all its reasoning blocks
+and tool runs into ONE `WorkItem` (`Worked for 45 sec · 3 tools`) placed at its first machinery
+item; user answer/narration bubbles stay; unanswered turns are untouched. The thread renders
+`kind === 'work'` (shut by default, `defaultExpanded` now excludes `work`) with its parts as the
+existing folded reasoning/tool cards plus the verb line (`toolRunSummary`) on tool cards.
+Settings → Messages gains "Collapse each turn's work" (`settings.foldTurns`, default true,
+additive load, device-local, EN+PT). `summaryFor` untouched.
+
+**Suite:** 489/489 (was 477; +12: focus ×6, turn fold ×6);
+`npx tsc --noEmit` clean. Superseded in place: the header-control counts 5→6 (roster) and 3→4
+(Perso) with comments; `onPress={() => toggle(item.key)}` count 1→2 (both work row and run card
+hand the ITEM key); `MIGRATED` gains `['app/focus.tsx', 1]`.
+
+**Artifact:** `dist/personae-0.27.0.apk`, 131,981,669 bytes,
+`sha256 89f98bdbe0eb6dfa0b0d11c71a4c779da60b18198dc05839a75e34b032375ba0`,
+badging `versionCode=47 versionName=0.27.0` (aapt2), signer `bd40e005…37f26` (same key, installs
+in place). Built in `personae-android:1` (image had to be re-built from `~/.personae-android/Dockerfile`
+after docker prune). Docker build dir left root-owned → `sudo chown -R` run afterwards.
+
+**Delivery:** phone is on 5G and wireless debugging was OFF at ship time (tailnet port scan empty);
+`ship-apk.sh` therefore copied the APK to the HTTP share and printed the tap-link
+`http://100.106.51.4:8099/personae-0.27.0.apk` (verified HTTP 200, full size). **Install pending a tap**
+— after it lands: check `dumpsys package com.personae.mobile` for vc47 / 0.27.0.
