@@ -283,6 +283,7 @@ import {
 import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
 import { filterSessions, parseActive, railEntries, railOrder } from '../src/perso/rail';
 import type { FeedSession } from '../src/logic/rosterFeed';
+import { isSplitWidth, SPLIT_MIN_WIDTH } from '../src/split/layout';
 import {
   EMPTY_PREFS,
   SWATCHES,
@@ -4675,7 +4676,7 @@ async function main(): Promise<void> {
     assert.equal(attachment.name.endsWith(VOICE_EXTENSION), true);
     assert.equal(attachment.dataUrl, 'data:audio/mp4;base64,AAAA');
     // …and the SCREEN sends it through the file path, not the image one
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.match(src, /await backend\.attachFile\(sessionId, item\.dataUrl, item\.name, profile\)/);
     assert.match(src, /if \(item\.kind === 'image'\) await backend\.attachImage/);
     // the RPC itself exists on the backend, and the legacy surface refuses it with a reason
@@ -4699,7 +4700,7 @@ async function main(): Promise<void> {
     assert.equal(voiceNoteOf([{ kind: 'file', source: '/x/report.pdf', name: 'report.pdf' }]), null);
     assert.equal(voiceNoteOf([]), null);
     // (c) the bubble PLAYS it: a real player, over the media route the desktop already uses
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.match(src, /useAudioPlayer\(\{ uri: props\.source \}\)/);
     assert.match(src, /function VoiceBubble/);
     assert.match(src, /if \(playing\) player\.pause\(\);/, 'a second tap stops it');
@@ -5369,15 +5370,15 @@ async function main(): Promise<void> {
     assert.equal(horizontalInset({ left: Number.NaN, right: -3 }), 0, 'junk never becomes padding');
     assert.equal(screenInsets({ top: 0, left: 12, right: 20 }).paddingLeft, 20);
     // …and every screen reads it, rather than each screen inventing its own number
-    for (const file of [join('app', 'index.tsx'), join('app', 'thread', '[id].tsx'), join('app', 'settings.tsx')]) {
+    for (const file of [join('app', 'index.tsx'), join('src', 'thread', 'ThreadScreen.tsx'), join('app', 'settings.tsx')]) {
       const src = readFileSync(join(process.cwd(), file), 'utf8');
       assert.match(src, /insets/, `${file} must read the safe-area insets`);
     }
     assert.match(readFileSync(join(process.cwd(), 'app', 'index.tsx'), 'utf8'), /screenInsets\(insets\)/);
     assert.match(readFileSync(join(process.cwd(), 'app', 'settings.tsx'), 'utf8'), /screenInsets\(useSafeAreaInsets\(\)\)/);
-    assert.match(readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8'), /horizontalInset\(insets\)/);
+    assert.match(readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8'), /horizontalInset\(insets\)/);
     // the composer cannot be swallowed by the keyboard on Android
-    const thread = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const thread = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     // 0.11.0 R8 SUPERSEDES this assertion. 0.9.0 gave Android KAV `height` on the reading that
     // "with no behaviour the raised keyboard covers the composer"; on RN 0.86 / Expo 57 the Android
     // window no longer resizes under the keyboard, so `height` subtracted from nothing and the
@@ -7108,7 +7109,7 @@ async function main(): Promise<void> {
   // change the microphone button into a stop icon."
   // ════════════════════════════════════════════════════════════════════════════════════════
 
-  const threadSource = () => readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+  const threadSource = () => readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
 
   // ════════════════════════════════════════════════════════════════════════════════════════
   // 0.19.1 — the voice send path stops collapsing every failure into one anonymous sentence.
@@ -7939,7 +7940,7 @@ async function main(): Promise<void> {
 
   test('0.12.0 T1: the four text sites go through MessageBody, and the LIVE reasoning body keeps its clamp', () => {
     const src = threadSource();
-    assert.match(src, /import \{ MessageBody \} from '\.\.\/\.\.\/src\/MessageBody'/, 'the renderer is imported');
+    assert.match(src, /import \{ MessageBody \} from '\.\.\/MessageBody'/, 'the renderer is imported');
     // H1: the sealed bubble — the main site. 0.22.0 T3 gives an OWN message a preview when it is long;
     // the body is still painted by MessageBody and nothing else, which is what this line claims.
     assert.match(src, /<MessageBody text=\{preview\.text\} style=\{styles\.bubbleText\} \/>/);
@@ -9653,7 +9654,7 @@ async function main(): Promise<void> {
 
 
   test('0.14.6: the composer lift ADDS the navigation inset — the keyboard reports without it', () => {
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     // Measured on the Pixel 8: keyboard top 1443 px, composer bottom 1473 px with `mInputShown=true`,
     // and the reported lift 832 px against a real keyboard of 957 px — a 47 dp gap, which is the nav bar.
     assert.match(src, /keyboardLift \+ Math\.max\(0, insets\.bottom\)/,
@@ -9745,7 +9746,7 @@ async function main(): Promise<void> {
   });
 
   test('0.15.0 U1: opening a thread stamps READ, and the wire says unread:false', () => {
-    const thread = read(join('app', 'thread', '[id].tsx'));
+    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
     assert.match(thread, /backend\.markRead\(sessionId, profile\)/, 'the screen stamps on focus');
     assert.match(thread, /if \(!ready \|\| !sessionId \|\| live\) return undefined;/, 'once per settled turn');
     const backend = read(join('src', 'api', 'backend.ts'));
@@ -10462,7 +10463,7 @@ async function main(): Promise<void> {
     assert.deepEqual(progressPlan(settled), { kind: 'dismiss', id: 'run:sess-9' }, 'dismiss, and the SAME id the live one used');
     const live = progressPlan({ ...settled, live: true });
     assert.equal(live.kind, 'present');
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.match(src, /if \(settings\.notifications\.enabled\) void dismissProgress\(sessionId\);/, 'the settle path asks for a dismissal');
     assert.match(src, /startedAt\.current = 0;/, 'and forgets the run\'s start');
   });
@@ -11269,8 +11270,8 @@ async function main(): Promise<void> {
 
   test('0.18.0 D5: the thread restores its draft on mount and clears it on send', () => {
     // (a) WHAT THE SCREEN DOES — the wiring, read off the screen, because a React hook is not callable here.
-    const screen = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
-    assert.match(screen, /import \{ draftStore \} from '\.\.\/\.\.\/src\/drafts';/, 'the screen owns the store');
+    const screen = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
+    assert.match(screen, /import \{ draftStore \} from '\.\.\/drafts';/, 'the screen owns the store');
     assert.match(screen, /void draftStore\.ready\(\)\.then\(\(\) => \{/, 'it hydrates on mount');
     assert.match(screen, /const restored = draftStore\.text\(sessionId\)/, 'and reads THIS session');
     assert.match(screen, /if \(!alive \|\| draftRef\.current\) return;/, 'without overwriting what the user has already typed');
@@ -11819,7 +11820,7 @@ async function main(): Promise<void> {
    * filled the width by scrolling sideways would be worse than the 86% cap).
    */
   test('0.20.0 T1: a message bubble uses the whole width, and nothing about it scrolls sideways', () => {
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.match(src, /bubble: \{ maxWidth: '100%', borderRadius: radius\.lg, padding: space\.md, gap: 4 \}/);
     assert.ok(!/bubble: \{[^}]*maxWidth: '86%'/.test(src), 'the 86% cap is gone, not merely overridden');
     // A bubble takes the width it is GIVEN: no fixed width, no clipping.
@@ -11913,7 +11914,9 @@ async function main(): Promise<void> {
       ['src/ConnectivityBanner.tsx', 1],
       ['src/connect/Wizard.tsx', 2],
       ['src/Avatar.tsx', 1],
-      ['app/thread/[id].tsx', 2],
+      ['src/thread/ThreadScreen.tsx', 2],
+      // 0.29.0 — the iPad split builds its sheet from the step like every other screen.
+      ['src/split/SplitScreen.tsx', 1],
       ['app/index.tsx', 1],
       ['app/settings.tsx', 3],
       // 0.23.0 — Perso's row sheet and its screen. Same rule: a size literal here would be a row that
@@ -12050,7 +12053,7 @@ async function main(): Promise<void> {
     assert.equal(space.sm, 8, 'the old gap');
     assert.equal(space.md, 12, 'the padding');
     assert.equal(space.lg, 16, 'the gap that won');
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.match(
       src,
       /listContent: \{ padding: space\.md, gap: space\.lg \}/,
@@ -12183,7 +12186,7 @@ async function main(): Promise<void> {
    * Activity sheet does the job.
    */
   test('0.21.0 T3: the thread no longer owns an Agents door — the ◆ is the Apropos action', () => {
-    const src = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+    const src = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
     assert.ok(!src.includes('AgentsSheet'), 'the component is not imported, mounted, or named');
     assert.ok(!src.includes('agentsOpen'), 'its visibility state is gone with it');
     // Comment lines are skipped, exactly as the 0.20.0 fontSize check does: a sentence ABOUT the rule
@@ -12293,7 +12296,7 @@ async function main(): Promise<void> {
 
       // THE OTHER END OF THE WIRE: the thread must CONSUME it, and the action must no longer touch the
       // composer at all. Without these two, the store could be written and never read.
-      const threadSrc = readFileSync(join(process.cwd(), 'app', 'thread', '[id].tsx'), 'utf8');
+      const threadSrc = readFileSync(join(process.cwd(), 'src', 'thread', 'ThreadScreen.tsx'), 'utf8');
       assert.ok(threadSrc.includes('takeAproposPreamble(sessionId)'), 'the thread takes the preamble on send');
       assert.ok(threadSrc.includes('${preamble}') && threadSrc.includes(': wire,'), 'and prepends it to the wire text');
       const aproposSrc = readFileSync(join(process.cwd(), 'src', 'apropos.ts'), 'utf8');
@@ -12331,7 +12334,7 @@ async function main(): Promise<void> {
     assert.equal(showsHero({ ...base, messageCount: 3, live: true, streaming: true }), false);
 
     // The screen asks the RULE, and draws the profile's face/name/model through the existing paths.
-    const thread = read(join('app', 'thread', '[id].tsx'));
+    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
     assert.match(thread, /showsHero\(\{/, 'the render tree asks the pure rule');
     assert.match(thread, /messageCount: messages\.length/, 'with the thread’s own message count');
     assert.match(thread, /useAvatars\(heroSubjects, heroAvatarLoader\)/, 'the picture comes from the shared avatar cache');
@@ -12380,7 +12383,7 @@ async function main(): Promise<void> {
 
     // The roster and the thread both call `startAproposChild` — one implementation, one title rule.
     const roster = read(join('src', 'roster', 'useRoster.ts'));
-    const thread = read(join('app', 'thread', '[id].tsx'));
+    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
     for (const [name, src] of [['the roster', roster], ['the thread', thread]] as const) {
       assert.match(src, /startAproposChild\(/, `${name} uses the seam`);
       assert.match(src, /seedAproposPreamble/, `${name} uses the preamble store`);
@@ -12642,7 +12645,7 @@ async function main(): Promise<void> {
 
     // The screen: the long press is on the OWN branch, the sheet needs verbs to show, Copy uses the
     // exact-text rule, and Edit is the composer (there is no message-edit RPC).
-    const thread = codeOnly(read(join('app', 'thread', '[id].tsx')));
+    const thread = codeOnly(read(join('src', 'thread', 'ThreadScreen.tsx')));
     const mineBranch = thread.slice(thread.indexOf("const mine = item.role === 'user';"), thread.indexOf('const liveReasoningOpen'));
     assert.match(mineBranch, /onLongPress=\{\(\) => setMessageMenu\(/, 'the long press is on the bubble');
     assert.ok(mineBranch.indexOf('mine ?') < mineBranch.indexOf('onLongPress'), 'and only under the OWN branch');
@@ -13954,7 +13957,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
 
   test('turn fold: the setting defaults ON, is additive, and the thread reads it', () => {
     assert.equal(DEFAULT_SETTINGS.foldTurns, true, 'fresh install folds turns');
-    const screen = read(join('app', 'thread', '[id].tsx'));
+    const screen = read(join('src', 'thread', 'ThreadScreen.tsx'));
     assert.match(screen, /foldTurnWork\(built\)/, 'the thread applies the fold');
     assert.match(screen, /settings\.foldTurns === false \? built : foldTurnWork\(built\)/, 'and honours the switch');
     assert.match(screen, /item\.kind === 'work'/, 'the renderer draws the work row');
@@ -13965,6 +13968,63 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(settingsScreen, /update\(\{ foldTurns: value \}\)/, 'and it saves at once');
     assert.equal(defaultExpanded({ kind: 'work' }), false, 'a work row opens shut like other machinery');
     assert.equal(isExpanded({ kind: 'work', key: 'w' }, new Set(['w'])), true, 'and one tap opens it');
+  });
+
+  /**
+   * 0.29.0 — the iPad split. The breakpoint is pure and asserted directly; the shell's wiring is a
+   * source contract like every other screen here: the left column is Perso's own rail + list, the
+   * right pane is the SAME ThreadScreen embedded, a row selects in the pane rather than pushing a
+   * route, and Settings' sign-in card stays inside Settings (0.7.0's rule).
+   */
+  test('0.29.0: the iPad split — wide window only, one ThreadScreen, selection not navigation', () => {
+    assert.equal(SPLIT_MIN_WIDTH, 700);
+    assert.equal(isSplitWidth(699), false, 'a phone portrait stays on the roster');
+    assert.equal(isSplitWidth(700), true, 'the breakpoint itself is the split');
+    assert.equal(isSplitWidth(1024), true, 'an iPad in landscape');
+    assert.equal(isSplitWidth(Number.NaN), false, 'a NaN measurement must not open the split');
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /<PersoRail entries=\{rail\} onSelect=\{selectProfile\} \/>/, "the rail is Perso's own");
+    assert.match(split, /<PersoRow/, 'and the rows are PersoRow');
+    assert.match(
+      split,
+      /<ThreadScreen[\s\S]{0,220}embedded[\s\S]{0,220}sessionId=\{selected\.id\}/,
+      "the chat pane is the thread route's own screen, embedded",
+    );
+    assert.match(
+      split,
+      /setSelected\(\{ id: row\.openId, profile: row\.profile, title: row\.title \}\)/,
+      'a row selects the live continuation (resolved_id), never the ancestor id',
+    );
+    assert.ok(!/pathname: '\/thread\/\[id\]'/.test(split), 'selection is not a navigation');
+    assert.match(split, /chatPane: \{ flex: 2/, 'the chat is two thirds of the width');
+    assert.match(split, /router\.push\('\/perso'\)/, 'the Perso view switch is on the toolbar');
+    assert.ok(!/t\.perso\.openRoster/.test(split), 'and there is no Personae switch: the split IS Personae');
+
+    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
+    assert.match(thread, /\{embedded \? \(\s*<View style=\{styles\.paneHeader\}>/, 'the pane draws its own header instead of a stack screen');
+    assert.match(thread, /props\.onOpenSession\(\{ id: child\.id/, 'an Apropos child opens in the pane when embedded');
+
+    const route = read(join('app', 'split.tsx'));
+    assert.match(route, /if \(!isSplitWidth\(width\)\) return <Redirect href="\/" \/>/, 'a narrow window leaves the split');
+    const index = read(join('app', 'index.tsx'));
+    assert.match(index, /if \(isSplitWidth\(windowWidth\)\) return <Redirect href="\/split" \/>;/, 'a wide window hands the roster over');
+    assert.match(index, /const \{ width: windowWidth \} = useWindowDimensions\(\);/, 'measured, not guessed');
+  });
+
+  test('0.29.0: the Settings sign-in card lands on the embedded wizard and never navigates away', () => {
+    const screen = read(join('app', 'settings.tsx'));
+    assert.match(screen, /t\.settings\.backendSignIn/, 'the card is drawn');
+    assert.match(screen, /onPress=\{\(\) => setPage\('gateway'\)\}/, 'and opens the Gateway page in place');
+    assert.ok(!/router\.push\('\/connect'\)/.test(screen), 'never a push to the wizard route (0.7.0 rule)');
+    assert.match(screen, /t\.settings\.backendSignedIn\(form\.baseUrl\)/, 'the card says whether a backend is signed in');
+    assert.match(screen, /<ConnectWizard embedded onDone=/, 'the wizard itself is still the embedded one');
+    for (const lang of ['en', 'pt'] as const) {
+      const table = stringsFor(lang);
+      assert.ok(table.split.signIn.length > 0, `${lang}: split.signIn exists`);
+      assert.ok(table.settings.backendSignIn.length > 0, `${lang}: settings.backendSignIn exists`);
+    }
+    assert.notEqual(stringsFor('en').split.emptyTitle, stringsFor('pt').split.emptyTitle, 'both tables carry real copy');
   });
 }
 

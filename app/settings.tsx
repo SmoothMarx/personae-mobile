@@ -706,6 +706,26 @@ export default function SettingsScreen() {
               text"*. The title STAYS — the screen keeps its name, it just stops explaining itself —
               and each ROW keeps its own `t.settings.pages[row.help]` sentence, which is a different
               thing entirely and is read by the accessibility label below. */}
+          {/* 0.29.0 — the backend sign-in door, first on the page.
+              One status line and ONE button: the Gateway page's embedded wizard owns the steps
+              (address, dashboard sign-in, pair code), so there is no second copy of the flow and no
+              navigation away (0.7.0's rule). On the iPad this is the only way in, because iOS has no
+              native pocket sign-in module yet. */}
+          <View style={styles.field}>
+            <Text style={styles.label}>{t.settings.backendTitle}</Text>
+            <Text style={styles.help}>
+              {form.baseUrl && form.apiKey ? t.settings.backendSignedIn(form.baseUrl) : t.settings.backendSignedOut}
+            </Text>
+            <Pressable
+              onPress={() => setPage('gateway')}
+              accessibilityRole="button"
+              accessibilityLabel={t.settings.backendSignIn}
+              style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
+            >
+              <Text style={styles.primaryText}>{t.settings.backendSignIn}</Text>
+            </Pressable>
+            <Text style={styles.help}>{t.settings.backendSignInHelp}</Text>
+          </View>
           {settingsRows().map((row) => (
             <Pressable
               key={row.id}

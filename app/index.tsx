@@ -20,9 +20,9 @@
  */
 
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 
@@ -40,6 +40,7 @@ import {
   type ProbeResult,
 } from '../src/boot';
 import { t, useLanguage } from '../src/i18n';
+import { isSplitWidth } from '../src/split/layout';
 import { monogramFor } from '../src/logic/avatars';
 import { focusEntryFor } from '../src/focus/model';
 import { useFocus } from '../src/focus/useFocus';
@@ -122,6 +123,8 @@ type PromptMode =
   | 'session-group-rename';
 
 export default function RosterScreen() {
+  /** 0.29.0 — a wide window (iPad) belongs to the split; the phone keeps this screen. */
+  const { width: windowWidth } = useWindowDimensions();
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
   const router = useRouter();
@@ -789,6 +792,8 @@ export default function RosterScreen() {
   const sectionMenu = menu.kind === 'section' ? menu : null;
   /** 0.9.0 C — the heading's own menu, and the groups of the session the menu is about. */
   const sessionGroupMenu = menu.kind === 'session-group' ? menu : null;
+
+  if (isSplitWidth(windowWidth)) return <Redirect href="/split" />;
 
   return (
     <View style={[styles.screen, screenInsets(insets)]}>

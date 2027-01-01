@@ -93,6 +93,8 @@ export default function RootLayout() {
             <Stack.Screen name="perso" options={{ headerShown: false, title: t.perso.title }} />
             {/* 0.27.0 F1 — Focus mode draws its own header (back glyph + title), like Perso. */}
             <Stack.Screen name="focus" options={{ headerShown: false, title: t.focus.title }} />
+            {/* 0.29.0 — the iPad split draws its own chrome and hands the phone back to `index`. */}
+            <Stack.Screen name="split" options={{ headerShown: false, title: t.roster.sessions }} />
             <Stack.Screen name="thread/[id]" options={{ title: t.roster.sessions }} />
             <Stack.Screen name="settings" options={{ title: t.settings.title }} />
             <Stack.Screen name="connect" options={{ title: t.connect.title }} />

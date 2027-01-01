@@ -266,6 +266,21 @@ const en = {
   },
 
   /**
+   * 0.29.0 — the iPad split: rail + session list on the left, the chat on the right.
+   */
+  split: {
+    emptyTitle: 'Pick a session',
+    emptyBody: 'Choose a session on the left, or press + to start a new one.',
+    searchPlaceholder: 'Search sessions',
+    searchLabel: 'Search sessions',
+    newSession: 'New session',
+    noProfile: 'No profile is available to start a session.',
+    signInTitle: 'Sign in to your backend',
+    signInBody: 'Sign in to your Hermes gateway to load profiles and sessions here.',
+    signIn: 'Sign in',
+  },
+
+  /**
    * 0.27.0 F1 — Focus mode, the desktop pane's Target list on the phone. Each entry is a session
    * the user put in focus; three days later its row asks to be removed, or kept five more days.
    */
@@ -449,6 +464,12 @@ const en = {
   settings: {
     title: 'Settings',
     surface: 'Connection type',
+    // 0.29.0 — the simple sign-in door, on the Settings index page.
+    backendTitle: 'Backend',
+    backendSignedIn: (url: string) => `Signed in · ${url}`,
+    backendSignedOut: 'Not signed in',
+    backendSignIn: 'Sign in to backend',
+    backendSignInHelp: 'Enter the gateway address, sign in on the dashboard page, and the app pairs itself.',
     surfaceHelp:
       'Only one thing is required: the connection type must be "Dashboard (:9119)" and the credential must be the app bearer token. The gateway API (:9222) still works, but has no profiles or groups.',
     surfaceCheckOk: 'Dashboard (:9119) + bearer token — filled in. Use "Test connection" to confirm.',
@@ -1438,6 +1459,21 @@ const pt: PtStrings = {
   },
 
   /**
+   * 0.29.0 — a divisão do iPad: rail + lista à esquerda, a conversa à direita.
+   */
+  split: {
+    emptyTitle: 'Escolhe uma conversa',
+    emptyBody: 'Escolhe uma conversa à esquerda, ou carrega em + para começar uma nova.',
+    searchPlaceholder: 'Procurar conversas',
+    searchLabel: 'Procurar conversas',
+    newSession: 'Nova conversa',
+    noProfile: 'Não há nenhum perfil disponível para começar uma conversa.',
+    signInTitle: 'Inicia sessão no teu backend',
+    signInBody: 'Inicia sessão no teu gateway Hermes para carregar perfis e conversas aqui.',
+    signIn: 'Iniciar sessão',
+  },
+
+  /**
    * 0.27.0 F1 — Modo foco, a lista Target do painel de desktop no telefone.
    */
   focus: {
@@ -1596,6 +1632,11 @@ const pt: PtStrings = {
   settings: {
     title: 'Definições',
     surface: 'Tipo de ligação',
+    backendTitle: 'Backend',
+    backendSignedIn: (url: string) => `Sessão iniciada · ${url}`,
+    backendSignedOut: 'Sessão não iniciada',
+    backendSignIn: 'Iniciar sessão no backend',
+    backendSignInHelp: 'Insere o endereço do gateway, inicia sessão na página do dashboard, e a app emparelha sozinha.',
     surfaceHelp:
       'Só há uma coisa obrigatória: o tipo de ligação tem de ser «Dashboard (:9119)» e a credencial tem de ser o bearer da app. A API do gateway (:9222) continua a funcionar, mas não tem perfis nem grupos.',
     surfaceCheckOk: 'Dashboard (:9119) + bearer — está preenchido. Usa «Testar ligação» para confirmar.',
