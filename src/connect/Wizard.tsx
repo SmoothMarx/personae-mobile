@@ -36,7 +36,7 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextI
 import { createBackend } from '../api/backend';
 import { isApiError } from '../api/errors';
 import { loginUrlState, exchangeCode } from '../auth/native';
-import { startLoopback, type LoopbackSession } from '../auth/loopback';
+import { loopbackAvailable, startLoopback, type LoopbackSession } from '../auth/loopback';
 import { authorizeUrl, challengeFor, makeVerifier } from '../auth/pkce';
 import { saveSessionTail } from '../auth/session';
 import { peerAddress, peerRoute, peersPort, type PeerRow, type PeersResult } from '../logic/peers';
@@ -976,8 +976,15 @@ export default function ConnectWizard(props: WizardProps = {}) {
       {dashboardOk && (
         <>
           <Text style={styles.step}>{stepSignIn.title}</Text>
-          <Btn label={t.connect.nativeSignIn} onPress={() => void signInNative()} disabled={busy} />
-          <Text style={styles.help}>{t.connect.nativeSignInHelp}</Text>
+          {/* 0.29.0 — the native loopback sign-in exists only where the loopback module does (Android).
+              On iOS the button could only answer "not available in this build", so it is not drawn and
+              the pairing page below is the one door: sign in, then tap "Continue in the app". */}
+          {loopbackAvailable() ? (
+            <>
+              <Btn label={t.connect.nativeSignIn} onPress={() => void signInNative()} disabled={busy} />
+              <Text style={styles.help}>{t.connect.nativeSignInHelp}</Text>
+            </>
+          ) : null}
           {pairingAvailable ? (
             <>
               <Text style={styles.help}>{t.connect.pairHelp}</Text>

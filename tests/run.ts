@@ -6629,6 +6629,13 @@ async function main(): Promise<void> {
     assert.equal('NSAllowsArbitraryLoads' in ats, false, 'and this is NOT an arbitrary-loads blanket');
     // Without this string the Local Network prompt fires and the request dies — which the test button
     // would then report as a bad address, the exact wrong conclusion.
+    // 0.29.0 — iOS 17+ refuses a raw-http request to an IP address unless the range is named; the
+    // Tailscale address the iPad actually reaches the gateway on (100.64.0.0/10) was HTTP 0 until these.
+    const domains = ats.NSExceptionDomains as Record<string, Record<string, unknown>> | undefined;
+    assert.ok(domains, 'private and Tailscale ranges get an explicit ATS exception');
+    for (const cidr of ['100.64.0.0/10', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) {
+      assert.equal(domains[cidr]?.NSExceptionAllowsInsecureHTTPLoads, true, `${cidr} may speak http`);
+    }
     const usage = appJson.expo.ios.infoPlist.NSLocalNetworkUsageDescription;
     assert.equal(typeof usage, 'string');
     assert.ok(String(usage).trim().length > 20, `the usage description is a real sentence: ${String(usage)}`);
@@ -14025,6 +14032,12 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       assert.ok(table.settings.backendSignIn.length > 0, `${lang}: settings.backendSignIn exists`);
     }
     assert.notEqual(stringsFor('en').split.emptyTitle, stringsFor('pt').split.emptyTitle, 'both tables carry real copy');
+
+    // 0.29.0 — the pairing flow on a device with no loopback module (iOS): no native sign-in button,
+    // the pairing page is the one door.
+    const wizard = read(join('src', 'connect', 'Wizard.tsx'));
+    assert.match(wizard, /\{loopbackAvailable\(\) \? \(/, 'the loopback sign-in exists only where the module does');
+    assert.match(wizard, /import \{ loopbackAvailable/, 'and the check is the module probe, not Platform.OS');
   });
 }
 

@@ -11,7 +11,21 @@
       "bundleIdentifier": "com.personae.mobile",
       "infoPlist": {
         "NSAppTransportSecurity": {
-          "NSAllowsLocalNetworking": true
+          "NSAllowsLocalNetworking": true,
+          "NSExceptionDomains": {
+            "100.64.0.0/10": {
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "10.0.0.0/8": {
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "172.16.0.0/12": {
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "192.168.0.0/16": {
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            }
+          }
         },
         "NSLocalNetworkUsageDescription": "Personae connects to the Hermes gateway on your own network, so it needs permission to reach devices on your local network.",
         "NSPhotoLibraryUsageDescription": "Personae opens your photo library only when you choose a picture to send."
