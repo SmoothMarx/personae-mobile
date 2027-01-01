@@ -4872,3 +4872,14 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   a heading with 0 loaded rows still paints, the selected profile's page (500) is fetched + deduped.
 - Suite 499/499. CI 53185745983 → dist/personae-0.28.0-split-unsigned.ipa → copied to
   E:\SmoothMarx\Downloads (the real Downloads folder; C:\Users\ny200\Downloads was wrong).
+
+## 0.33.0 — the top bar spans rail + list; the rail carries the profile folders (2027-01-01)
+
+- Toolbar moved out of the list pane into a left box above rail+list (`leftBoxWidth = railW + pane`;
+  railW from `railWidthFor(scale)`); identical bar in main and focus expanded.
+- `railBlocks()` (src/perso/rail.ts): All, one folder bubble per `sections-v1` section (count badge,
+  folder-outline/folder-open-outline), then ungrouped profiles; a member of a deleted section falls
+  to the ungrouped tail. PersoRail takes optional `sections` + `onToggleFolder`; the split wires
+  `roster.sections` and `roster.sectionActions.toggle` (writes the synced sections document). The
+  phone's Perso view and the drawer pass nothing and keep the flat rail.
+- Suite 501/501. CI 53190292660 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
