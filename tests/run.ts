@@ -190,6 +190,7 @@ import {
   __resetLiveRequests,
   addLiveRequest,
   liveRequestFor,
+  liveRequests,
   liveRequestSessions,
   settleLiveRequest,
 } from '../src/api/backend';
@@ -9136,8 +9137,8 @@ async function main(): Promise<void> {
     assert.equal((backendSrc.match(/leases\.get\(/g) ?? []).length, 1, 'ONE read of it, inside `leaseFor`');
     assert.equal(
       (backendSrc.match(/leaseFor\(/g) ?? []).length,
-      11,
-      'eleven call sites: the six 0.14.0 read paths (adoption, the retry, the interrupt, the replay cursor, activate, the frame filter) plus 0.16.0\'s five session-scoped RPCs (interruptSession, modelOptions, configGet, configSet, currentEffort)',
+      12,
+      'twelve call sites: the six 0.14.0 read paths (adoption, the retry, the interrupt, the replay cursor, activate, the frame filter) plus 0.16.0\'s five session-scoped RPCs (interruptSession, modelOptions, configGet, configSet, currentEffort) plus 0.31.0\'s pendingRequestFor fallback (a request can land before its lease is adopted)',
     );
     // the retry is built from the params WITH the lease, never the params as they arrived
     assert.match(
@@ -10057,6 +10058,66 @@ async function main(): Promise<void> {
       );
       // One normaliser for both doors: `fromOpenRequests` reads `snapshot()`'s shape.
       assert.equal(fromOpenRequests(openRequests).length, 1);
+    } finally {
+      backend.dispose();
+      __resetLiveRequests();
+      await mock.close();
+    }
+  });
+
+  test('0.31.0: a clarify names the RUNTIME lease on the wire — the card and the dot find it under the STORED key', async () => {
+    // The real gateway sends `params.session_id` as the runtime id a resume minted (the 0.16.0
+    // harness log: `clarify … session=ed362896` for stored 20261018_211123_5e8018). The thread
+    // asks `pendingRequestFor(storedKey)`; before 0.31.0 that lookup missed and no card ever
+    // appeared for a resumed session, while the offline fixtures (session_id == stored) passed.
+    __resetLiveRequests();
+    const mock = createMockDashboard({ port: 0, bearer: DASH_BEARER, coldSessions: ['sess-1'], resumeMint: true });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      await backend.watchSession('sess-1', {}, '');
+      const lease = 'sess-1-lease-1';
+      const id = mock.pushRequest('clarify', clarifyParams(lease));
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      const found = backend.pendingRequestFor('sess-1');
+      assert.equal(found?.id, id, 'the card is found under the STORED key the thread renders');
+      assert.equal(found?.sessionId, 'sess-1', 'and its sessionId is rewritten to the stored key');
+      assert.equal(liveRequests().byId[id]?.sessionId, 'sess-1');
+      assert.ok(liveRequestSessions().has('sess-1'), 'so the roster dot (live.has(session.id)) lights too');
+      assert.ok(!liveRequestSessions().has(lease), 'and the runtime id is not left as a phantom session');
+      // The REQUEST id still answers it: the response frame goes out with the same srq- id.
+      const outcome = await backend.answerRequest(id, { answers: { q0: 'Lisbon' } });
+      assert.equal(outcome, 'sent');
+      await waitFor(() => mock.responses.some((frame) => frame.id === id));
+      const frame = mock.responses.find((entry) => entry.id === id) as { id: string; method?: string; result?: Record<string, unknown> } | undefined;
+      assert.equal(frame?.method, 'clarify', 'the mock attributes the response to the clarify request it answers');
+      assert.deepEqual(frame?.result, { answers: { q0: 'Lisbon' } });
+    } finally {
+      backend.dispose();
+      __resetLiveRequests();
+      await mock.close();
+    }
+  });
+
+  test('0.31.0: a replayed open_request that names the lease is stored under the stored key too', async () => {
+    __resetLiveRequests();
+    const openRequests = [{ id: 'srq-open-lease', method: 'clarify', params: clarifyParams('sess-1-lease-1') }];
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      coldSessions: ['sess-1'],
+      resumeMint: true,
+      openRequests,
+      openRequestsOnActivate: false,
+    });
+    await mock.listen();
+    const backend = createBackend(authed(mock.url));
+    try {
+      await backend.watchSession('sess-1', {}, '');
+      await waitFor(() => backend.pendingRequestFor('sess-1') !== null);
+      const replayed = backend.pendingRequestFor('sess-1');
+      assert.equal(replayed?.id, 'srq-open-lease');
+      assert.equal(replayed?.sessionId, 'sess-1', 'the replay door translates the lease as the live frame does');
     } finally {
       backend.dispose();
       __resetLiveRequests();

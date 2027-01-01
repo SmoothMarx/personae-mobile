@@ -693,7 +693,7 @@ function createDashboardBackend(settings: Settings): Backend {
               socket?.decline(request.id, 4404, 'Personae has no card for this request');
               return;
             }
-            addLiveRequest(normalised);
+            addLiveRequest(withStoredSession(normalised));
           },
           onCancel: (cancel: RequestCancel) => {
             if (cancel.id) cancelLiveRequest(cancel.id);
@@ -712,7 +712,7 @@ function createDashboardBackend(settings: Settings): Backend {
    */
   const adoptOpenRequests = (answer: unknown): void => {
     const body = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {};
-    for (const request of fromOpenRequests(body.open_requests)) addLiveRequest(request);
+    for (const request of fromOpenRequests(body.open_requests)) addLiveRequest(withStoredSession(request));
   };
 
   // ────────────────────────────── 0.14.0 W1: the runtime LEASE, and the ONE liveness step ──
@@ -751,6 +751,30 @@ function createDashboardBackend(settings: Settings): Backend {
   const leaseFor = (stored: string): string => {
     const key = String(stored ?? '');
     return leases.get(key) ?? mintedLeases.get(key) ?? key;
+  };
+
+  /**
+   * 0.31.0 — a server→client request names the session by its RUNTIME lease.
+   *
+   * `params.session_id` on a clarify/approval frame is the gateway's in-memory id (the lease a
+   * resume minted); the thread asks `pendingRequestFor(storedKey)` and the roster's dot matches
+   * `session.id` — both STORED keys. Nothing translated the two, so on a real session the card
+   * never found its request: Pedro saw the question on the desktop and nothing on the iPad, while
+   * the offline checks passed because their fixtures used one id for both.
+   */
+  const storedKeyForLease = (runtimeId: string): string => {
+    const seen = String(runtimeId ?? '');
+    if (!seen) return seen;
+    for (const [stored, lease] of leases) if (lease === seen) return stored;
+    for (const [stored, lease] of mintedLeases) if (lease === seen) return stored;
+    return seen;
+  };
+
+  /** The request with `sessionId` rewritten to the stored key when a lease maps back to one. */
+  const withStoredSession = (request: PendingRequest | null): PendingRequest | null => {
+    if (!request) return null;
+    const stored = storedKeyForLease(request.sessionId);
+    return stored === request.sessionId ? request : { ...request, sessionId: stored };
   };
 
   /**
@@ -819,8 +843,12 @@ function createDashboardBackend(settings: Settings): Backend {
         ...(profile ? { profile } : {}),
       });
       // 0.16.0 W1 — a resume RE-DELIVERS the still-open questions (`open_requests`).
+      // 0.31.0 — the lease FIRST: a replayed open_request names the runtime id the resume just
+      // minted, and the stored-key translation reads the lease map. (Before this the replay of a
+      // real resume was stored under the lease and the card missed it as well.)
+      const lease = adoptLease(stored, answer);
       adoptOpenRequests(answer);
-      return adoptLease(stored, answer);
+      return lease;
     });
 
   /**
@@ -1550,7 +1578,9 @@ function createDashboardBackend(settings: Settings): Backend {
      * in on this screen's socket or on one another screen opened.
      */
     pendingRequestFor(sessionId) {
-      return liveRequestFor(sessionId);
+      // A request can land before its lease is adopted (a replay racing the resume answer): try the
+      // stored key first, then the lease the stored key currently answers to.
+      return liveRequestFor(sessionId) ?? liveRequestFor(leaseFor(sessionId));
     },
 
     /**
