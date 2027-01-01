@@ -25,6 +25,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   FlatList,
+  LayoutAnimation,
   PanResponder,
   Pressable,
   RefreshControl,
@@ -55,7 +56,7 @@ import { colors, font, radius, space } from '../theme';
 import ThreadScreen from '../thread/ThreadScreen';
 import { useBackend } from '../useBackend';
 import { FOCUS_STRIP_WIDTH, clampLeftWidth, defaultLeftWidth, retractTitle } from './layout';
-import { buildSplitList, type SplitItem } from './model';
+import { buildSplitList, type SplitItem, type SplitList } from './model';
 
 /** Device-local: which profile the list is narrowed to (`''` = All). */
 const SPLIT_FILTER_KEY = 'personae.split.profile';
@@ -73,6 +74,13 @@ const DOT_COLOUR: Record<SessionRowModel['state'], string> = {
   unread: colors.green,
   idle: colors.faint,
 };
+
+/** The three bucket names, from the shared copy. */
+function bucketLabel(bucket: 'running' | 'unread' | 'read'): string {
+  if (bucket === 'running') return t.perso.running;
+  if (bucket === 'unread') return t.perso.unread;
+  return t.perso.read;
+}
 
 export function SplitScreen() {
   const router = useRouter();
@@ -99,6 +107,10 @@ export function SplitScreen() {
   const [leftWidth, setLeftWidth] = useState<number | null>(null);
   /** The selected profile's own page (500): groups can hold sessions older than the recents window. */
   const [page, setPage] = useState<{ profile: string; sessions: FeedSession[] } | null>(null);
+  /** A rail FOLDER selected: the list narrows to the profiles in that section (0.35.0). */
+  const [folderFilter, setFolderFilter] = useState<string | null>(null);
+  /** The pinned Running dock: open by default, folds upward under its header. */
+  const [runningOpen, setRunningOpen] = useState(true);
 
   useEffect(() => subscribeLiveRequests(() => setLive(liveRequestSessions())), []);
 
@@ -170,13 +182,20 @@ export function SplitScreen() {
     [roster.contacts],
   );
 
+  const folderProfiles = useMemo<string[] | null>(() => {
+    if (!folderFilter) return null;
+    const members = roster.sections.members ?? {};
+    return Object.keys(members).filter((name) => members[name] === folderFilter);
+  }, [folderFilter, roster.sections]);
+
   const configured = Boolean(settings.baseUrl?.trim()) && Boolean(settings.apiKey?.trim());
 
-  const items = useMemo<SplitItem[]>(
+  const split = useMemo<SplitList>(
     () =>
       buildSplitList({
         profile: mode === 'focus' ? null : active,
         profileOrder: roster.contacts.map((row) => row.name),
+        onlyProfiles: mode === 'focus' ? null : folderProfiles,
         sessions: feedSessions,
         filters: roster.prefs.filters,
         colours: roster.prefs.colours,
@@ -192,6 +211,7 @@ export function SplitScreen() {
       mode,
       active,
       roster.contacts,
+      folderProfiles,
       feedSessions,
       roster.prefs.filters,
       roster.prefs.colours,
@@ -203,6 +223,8 @@ export function SplitScreen() {
       query,
     ],
   );
+  const items = split.items;
+  const running = split.running;
 
   // ── the divider ──────────────────────────────────────────────────────────────
   const leftWidthRef = useRef(0);
@@ -238,9 +260,20 @@ export function SplitScreen() {
   const onDisc = useCallback(
     (profile: string | null) => {
       selectProfile(profile);
+      setFolderFilter(null);
       setListCollapsed(false);
     },
     [selectProfile],
+  );
+
+  /** 0.35.0 — a folder tap: fold/unfold it (animated) AND filter the list to its profiles. */
+  const onFolderPress = useCallback(
+    (id: string) => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      roster.sectionActions.toggle(id);
+      setFolderFilter((current) => (current === id ? null : id));
+    },
+    [roster.sectionActions],
   );
 
   const openRow = useCallback(
@@ -262,7 +295,7 @@ export function SplitScreen() {
   }, [mode]);
 
   const rowFor = useCallback(
-    (model: SessionRowModel) => {
+    (model: SessionRowModel, spinner = false) => {
       const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
       const showAvatar = mode === 'focus';
       const showLabel = mode === 'focus' || active === null;
@@ -300,7 +333,11 @@ export function SplitScreen() {
             ) : null}
           </View>
           <View style={styles.rowMeta}>
-            <View style={[styles.dot, { backgroundColor: DOT_COLOUR[model.state] ?? colors.faint }]} />
+            {spinner ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : (
+              <View style={[styles.dot, { backgroundColor: DOT_COLOUR[model.state] ?? colors.faint }]} />
+            )}
             {model.age ? <Text style={styles.rowAge}>{model.age}</Text> : null}
           </View>
         </Pressable>
@@ -311,6 +348,14 @@ export function SplitScreen() {
 
   const renderItem = useCallback(
     ({ item }: { item: SplitItem }) => {
+      if (item.kind === 'header') {
+        return (
+          <View style={styles.bucketHeader} accessibilityRole="header">
+            <Text style={styles.bucketLabel}>{item.bucket === 'unread' ? t.perso.unread : t.perso.read}</Text>
+            <Text style={styles.groupCount}>{item.count}</Text>
+          </View>
+        );
+      }
       if (item.kind === 'groupbox') {
         // 0.34.0 — the desktop pane's group BOX: the group's own colour outlines the box and fills
         // it softly (header and rows share the paint). 0.33.0 drew a flat heading row over plain rows.
@@ -319,7 +364,10 @@ export function SplitScreen() {
         return (
           <View style={[styles.groupBox, { borderColor: edge, backgroundColor: fill ?? colors.panel }]}>
             <Pressable
-              onPress={() => roster.sessionGroupActions.toggle(item.profile, item.id)}
+              onPress={() => {
+                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                roster.sessionGroupActions.toggle(item.profile, item.id);
+              }}
               accessibilityRole="button"
               accessibilityLabel={t.roster.sessionGroups.toggle(item.name, item.count)}
               accessibilityState={{ expanded: !item.collapsed }}
@@ -332,7 +380,15 @@ export function SplitScreen() {
               </Text>
               <Text style={styles.groupCount}>{item.count}</Text>
             </Pressable>
-            {item.sessions.map((model) => rowFor(model))}
+            {item.buckets.map((group) => (
+              <React.Fragment key={group.bucket}>
+                <View style={styles.boxBucket} accessibilityRole="header">
+                  <Text style={styles.boxBucketLabel}>{bucketLabel(group.bucket)}</Text>
+                  <Text style={styles.groupCount}>{group.sessions.length}</Text>
+                </View>
+                {group.sessions.map((model) => rowFor(model, group.bucket === 'running'))}
+              </React.Fragment>
+            ))}
           </View>
         );
       }
@@ -530,6 +586,27 @@ export function SplitScreen() {
           }
           contentContainerStyle={{ paddingBottom: insets.bottom + space.xl, flexGrow: 1 }}
         />
+        {/* 0.35.0 — the Running bucket is pinned at the bottom of the pane: its rows stack upward
+            under a header carrying the spinner, and its rows trade their dot for a spinner. */}
+        {running.length ? (
+          <View style={styles.runningDock}>
+            {runningOpen ? running.map((model) => rowFor(model, true)) : null}
+            <Pressable
+              onPress={() => {
+                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                setRunningOpen((open) => !open);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`${t.perso.running} (${running.length})`}
+              accessibilityState={{ expanded: runningOpen }}
+              style={styles.runningHeader}
+            >
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text style={styles.runningTitle}>{t.perso.running}</Text>
+              <Text style={styles.groupCount}>{running.length}</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     )
   ) : null;
@@ -542,7 +619,8 @@ export function SplitScreen() {
       entries={rail}
       onSelect={onDisc}
       sections={roster.sections}
-      onToggleFolder={(id) => roster.sectionActions.toggle(id)}
+      onToggleFolder={onFolderPress}
+      activeFolder={folderFilter}
     />
   );
 
@@ -573,7 +651,8 @@ export function SplitScreen() {
 
       {showList && !stripMode ? (
         <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t.split.resizePane} style={styles.separator}>
-          <View style={styles.separatorGrip} />
+          <View pointerEvents="none" style={styles.separatorLine} />
+          <View pointerEvents="none" style={styles.separatorGrip} />
         </View>
       ) : null}
 
@@ -652,8 +731,35 @@ const makeStyles = (scale: TextScaleStep) => {
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
     },
-    separator: { width: 8, marginLeft: -4, marginRight: -4, zIndex: 5, alignItems: 'center', justifyContent: 'center' },
-    separatorGrip: { width: 3, flex: 1, maxHeight: 120, borderRadius: 2, backgroundColor: colors.border },
+    separator: { width: 10, marginLeft: -5, marginRight: -5, zIndex: 5, alignItems: 'center', justifyContent: 'center' },
+    separatorLine: { position: 'absolute', top: 0, bottom: 0, left: 4, width: 2, backgroundColor: colors.border },
+    separatorGrip: { width: 4, height: 64, borderRadius: 2, backgroundColor: colors.muted, opacity: 0.8 },
+    boxBucket: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: space.sm,
+      paddingTop: space.xs,
+      paddingBottom: 2,
+    },
+    boxBucketLabel: { flex: 1, color: colors.muted, fontSize: scalePx(scale, 10), fontWeight: '800', letterSpacing: 0.5, textTransform: 'uppercase' },
+    bucketHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: space.sm,
+      paddingTop: space.md,
+      paddingBottom: space.xs,
+      backgroundColor: colors.bg,
+    },
+    bucketLabel: { flex: 1, color: colors.muted, fontSize: scalePx(scale, 11), fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+    runningDock: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.panel },
+    runningHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: space.xs,
+      paddingHorizontal: space.sm,
+      paddingVertical: space.xs + 2,
+    },
+    runningTitle: { flex: 1, color: colors.muted, fontSize: scalePx(scale, 11), fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
     toolbar: {
       flexDirection: 'row',
       alignItems: 'center',

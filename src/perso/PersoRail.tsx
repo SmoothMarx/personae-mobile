@@ -19,7 +19,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '../Avatar';
 import { t } from '../i18n';
@@ -121,6 +121,8 @@ export function PersoRail(props: {
   } | null;
   /** A folder tap folds/unfolds it (the caller writes the synced sections document). */
   onToggleFolder?: (id: string) => void;
+  /** 0.35.0 — the folder the list is filtered to (drawn with an accent ring). */
+  activeFolder?: string | null;
 }): React.ReactElement {
   // The rail follows the text-size step like every other sheet: the monogram inside a disc scales,
   // so a disc frozen at 38 px would clip its own initial at the larger steps.
@@ -176,7 +178,11 @@ export function PersoRail(props: {
           return (
             <React.Fragment key={block.key}>
               <Pressable
-                onPress={() => props.onToggleFolder?.(block.id)}
+                onPress={() => {
+                  // 0.35.0 — the members slide in/out instead of snapping.
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  props.onToggleFolder?.(block.id);
+                }}
                 accessibilityRole="button"
                 accessibilityLabel={`${block.name} (${block.count})`}
                 accessibilityState={{ expanded: !block.collapsed }}
@@ -187,6 +193,7 @@ export function PersoRail(props: {
                   style={[
                     styles.folderFace,
                     { width: disc, height: disc, backgroundColor: fill, borderColor: edge },
+                    props.activeFolder === block.id && styles.folderActive,
                   ]}
                 >
                   {face === 'image' ? (
@@ -207,7 +214,7 @@ export function PersoRail(props: {
                     />
                   )}
                 </View>
-                <View style={[styles.bead, { backgroundColor: BEAD_COLOUR[dotColorKey(folderRollupState(block.members))] }]} />
+                <View style={[styles.folderBead, { backgroundColor: BEAD_COLOUR[dotColorKey(folderRollupState(block.members))] }]} />
                 <Text style={styles.folderLabel} numberOfLines={1}>
                   {block.name}
                 </Text>
@@ -273,6 +280,17 @@ const makeStyles = (scale: TextScaleStep) => {
       borderRadius: FOLDER_RADIUS,
       borderWidth: 1,
       overflow: 'hidden',
+    },
+    folderActive: { borderColor: colors.accent, borderWidth: 2 },
+    folderBead: {
+      position: 'absolute',
+      top: 0,
+      right: 2,
+      width: bead,
+      height: bead,
+      borderRadius: bead / 2,
+      borderWidth: 2,
+      borderColor: colors.bg,
     },
     folderLabel: {
       width: disc + 6,

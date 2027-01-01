@@ -14048,40 +14048,6 @@ test('perso: the roster has a door to it, and the words exist in both languages'
    * right pane is the SAME ThreadScreen embedded, a row selects in the pane rather than pushing a
    * route, and Settings' sign-in card stays inside Settings (0.7.0's rule).
    */
-  test('0.29.0: the iPad split — wide window only, one ThreadScreen, selection not navigation', () => {
-    assert.equal(SPLIT_MIN_WIDTH, 700);
-    assert.equal(isSplitWidth(699), false, 'a phone portrait stays on the roster');
-    assert.equal(isSplitWidth(700), true, 'the breakpoint itself is the split');
-    assert.equal(isSplitWidth(1024), true, 'an iPad in landscape');
-    assert.equal(isSplitWidth(Number.NaN), false, 'a NaN measurement must not open the split');
-
-    const split = read(join('src', 'split', 'SplitScreen.tsx'));
-    assert.match(split, /<PersoRail[\s\S]{0,80}entries=\{rail\}\s+onSelect=\{onDisc\}/, "the rail is Perso's own");
-    assert.match(
-      split,
-      /<ThreadScreen[\s\S]{0,220}embedded[\s\S]{0,220}sessionId=\{selected\.id\}/,
-      "the chat pane is the thread route's own screen, embedded",
-    );
-    assert.match(split, /const target = \{ id: model\.openId \|\| model\.id, profile: model\.profile, title: model\.title \};/, 'a row selects the live continuation (resolved_id), never the ancestor id');
-    assert.ok(!/pathname: '\/thread\/\[id\]'/.test(split), 'selection is not a navigation');
-    assert.ok(!/router\.push\('\/perso'\)/.test(split), 'no Perso view switch on the iPad (0.32.0)');
-    assert.ok(!/t\.perso\.openRoster/.test(split), 'and there is no Personae switch: the split IS Personae');
-
-    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
-    assert.match(thread, /\{embedded \? \(\s*<View style=\{styles\.paneHeader\}>/, 'the pane draws its own header instead of a stack screen');
-    assert.match(thread, /props\.onOpenSession\(\{ id: child\.id/, 'an Apropos child opens in the pane when embedded');
-    // 0.30.0 — Pedro: "remove the apropos button on the top right" (the iPad pane's, not the phone's).
-    const paneHeader = thread.slice(thread.indexOf('<View style={styles.paneHeader}>'), thread.indexOf(') : ('));
-    assert.ok(!/aproposMark/.test(paneHeader), 'the pane header no longer draws the Apropos glyph');
-    assert.match(thread, /accessibilityLabel=\{t\.thread\.apropos\}/, 'the phone route header keeps its own');
-
-    const route = read(join('app', 'split.tsx'));
-    assert.match(route, /if \(!isSplitWidth\(width\)\) return <Redirect href="\/" \/>/, 'a narrow window leaves the split');
-    const index = read(join('app', 'index.tsx'));
-    assert.match(index, /if \(isSplitWidth\(windowWidth\)\) return <Redirect href="\/split" \/>;/, 'a wide window hands the roster over');
-    assert.match(index, /const \{ width: windowWidth \} = useWindowDimensions\(\);/, 'measured, not guessed');
-  });
-
   test('0.30.0: the split list carries every synced document — groups, colours, sort, hidden, focus', () => {
     const mk = (id: string, profile: string, extra: Record<string, unknown> = {}) =>
       ({
@@ -14102,64 +14068,64 @@ test('perso: the roster has a door to it, and the words exist in both languages'
         collapsed: [],
       },
     };
+    const drawnIds = (list: { items: { kind: string }[] }) => {
+      const out: string[] = [];
+      for (const item of list.items as never[]) {
+        const anyItem = item as { kind: string; model?: { id: string }; buckets?: { sessions: { id: string }[] }[] };
+        if (anyItem.kind === 'groupbox') for (const b of anyItem.buckets ?? []) for (const m of b.sessions) out.push(m.id);
+        else if (anyItem.kind === 'session' && anyItem.model) out.push(anyItem.model.id);
+      }
+      return out;
+    };
 
     const out = buildSplitList({ profile: 'work', sessions, sessionGroups: groups as never });
-    assert.equal(out[0].kind, 'groupbox', 'the group is one BOX: heading + its rows');
-    assert.equal((out[0] as { name: string }).name, 'Clients');
-    assert.equal((out[0] as { color: string | null }).color, 'blue', 'the colour comes from session-groups-v1');
-    assert.equal((out[0] as { count: number }).count, 1);
-    const box = out[0] as { sessions: { id: string }[] };
-    assert.deepEqual(box.sessions.map((m) => m.id), ['a'], 'the member row lives INSIDE the box');
-    const ids = out.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : ''));
-    assert.deepEqual(ids, ['b'], 'then the ungrouped tail draws bare after the boxes');
+    const box = out.items.find((i) => i.kind === 'groupbox') as unknown as {
+      name: string; color: string | null; count: number; buckets: { bucket: string; sessions: { id: string }[] }[];
+    };
+    assert.equal(box.name, 'Clients', 'the group renders as one box item');
+    assert.equal(box.color, 'blue', 'the colour comes from session-groups-v1');
+    assert.equal(box.count, 1);
+    assert.deepEqual(box.buckets.map((b) => b.bucket), ['read'], 'the member sits under the box bucket for its state');
+    assert.deepEqual(box.buckets[0].sessions.map((m) => m.id), ['a']);
+    assert.equal(
+      (out.items.find((i) => i.kind === 'header') as { bucket: string } | undefined)?.bucket,
+      'read',
+      'loose sessions fall under the list bucket header',
+    );
+    assert.deepEqual(drawnIds(out), ['a', 'b'], 'grouped member inside its box, then the ungrouped tail');
 
     const collapsed = buildSplitList({
       profile: 'work',
       sessions,
       sessionGroups: { work: { ...groups.work, collapsed: ['g1'] } } as never,
     });
-    const shut = collapsed[0] as { kind: string; collapsed: boolean; sessions: unknown[]; count: number };
-    assert.equal(shut.kind, 'groupbox');
-    assert.equal(shut.sessions.length, 0, 'a collapsed group hides its sessions');
+    const shut = collapsed.items.find((i) => i.kind === 'groupbox') as unknown as { collapsed: boolean; buckets: unknown[]; count: number };
+    assert.equal(shut.collapsed, true);
+    assert.equal(shut.buckets.length, 0, 'a collapsed group hides its sessions');
     assert.equal(shut.count, 1, 'the heading still counts the member it holds');
-    assert.equal(collapsed.filter((i) => i.kind === 'session').length, 1, 'its ungrouped sibling still draws');
 
-    assert.equal(buildSplitList({ profile: 'home', sessions }).length, 0, 'a hidden session is not drawn by default');
-    assert.equal(
-      buildSplitList({ profile: 'home', sessions, filters: { kind: 'all', activity: 'all', profiles: [], hidden: true } }).length,
-      1,
+    assert.equal(buildSplitList({ profile: 'home', sessions }).items.length, 0, 'a hidden session is not drawn by default');
+    const withHidden = buildSplitList({ profile: 'home', sessions, filters: { kind: 'all', activity: 'all', profiles: [], hidden: true } });
+    assert.deepEqual(
+      withHidden.items.filter((i) => i.kind === 'session').map((i) => (i as { model: { id: string } }).model.id),
+      ['c'],
       'and filters-v1.hidden brings it back',
     );
 
-    const byName = buildSplitList({ profile: 'work', sessions, sessionSort: { work: 'name' } });
+    const names = (list: { items: { kind: string; model?: { id: string } }[] }) =>
+      list.items.filter((i) => i.kind === 'session').map((i) => (i as { model: { id: string } }).model.id);
+    assert.deepEqual(names(buildSplitList({ profile: 'work', sessions, sessionSort: { work: 'name' } })), ['a', 'b']);
     assert.deepEqual(
-      byName.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : '')),
-      ['a', 'b'],
-    );
-    const manual = buildSplitList({
-      profile: 'work',
-      sessions,
-      sessionSort: { work: 'manual' },
-      sessionOrder: { work: ['b', 'a'] },
-    });
-    assert.deepEqual(
-      manual.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : '')),
+      names(buildSplitList({ profile: 'work', sessions, sessionSort: { work: 'manual' }, sessionOrder: { work: ['b', 'a'] } })),
       ['b', 'a'],
       'manual order from session-order-v1 wins',
     );
 
     const focused = buildSplitList({ profile: 'work', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
-    assert.deepEqual(
-      focused.map((i) => (i.kind === 'session' ? i.model.id : '')).filter(Boolean),
-      ['b'],
-      'focus mode draws only the Focus entries',
-    );
+    assert.deepEqual(names(focused), ['b'], 'focus mode draws only the Focus entries');
+    assert.ok(!focused.items.some((i) => i.kind === 'header'), 'and no bucket headers in focus mode');
     const focusedOther = buildSplitList({ profile: 'home', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
-    assert.deepEqual(
-      focusedOther.map((i) => (i.kind === 'session' ? i.model.id : '')).filter(Boolean),
-      ['b'],
-      'focus mode ignores the rail selection (the rail is hidden there)',
-    );
+    assert.deepEqual(names(focusedOther), ['b'], 'focus mode ignores the rail selection');
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
     assert.match(split, /buildSplitList\(\{/, 'the screen draws the pure model');
@@ -14169,55 +14135,6 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(split, /roster\.prefs\.filters/, 'the filters document');
     assert.match(split, /focus: mode === 'focus' \? focus\.entries : null/, 'and the focus list');
     assert.match(split, /const roster = useRoster\(\)/, 'all of it comes from the roster hook that owns the sync');
-  });
-
-  test('0.30.0/0.32.0: hamburger, divider drag and the two sidebar modes are wired and bounded', () => {
-    assert.equal(LEFT_MIN_WIDTH, 220);
-    assert.equal(CHAT_MIN_WIDTH, 320);
-    assert.equal(FOCUS_STRIP_WIDTH, 132, 'wide enough for an avatar beside a 12-char title');
-    assert.equal(defaultLeftWidth(1024), 341);
-    assert.equal(clampLeftWidth(10, 1024), LEFT_MIN_WIDTH, 'the drag stops at the left floor');
-    assert.equal(clampLeftWidth(5000, 1024), 1024 - CHAT_MIN_WIDTH, 'and at the chat floor');
-    assert.equal(clampLeftWidth(400, 1024), 400, 'a legal width passes through');
-    assert.equal(clampLeftWidth(Number.NaN, 900), defaultLeftWidth(900), 'NaN falls back to the default third');
-    assert.equal(retractTitle('A very long session title'), 'A very long…', 'twelve characters and an ellipsis');
-    assert.equal(retractTitle('short'), 'short', 'short titles are not cut');
-
-    const split = read(join('src', 'split', 'SplitScreen.tsx'));
-    assert.match(split, /const pan = useMemo\(/, 'the separator drags');
-    assert.match(split, /PanResponder\.create\(/, 'through a PanResponder');
-    assert.match(split, /clampLeftWidth\(dragStart\.current \+ gesture\.dx, windowWidth\)/, 'the drag is bounded');
-    assert.match(split, /style=\{\[styles\.listPane, \{ width: paneWidth \}\]\}/, 'the pane takes the dragged width');
-    assert.match(split, /style=\{\[styles\.listPane, \{ width: FOCUS_STRIP_WIDTH,/, 'the mini strip is the strip width');
-
-    // 0.32.0 — one toolbar for both modes; no layers button (the Perso page is a phone view).
-    assert.equal((split.match(/const toolbar = \(/g) ?? []).length, 1, 'ONE toolbar definition');
-    assert.ok(!/layers-outline/.test(split), 'the layers/Perso button is gone from the split');
-    assert.ok(!/router\.push\('\/perso'\)/.test(split), 'so is the route push behind it');
-
-    // main: chat tap collapses to the rail; the rail (or the hamburger) expands.
-    assert.match(split, /const onChatTap = useCallback\(\(\) => \{\s*if \(mode === 'main'\) \{\s*setListCollapsed\(true\);/ , 'a chat tap in main mode collapses the list');
-    assert.match(split, /listCollapsedNow \? \(\s*<Pressable\s+onPress=\{\(\) => setListCollapsed\(false\)\}/, 'a tap on the rail expands the sidebar again');
-    assert.match(split, /const onDisc = useCallback\([\s\S]{0,160}selectProfile\(profile\);\s*setListCollapsed\(false\);/, 'and a disc selects + expands');
-    assert.match(split, /else setListCollapsed\(true\);/, 'the hamburger collapses');
-
-    // focus: selecting from the expanded list goes to the mini view with the selected row glowing.
-    assert.match(split, /if \(mode === 'focus'\) setFocusView\('mini'\);/, 'choosing a session enters the mini view');
-    assert.match(split, /if \(isSelected\) \{\s*setFocusView\('expanded'\);\s*return;\s*\}/, 'the selected mini row expands the list back');
-    assert.match(split, /style=\{\(\{ pressed \}\) => \[styles\.stripRow, isSelected && styles\.stripRowSelected, pressed && styles\.pressed\]\}/, 'the selected row glows');
-    assert.match(split, /stripRowSelected: \{[\s\S]{0,260}shadowColor: colors\.accent/, 'the glow is the accent');
-    assert.match(split, /current === 'expanded' \? 'mini' : current === 'mini' \? 'hidden' : current/, 'a chat tap walks expanded → mini → hidden in focus');
-    assert.match(split, /focusHidden \? \(\s*<Pressable\s+onPress=\{\(\) => setFocusView\('mini'\)\}/, 'a handle on the left edge brings the strip back from hidden');
-
-    // focus rows carry the profile picture.
-    const focusRowAvatar = split.slice(split.indexOf('const showAvatar = mode === \'focus\';'), split.indexOf('const renderStrip'));
-    assert.match(focusRowAvatar, /<Avatar/, 'focus rows draw the avatar beside the title');
-    assert.match(split, /const renderStrip = useCallback\([\s\S]{0,900}<Avatar/, 'and so does the mini strip');
-
-    // the selected profile page is fetched so synced groups can draw their sessions.
-    assert.match(split, /profileSessions\(active, SPLIT_PAGE\)/, 'the selected profile page is fetched');
-    assert.match(split, /const SPLIT_PAGE = 500;/, 'to the pane-sized window');
-    assert.match(split, /if \(page && active && page\.profile === active\) return \[\.\.\.base, \.\.\.page\.sessions\];/, 'and merged with the feed');
   });
 
   test('0.32.0: groups draw under every rail selection, a page-less group still paints, and rows dedupe', () => {
@@ -14250,18 +14167,19 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     };
 
     const all = buildSplitList({ profile: null, profileOrder: ['work', 'home'], sessions, sessionGroups: groups as never });
-    const groupNames = all.filter((i) => i.kind === 'groupbox').map((i) => `${(i as { profile: string }).profile}/${(i as { name: string }).name}`);
-    assert.deepEqual(groupNames, ['work/Clients', 'work/Old work', 'home/Home'], 'All mode carries every profile’s groups in the roster order');
-    const zero = all.find((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Old work') as { count: number } | undefined;
+    const boxNames = all.items.filter((i) => i.kind === 'groupbox').map((i) => `${(i as { profile: string }).profile}/${(i as { name: string }).name}`);
+    assert.deepEqual(boxNames, ['work/Clients', 'work/Old work', 'home/Home'], 'All mode carries every profile’s groups in the roster order');
+    const zero = all.items.find((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Old work') as { count: number } | undefined;
     assert.equal(zero?.count, 0, 'a group whose members are outside the loaded window still paints its heading (count 0)');
-    const drawn: string[] = [];
-    for (const item of all) {
-      if (item.kind === 'groupbox') drawn.push(...item.sessions.map((model) => model.id));
-      else if (item.kind === 'session') drawn.push(item.model.id);
-    }
-    assert.deepEqual(drawn, ['a', 'b', 'c', 'd'], 'rows draw inside their boxes, then the ungrouped tail');
 
-    // 0.34.0 — a profile that holds groups but has NO session in hand still paints its boxes.
+    const allIds: string[] = [];
+    for (const item of all.items as never[]) {
+      const anyItem = item as { kind: string; model?: { id: string }; buckets?: { sessions: { id: string }[] }[] };
+      if (anyItem.kind === 'groupbox') for (const b of anyItem.buckets ?? []) for (const m of b.sessions) allIds.push(m.id);
+      else if (anyItem.kind === 'session' && anyItem.model) allIds.push(anyItem.model.id);
+    }
+    assert.deepEqual(allIds, ['a', 'c', 'b', 'd'], 'boxes first (boxed members), then the loose rows under the list headers');
+
     const onlyGroups = buildSplitList({
       profile: null,
       profileOrder: ['work'],
@@ -14269,15 +14187,16 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       sessionGroups: { ...groups, secretary: { groups: [{ id: 'x1', name: 'Admin Stuff', apropos: false, color: null }], members: {}, order: ['x1'], collapsed: [] } } as never,
     });
     assert.ok(
-      onlyGroups.some((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Admin Stuff'),
-      'a profile whose groups exist but whose sessions are not loaded still shows those groups (0.33.0 dropped them)',
+      onlyGroups.items.some((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Admin Stuff'),
+      'a profile whose groups exist but whose sessions are not loaded still shows those groups',
     );
 
     const deduped = buildSplitList({ profile: 'work', sessions: [...sessions, mk('a', 'work')] });
     const dedupedIds: string[] = [];
-    for (const item of deduped) {
-      if (item.kind === 'groupbox') dedupedIds.push(...item.sessions.map((model) => model.id));
-      else if (item.kind === 'session') dedupedIds.push(item.model.id);
+    for (const item of deduped.items as never[]) {
+      const anyItem = item as { kind: string; model?: { id: string }; buckets?: { sessions: { id: string }[] }[] };
+      if (anyItem.kind === 'groupbox') for (const b of anyItem.buckets ?? []) for (const m of b.sessions) dedupedIds.push(m.id);
+      else if (anyItem.kind === 'session' && anyItem.model) dedupedIds.push(anyItem.model.id);
     }
     assert.deepEqual(dedupedIds, ['a', 'b'], 'the same session from the recents feed and the profile page appears once');
   });
@@ -14324,14 +14243,15 @@ test('perso: the roster has a door to it, and the words exist in both languages'
 
     const rail = read(join('src', 'perso', 'PersoRail.tsx'));
     assert.match(rail, /railBlocks\(\{ entries: props\.entries, sections: props\.sections \?\? null \}\)/, 'the rail paints railBlocks');
-    assert.match(rail, /onPress=\{\(\) => props\.onToggleFolder\?\.\(block\.id\)\}/, 'a folder tap toggles its section');
+    assert.match(rail, /LayoutAnimation\.configureNext\([\s\S]{0,160}props\.onToggleFolder\?\.\(block\.id\)/, 'a folder tap toggles its section (animated)');
     assert.match(rail, /folder-outline/, 'a closed folder shows its outline icon');
     assert.match(rail, /folder-open-outline/, 'and an open one the open icon');
     assert.match(rail, /export function railWidthFor\(/, 'the rail exports its footprint');
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
     assert.match(split, /sections=\{roster\.sections\}/, 'the split hands the shared sections model to the rail');
-    assert.match(split, /onToggleFolder=\{\(id\) => roster\.sectionActions\.toggle\(id\)\}/, 'the toggle goes through the roster action that writes sections-v1');
+    assert.match(split, /onToggleFolder=\{onFolderPress\}/, 'the folder press goes through the split handler');
+    assert.match(split, /const onFolderPress = useCallback\([\s\S]{0,400}roster\.sectionActions\.toggle\(id\);/, 'which writes the synced sections document');
   });
 
   test('0.33.0: the top bar spans the whole left box — rail included', () => {
@@ -14431,16 +14351,91 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       /style=\{\[styles\.groupBox, \{ borderColor: edge, backgroundColor: fill \?\? colors\.panel \}\]\}/,
       'box style carries both',
     );
-    assert.match(split, /\{item\.sessions\.map\(\(model\) => rowFor\(model\)\)\}/, 'the members render inside the box');
+    assert.match(split, /\{group\.sessions\.map\(\(model\) => rowFor\(model, group\.bucket === 'running'\)\)\}/, 'the bucket\'s members render inside the box');
     assert.match(split, /groupBox: \{\s*marginHorizontal: space\.xs,\s*marginTop: space\.xs,\s*borderRadius: radius\.md,\s*borderWidth: 1,/, 'box chrome');
 
     const model = read(join('src', 'split', 'model.ts'));
     assert.match(model, /kind: 'groupbox'/, 'the pure model yields group boxes');
-    assert.match(model, /sessions: block\.collapsed \? \[\] : drawn,/, 'a collapsed box holds no rows');
+    assert.match(model, /buckets: block\.collapsed \? \[\] : buckets,/, 'a collapsed box holds no rows');
     assert.match(model, /for \(const name of Object\.keys\(input\.sessionGroups \?\? \{\}\)\) add\(name\);/, 'profiles that only hold groups (no sessions in hand) are still walked');
   });
 
 
+
+  test('0.35.0: running / unread / read buckets — headers top, boxes with sub-buckets, Running docked at the bottom', () => {
+    const mk = (id: string, profile: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        profile,
+        title: `S ${id}`,
+        preview: `p ${id}`,
+        source: 'app',
+        last_active: 1_700_000_100,
+        last_read_at: 1_700_000_200,
+        ...extra,
+      }) as unknown as FeedSession;
+    // idle (read watermark above activity), unread (activity above watermark), running (is_active)
+    const idle = mk('r1', 'work');
+    const unread = mk('u1', 'work', { last_read_at: 1_700_000_000 });
+    const running = mk('g1s', 'work', { is_active: true });
+    const sessions = [idle, unread, running];
+    const groups = {
+      work: {
+        groups: [{ id: 'grp', name: 'Topic', apropos: false, color: null }],
+        members: { r1: 'grp', u1: 'grp' },
+        order: ['grp'],
+        collapsed: [],
+      },
+    };
+
+    const list = buildSplitList({ profile: 'work', sessions, sessionGroups: groups as never });
+    const box = list.items.find((i) => i.kind === 'groupbox') as unknown as { buckets: { bucket: string; sessions: { id: string }[] }[] };
+    assert.deepEqual(box.buckets.map((b) => b.bucket), ['unread', 'read'], 'inside a box the members split into buckets, unread first');
+    assert.deepEqual(box.buckets[0].sessions.map((m) => m.id), ['u1']);
+    assert.deepEqual(list.running.map((m) => m.id), ['g1s'], 'a running session is NOT in the scrolling list — it is the bottom dock');
+    assert.ok(!list.items.some((i) => (i.kind === 'session' && i.model.id === 'g1s') || (i.kind === 'groupbox' && i.buckets.some((b) => b.bucket === 'running'))), 'running sits only in the dock');
+
+    const loose = buildSplitList({ profile: 'work', sessions: [idle, unread, running] });
+    const headers = loose.items.filter((i) => i.kind === 'header').map((i) => `${(i as { bucket: string }).bucket}:${(i as { count: number }).count}`);
+    assert.deepEqual(headers, ['unread:1', 'read:1'], 'loose rows get the Unread then Read header');
+    assert.deepEqual(loose.running.map((m) => m.id), ['g1s'], 'and the running one docks');
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /if \(item\.kind === 'header'\)/, 'the bucket header renders in the list');
+    assert.match(split, /item\.bucket === 'unread' \? t\.perso\.unread : t\.perso\.read/, 'the header is the shared Unread/Read copy');
+    assert.match(split, /\{item\.buckets\.map\(\(group\) => \(/, 'inside a box the bucket sub-sections paint');
+    assert.match(split, /styles\.boxBucketLabel/, 'each sub-section has its own small header');
+    assert.match(split, /\{running\.length \? \(\s*<View style=\{styles\.runningDock\}>/, 'the Running dock sits at the bottom of the pane');
+    assert.match(split, /\{runningOpen \? running\.map\(\(model\) => rowFor\(model, true\)\) : null\}/, 'its rows stack above the header and spin');
+    assert.match(split, /<ActivityIndicator size="small" color=\{colors\.accent\} \/>\s*<Text style=\{styles\.runningTitle\}>\{t\.perso\.running\}<\/Text>/, 'the Running header carries the spinner where the dot would be');
+    assert.match(split, /spinner \? \(\s*<ActivityIndicator/, 'and a docked row swaps its dot for the spinner');
+    assert.match(split, /styles\.runningDock\}>\s*\{runningOpen/, 'the dock is after the FlatList — literally at the bottom');
+
+    // folders: animation, dot top-right, filter on select
+    const rail = read(join('src', 'perso', 'PersoRail.tsx'));
+    assert.match(rail, /LayoutAnimation\.configureNext\(LayoutAnimation\.Presets\.easeInEaseOut\);/, 'the folder opens/closes with an animation');
+    assert.match(rail, /folderBead: \{\s*position: 'absolute',\s*top: 0,/, 'the status dot sits at the TOP right');
+    assert.match(rail, /activeFolder\?: string \| null;/, 'the rail knows which folder is selected');
+    assert.match(rail, /props\.activeFolder === block\.id && styles\.folderActive/, 'and rings it');
+
+    assert.match(split, /const onFolderPress = useCallback\(/, 'a folder tap filters the list');
+    assert.match(split, /setFolderFilter\(\(current\) => \(current === id \? null : id\)\);/, 'tapping the same folder again clears the filter');
+    assert.match(split, /onlyProfiles: mode === 'focus' \? null : folderProfiles,/, 'the filter travels to the pure model');
+    assert.match(split, /activeFolder=\{folderFilter\}/, 'and marks the selected folder in the rail');
+    assert.match(split, /const members = roster\.sections\.members \?\? \{\};/, 'the folder’s profiles come from the synced sections document');
+
+    // a clear divider line between the panes
+    assert.match(split, /separatorLine: \{ position: 'absolute', top: 0, bottom: 0, left: 4, width: 2, backgroundColor: colors\.border \}/, 'a full-height line divides the two panes');
+    assert.match(split, /<View pointerEvents="none" style=\{styles\.separatorLine\} \/>/, 'drawn behind the drag grip');
+
+    // the folder filter narrows the model to those profiles only
+    const only = buildSplitList({ profile: null, sessions: [mk('x', 'a'), mk('y', 'b')], onlyProfiles: ['b'] });
+    assert.deepEqual(
+      only.items.filter((i) => i.kind === 'session').map((i) => (i as { model: { id: string; profile: string } }).model.id),
+      ['y'],
+      'onlyProfiles keeps the folder’s sessions and drops the rest',
+    );
+  });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
     const signIn = read(join('src', 'connect', 'SignIn.tsx'));

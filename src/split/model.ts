@@ -19,6 +19,7 @@
  */
 
 import { rowIdentities } from '../logic/identity';
+import { isUnread, isWaiting } from '../logic/lights';
 import type { ColourModel, FeedSession, SessionRowModel } from '../logic/rosterFeed';
 import { conversations, sessionIdentity, sessionRowModels } from '../logic/rosterFeed';
 import type { RosterFilters } from '../logic/rosterFilters';
@@ -29,8 +30,13 @@ import { sessionSortModeFor, sortSessions } from '../logic/sessionSort';
 
 export type FocusRef = { profile: string; sessionId: string };
 
+export type SplitBucket = 'unread' | 'running' | 'read';
+
 export type SplitItem =
-  /** One group BOX: its heading and (unless collapsed) its session rows, painted as one unit. */
+  /** A bucket divider — Unread or Read; Running is the pinned dock, not an item. */
+  | { kind: 'header'; key: string; bucket: 'unread' | 'read'; count: number }
+  /** One group BOX: its heading and (unless collapsed) its rows, cut into bucket sub-sections —
+   *  the desktop pane's rule ("inside a group there can be buckets of read, unread, running"). */
   | {
       kind: 'groupbox';
       key: string;
@@ -40,10 +46,17 @@ export type SplitItem =
       color: string | null;
       count: number;
       collapsed: boolean;
-      /** The rows drawn inside the box (empty when collapsed). */
-      sessions: SessionRowModel[];
+      /** The members drawn inside the box, per bucket (running → unread → read), empty when collapsed. */
+      buckets: { bucket: SplitBucket; sessions: SessionRowModel[] }[];
     }
   | { kind: 'session'; key: string; model: SessionRowModel };
+
+export type SplitList = {
+  /** The scrolling part: the Unread bucket, then the Read bucket (each a header + content). */
+  items: SplitItem[];
+  /** The Running bucket: pinned at the BOTTOM of the pane, drawn bottom-up with spinners. */
+  running: SessionRowModel[];
+};
 
 const profileOf = (session: FeedSession): string => String(session.profile ?? 'default');
 
@@ -59,11 +72,20 @@ function dedupe(sessions: FeedSession[]): FeedSession[] {
   return out;
 }
 
+/** Which bucket a session belongs to (the Perso rule: waiting beats running, running beats read). */
+function bucketOf(session: FeedSession, live?: ReadonlySet<string> | null): SplitBucket {
+  if (isWaiting(session, live) || isUnread(session)) return 'unread';
+  if ((session as { is_active?: boolean | null }).is_active) return 'running';
+  return 'read';
+}
+
 export function buildSplitList(input: {
   /** The rail's selection; null = All. Ignored when `focus` is given. */
   profile: string | null;
   /** All-mode profile order (the roster's contacts); profiles missing here come after, in feed order. */
   profileOrder?: readonly string[];
+  /** A selected rail FOLDER: only these profiles' sessions (undefined/null = no folder filter). */
+  onlyProfiles?: readonly string[] | null;
   sessions: FeedSession[];
   filters?: RosterFilters | null;
   colours?: ColourModel | null;
@@ -75,7 +97,7 @@ export function buildSplitList(input: {
   live?: ReadonlySet<string> | null;
   query?: string;
   now?: number;
-}): SplitItem[] {
+}): SplitList {
   const now = input.now ?? Date.now();
   const q = (input.query ?? '').trim().toLowerCase();
   const all = dedupe(input.sessions ?? []);
@@ -92,7 +114,7 @@ export function buildSplitList(input: {
     list = list.filter((session) => session.hidden !== true);
   }
 
-  const modelsFor = (sessions: FeedSession[], profile?: string): SessionRowModel[] => {
+  const modelsFor = (sessions: FeedSession[]): SessionRowModel[] => {
     const hits = sessions.map((session) => ({
       profile: profileOf(session),
       sessionId: session.id,
@@ -108,14 +130,18 @@ export function buildSplitList(input: {
 
   // ── focus: one flat stream, newest activity first ──────────────────────────
   if (input.focus) {
-    return modelsFor(list).map((model) => ({
-      kind: 'session' as const,
-      key: `session:${model.profile}:${model.id}`,
-      model,
-    }));
+    return {
+      items: modelsFor(list).map((model) => ({
+        kind: 'session' as const,
+        key: `session:${model.profile}:${model.id}`,
+        model,
+      })),
+      running: [],
+    };
   }
 
-  // ── main: per-profile group boxes from session-groups-v1, then loose sessions ──
+  // ── the profile order (All: roster order, then whatever the feed/groups mention) ──
+  const folder = input.onlyProfiles ? new Set(input.onlyProfiles) : null;
   const present: string[] = [];
   for (const session of list) {
     const p = profileOf(session);
@@ -124,55 +150,88 @@ export function buildSplitList(input: {
   const order: string[] = [];
   const add = (name: string | null | undefined) => {
     const n = String(name ?? '');
-    if (n && !order.includes(n)) order.push(n);
+    if (n && !order.includes(n) && (!folder || folder.has(n))) order.push(n);
   };
   if (input.profile !== null) {
     add(input.profile);
   } else {
     for (const name of input.profileOrder ?? []) add(name);
     for (const name of present) add(name);
-    // 0.35.0 — a profile that holds groups but no session in hand still draws those groups; its
-    // profile name may exist nowhere else (0.34.0 showed groups only for profiles with sessions).
     for (const name of Object.keys(input.sessionGroups ?? {})) add(name);
+    for (const name of folder ?? []) add(name);
   }
   const allowed = input.profile === null && input.filters && input.filters.profiles.length
     ? new Set(input.filters.profiles)
     : null;
 
-  const out: SplitItem[] = [];
+  const items: SplitItem[] = [];
+  const loose: Record<'unread' | 'read', SessionRowModel[]> = { unread: [], read: [] };
+  const runningSessions: FeedSession[] = [];
+
+  // The desktop pane's own order (plugin.js `bucketSessions`): a box is drawn ONCE, whole, with its
+  // members sub-divided into running → unread → read; only the UNGROUPED sessions fall under the
+  // list-level Unread / Read headers, and Running is the pinned dock at the bottom.
   for (const profile of order) {
     if (allowed && !allowed.has(profile)) continue;
     let mine = list.filter((session) => profileOf(session) === profile);
+    if (input.profile === null && !mine.length) {
+      // A profile with groups but no session in hand still paints its boxes (0 members).
+      const state = input.sessionGroups?.[profile];
+      if (!state || !state.groups.length) continue;
+    }
     const mode = sessionSortModeFor(input.sessionSort ?? undefined, profile);
     mine = sortSessions(mine, mode, input.sessionOrder?.[profile]);
-    const models = modelsFor(mine, profile);
+    const models = modelsFor(mine);
     const byId = new Map(models.map((model) => [model.id, model]));
+    const sessionById = new Map(mine.map((session) => [session.id, session]));
     const blocks = sessionGroupBlocks(models, input.sessionGroups ?? undefined, profile);
     for (const block of blocks) {
       if (block.group) {
         const drawn = block.sessionIds
           .map((id) => byId.get(id))
           .filter((model): model is SessionRowModel => Boolean(model));
-        out.push({
+        const buckets = (['running', 'unread', 'read'] as const)
+          .map((bucket) => ({
+            bucket,
+            sessions: drawn.filter((model) => {
+              const session = sessionById.get(model.id);
+              return session ? bucketOf(session, input.live) === bucket : false;
+            }),
+          }))
+          .filter((group) => group.sessions.length);
+        items.push({
           kind: 'groupbox',
           key: `group:${profile}:${block.id}`,
           profile,
           id: block.id,
           name: block.name,
           color: block.group.color ?? null,
-          // Count what the box can draw; a group whose members are all outside the loaded window
-          // still paints (count 0) — a synced folder that renders nothing looks unsynced.
           count: drawn.length,
           collapsed: block.collapsed,
-          sessions: block.collapsed ? [] : drawn,
+          buckets: block.collapsed ? [] : buckets,
         });
       } else {
         for (const id of block.sessionIds) {
           const model = byId.get(id);
-          if (model) out.push({ kind: 'session', key: `session:${model.profile}:${model.id}`, model });
+          if (!model) continue;
+          const session = sessionById.get(model.id);
+          const bucket = session ? bucketOf(session, input.live) : 'read';
+          if (bucket === 'running') runningSessions.push(session!);
+          else if (bucket === 'unread') loose.unread.push(model);
+          else loose.read.push(model);
         }
       }
     }
   }
-  return out;
+
+  for (const bucket of ['unread', 'read'] as const) {
+    const rows = loose[bucket];
+    if (!rows.length) continue;
+    items.push({ kind: 'header', key: `header:${bucket}`, bucket, count: rows.length });
+    for (const model of rows) {
+      items.push({ kind: 'session', key: `session:${bucket}:${model.profile}:${model.id}`, model });
+    }
+  }
+
+  return { items, running: modelsFor(runningSessions) };
 }
