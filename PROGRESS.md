@@ -4818,3 +4818,18 @@ after docker prune). Docker build dir left root-owned → `sudo chown -R` run af
 `ship-apk.sh` therefore copied the APK to the HTTP share and printed the tap-link
 `http://100.106.51.4:8099/personae-0.27.0.apk` (verified HTTP 200, full size). **Install pending a tap**
 — after it lands: check `dumpsys package com.personae.mobile` for vc47 / 0.27.0.
+
+**Installed 2027-01-01 13:27 UTC** — wireless debugging was back on, so 0.27.0 was pushed over adb
+(`install -r`, 0.26.1 → 0.27.0 in place). Verified on device: `versionCode=47 versionName=0.27.0`
+(dumpsys), process runs, zero `FATAL EXCEPTION` in logcat. The tap-link is no longer needed.
+
+## 0.29.0 T2 — iPad split + iOS lane (2027-01-01)
+
+- Split shell + Settings sign-in card committed `6db814d` (suite 494/494, not a release).
+- iOS lane: ios-builder v0.11.0; `.github/workflows/ios-build.yml` + `builder.json` (Release, com.personae.mobile,
+  scheme Personae). Unsigned CI build via `gh workflow run` (run 53164420457) → `dist/personae-0.28.0-split-unsigned.ipa`.
+  Verified in the IPA: bundle com.personae.mobile, 0.28.0, UIDeviceFamily 1+2, min iOS 16.4, `main.jsbundle`
+  (Release) contains the split strings, no embedded profile (unsigned).
+- `npm ci` ERESOLVE fix: react-dom pinned 19.2.3 (Expo SDK 57's own pair) — lock updated.
+- IPA copied to HQ Windows `C:\Users\ny200\Downloads\personae-0.28.0-split-unsigned.ipa`; Sideloadly (already
+  installed there, with iTunes) install pending Pedro's Apple ID sign-in.
