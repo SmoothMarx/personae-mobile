@@ -1,0 +1,25 @@
+{
+  "project": "personae-mobile",
+  "platform": "ios",
+  "github": {
+    "owner": "SmoothMarx",
+    "repo": "personae-mobile"
+  },
+  "provider": "github",
+  "codemagic": {},
+  "bitrise": {},
+  "ios": {
+    "path": "ios",
+    "configuration": "Release",
+    "bundleId": "com.personae.mobile",
+    "scheme": "Personae"
+  },
+  "flutter": {
+    "watch": {}
+  },
+  "reactNative": {
+    "expo": true
+  },
+  "kmp": {},
+  "mobai": {}
+}
