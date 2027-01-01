@@ -19,17 +19,23 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '../Avatar';
 import { t } from '../i18n';
 import { dotColorKey } from '../logic/lights';
 import type { RailEntry } from './rail';
-import { useTextScale } from '../SettingsContext';
+import { railBlocks, type RailBlock } from './rail';
 import { colors, space } from '../theme';
+import { useTextScale } from '../SettingsContext';
 import { scalePx, type TextScaleStep } from '../textScale';
 
 const DISC = 38;
+
+/** The rail's footprint (0.33.0): the split sizes its top bar over rail + list from this. */
+export function railWidthFor(scale: TextScaleStep): number {
+  return scalePx(scale, DISC) + space.md;
+}
 const BEAD_SIZE = 10;
 
 /** The bead's colour per dot key; the theme owns the palette, this file owns the mapping. */
@@ -42,12 +48,57 @@ const BEAD_COLOUR: Record<'amber' | 'green' | 'grey', string> = {
 export function PersoRail(props: {
   entries: RailEntry[];
   onSelect: (profile: string | null) => void;
+  /**
+   * 0.33.0 — the rail's profile FOLDERS (`sections-v1`), as the desktop pane draws them: All, then
+   * one folder per section, then the ungrouped profiles. Absent (the phone's Perso view, the drawer)
+   * the rail stays the flat All + discs it always was.
+   */
+  sections?: {
+    sections?: { id: string; name: string }[];
+    members?: Record<string, string>;
+    collapsed?: string[];
+  } | null;
+  /** A folder tap folds/unfolds it (the caller writes the synced sections document). */
+  onToggleFolder?: (id: string) => void;
 }): React.ReactElement {
   // The rail follows the text-size step like every other sheet: the monogram inside a disc scales,
   // so a disc frozen at 38 px would clip its own initial at the larger steps.
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
   const disc = scalePx(scale, DISC);
+  const blocks: RailBlock[] = useMemo(
+    () => railBlocks({ entries: props.entries, sections: props.sections ?? null }),
+    [props.entries, props.sections],
+  );
+
+  const renderDisc = (key: string, entry: RailEntry) => {
+    const a11y = entry.profile === null
+      ? t.perso.railAllLabel
+      : t.perso.railProfileLabel(entry.label, entry.rollup.count);
+    return (
+      <Pressable
+        key={key}
+        onPress={() => props.onSelect(entry.profile)}
+        accessibilityRole="button"
+        accessibilityLabel={a11y}
+        accessibilityState={{ selected: entry.active }}
+        hitSlop={4}
+        style={({ pressed }) => [styles.item, entry.active && styles.itemActive, pressed && styles.pressed]}
+      >
+        <View style={[styles.disc, entry.active && styles.discActive]}>
+          {entry.profile === null ? (
+            <View style={[styles.allDisc, entry.active && styles.allDiscActive]}>
+              <Ionicons name="albums-outline" size={18} color={entry.active ? colors.accentText : colors.text} />
+            </View>
+          ) : (
+            <Avatar name={entry.profile} label={entry.label} source={entry.avatarUrl} size={disc} />
+          )}
+        </View>
+        <View style={[styles.bead, { backgroundColor: BEAD_COLOUR[dotColorKey(entry.rollup.state)] }]} />
+      </Pressable>
+    );
+  };
+
   return (
     <View style={styles.rail}>
       <ScrollView
@@ -56,31 +107,29 @@ export function PersoRail(props: {
         // A rail is short by nature; when it is not, it scrolls on its own and never pushes the list.
         bounces={false}
       >
-        {props.entries.map((entry) => {
-          const a11y = entry.profile === null
-            ? t.perso.railAllLabel
-            : t.perso.railProfileLabel(entry.label, entry.rollup.count);
+        {blocks.map((block) => {
+          if (block.kind === 'entry') return renderDisc(block.key, block.entry);
           return (
-            <Pressable
-              key={entry.profile ?? '__all'}
-              onPress={() => props.onSelect(entry.profile)}
-              accessibilityRole="button"
-              accessibilityLabel={a11y}
-              accessibilityState={{ selected: entry.active }}
-              hitSlop={4}
-              style={({ pressed }) => [styles.item, entry.active && styles.itemActive, pressed && styles.pressed]}
-            >
-              <View style={[styles.disc, entry.active && styles.discActive]}>
-                {entry.profile === null ? (
-                  <View style={[styles.allDisc, entry.active && styles.allDiscActive]}>
-                    <Ionicons name="albums-outline" size={18} color={entry.active ? colors.accentText : colors.text} />
+            <React.Fragment key={block.key}>
+              <Pressable
+                onPress={() => props.onToggleFolder?.(block.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`${block.name} (${block.count})`}
+                accessibilityState={{ expanded: !block.collapsed }}
+                hitSlop={4}
+                style={({ pressed }) => [styles.item, pressed && styles.pressed]}
+              >
+                <View style={[styles.disc, styles.folderDisc]}>
+                  <Ionicons name={block.collapsed ? 'folder-outline' : 'folder-open-outline'} size={18} color={colors.muted} />
+                </View>
+                {block.count > 0 ? (
+                  <View style={styles.folderBadge}>
+                    <Text style={styles.folderBadgeText}>{block.count}</Text>
                   </View>
-                ) : (
-                  <Avatar name={entry.profile} label={entry.label} source={entry.avatarUrl} size={disc} />
-                )}
-              </View>
-              <View style={[styles.bead, { backgroundColor: BEAD_COLOUR[dotColorKey(entry.rollup.state)] }]} />
-            </Pressable>
+                ) : null}
+              </Pressable>
+              {block.entries.map((entry) => renderDisc(`child:${block.id}:${String(entry.profile)}`, entry))}
+            </React.Fragment>
           );
         })}
       </ScrollView>
@@ -93,7 +142,7 @@ const makeStyles = (scale: TextScaleStep) => {
   const bead = scalePx(scale, BEAD_SIZE);
   return StyleSheet.create({
     rail: {
-      width: disc + space.md,
+      width: railWidthFor(scale),
       borderRightWidth: StyleSheet.hairlineWidth,
       borderRightColor: colors.border,
       backgroundColor: colors.bg,
@@ -133,5 +182,25 @@ const makeStyles = (scale: TextScaleStep) => {
       borderWidth: 2,
       borderColor: colors.bg,
     },
+    folderDisc: {
+      backgroundColor: colors.panel,
+      borderColor: colors.border,
+      borderWidth: 1,
+    },
+    folderBadge: {
+      position: 'absolute',
+      right: 0,
+      bottom: 0,
+      minWidth: 16,
+      height: 16,
+      paddingHorizontal: 3,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.panelAlt,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    folderBadgeText: { color: colors.muted, fontSize: scalePx(scale, 10), fontWeight: '700' },
     });
 };

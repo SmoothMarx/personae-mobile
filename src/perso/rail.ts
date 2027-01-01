@@ -124,3 +124,57 @@ export function filterSessions(sessions: FeedSession[], active: string | null): 
   if (!active) return sessions;
   return sessions.filter((session) => String(session.profile ?? 'default') === active);
 }
+
+
+/**
+ * 0.33.0 — the rail's FOLDERS, the same shape the desktop pane's rail draws: All, then one folder
+ * bubble per section (from `sections-v1`: name, members, collapsed), then the profiles that are in
+ * no section. A collapsed folder contributes its bubble and no discs; a member whose section id no
+ * longer exists falls back to the ungrouped tail rather than vanishing.
+ *
+ * The desk's own builder is `railBlocks` in the plugin (`desktop/plugin.js`): sections first in the
+ * model's order, then ungrouped — this is that ordering without a pointer's drag handle.
+ */
+export type RailBlock =
+  | { kind: 'entry'; key: string; entry: RailEntry }
+  | { kind: 'group'; key: string; id: string; name: string; collapsed: boolean; count: number; entries: RailEntry[] };
+
+export function railBlocks(input: {
+  entries: RailEntry[];
+  sections?: {
+    sections?: { id: string; name: string }[];
+    members?: Record<string, string>;
+    collapsed?: string[];
+  } | null;
+}): RailBlock[] {
+  const [all, ...discs] = input.entries ?? [];
+  const out: RailBlock[] = [];
+  if (all) out.push({ kind: 'entry', key: 'entry:__all', entry: all });
+  const model = input.sections;
+  const sections = model?.sections ?? [];
+  if (!sections.length) {
+    for (const entry of discs) out.push({ kind: 'entry', key: `entry:${String(entry.profile)}`, entry });
+    return out;
+  }
+  const members = model?.members ?? {};
+  const collapsed = new Set(model?.collapsed ?? []);
+  const claimed = new Set<string>();
+  for (const section of sections) {
+    const mine = discs.filter((entry) => entry.profile !== null && members[String(entry.profile)] === section.id);
+    for (const entry of mine) claimed.add(String(entry.profile));
+    const folded = collapsed.has(section.id);
+    out.push({
+      kind: 'group',
+      key: `group:${section.id}`,
+      id: section.id,
+      name: section.name,
+      collapsed: folded,
+      count: mine.length,
+      entries: folded ? [] : mine,
+    });
+  }
+  for (const entry of discs) {
+    if (!claimed.has(String(entry.profile))) out.push({ kind: 'entry', key: `entry:${String(entry.profile)}`, entry });
+  }
+  return out;
+}

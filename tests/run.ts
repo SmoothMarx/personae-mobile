@@ -282,7 +282,7 @@ import {
 // 0.23.0 — Perso: the flat list's own model. Order, buckets and the page are pure, so they are
 // asserted here rather than by eye on a phone.
 import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
-import { filterSessions, parseActive, railEntries, railOrder } from '../src/perso/rail';
+import { filterSessions, parseActive, railBlocks, railEntries, railOrder } from '../src/perso/rail';
 import type { FeedSession } from '../src/logic/rosterFeed';
 import { CHAT_MIN_WIDTH, FOCUS_STRIP_WIDTH, LEFT_MIN_WIDTH, SPLIT_MIN_WIDTH, clampLeftWidth, defaultLeftWidth, isSplitWidth, retractTitle } from '../src/split/layout';
 import { buildSplitList } from '../src/split/model';
@@ -14055,7 +14055,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.equal(isSplitWidth(Number.NaN), false, 'a NaN measurement must not open the split');
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
-    assert.match(split, /<PersoRail entries=\{rail\} onSelect=\{onDisc\} \/>/, "the rail is Perso's own");
+    assert.match(split, /<PersoRail[\s\S]{0,80}entries=\{rail\}\s+onSelect=\{onDisc\}/, "the rail is Perso's own");
     assert.match(
       split,
       /<ThreadScreen[\s\S]{0,220}embedded[\s\S]{0,220}sessionId=\{selected\.id\}/,
@@ -14257,6 +14257,74 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       2,
       'the same session from the recents feed and the profile page appears once',
     );
+  });
+
+  test('0.33.0: the rail carries the profile folders (sections-v1), as the desktop pane does', () => {
+    const entries = railEntries({
+      profiles: [
+        { name: 'a', label: 'A' },
+        { name: 'b', label: 'B' },
+        { name: 'c', label: 'C' },
+      ],
+      sessions: [],
+      avatarUrls: {},
+      active: null,
+      allLabel: 'All',
+    });
+
+    const flat = railBlocks({ entries });
+    assert.deepEqual(flat.map((b) => b.kind), ['entry', 'entry', 'entry', 'entry'], 'no sections → the flat rail');
+    assert.equal((flat[0] as { entry: { profile: string | null } }).entry.profile, null, 'All stays first');
+
+    const model = { sections: [{ id: 's1', name: 'Work' }], members: { a: 's1' }, collapsed: [] };
+    const blocks = railBlocks({ entries, sections: model });
+    assert.deepEqual(
+      blocks.map((b) => (b.kind === 'group' ? `group:${b.name}:${b.count}` : `entry:${String((b as { entry: { profile: string | null } }).entry.profile)}`)),
+      ['entry:null', 'group:Work:1', 'entry:b', 'entry:c'],
+      'All, then one folder per section holding its members, then the ungrouped profiles',
+    );
+    const folder = blocks[1] as { entries: { profile: string | null }[] };
+    assert.deepEqual(folder.entries.map((e) => e.profile), ['a']);
+
+    const folded = railBlocks({ entries, sections: { ...model, collapsed: ['s1'] } });
+    const closed = folded[1] as { kind: string; collapsed: boolean; entries: unknown[] };
+    assert.equal(closed.kind, 'group');
+    assert.equal(closed.collapsed, true, 'a collapsed section draws its bubble');
+    assert.equal(closed.entries.length, 0, 'and none of its discs');
+    assert.equal(folded.length, 4, 'its members are not re-emitted in the ungrouped tail');
+
+    const ghost = railBlocks({ entries, sections: { sections: [{ id: 's1', name: 'Work' }], members: { a: 's1', b: 'gone' }, collapsed: [] } });
+    assert.ok(
+      ghost.some((b) => b.kind === 'entry' && (b as { entry: { profile: string | null } }).entry.profile === 'b'),
+      'a member of a deleted section falls back to the ungrouped tail',
+    );
+
+    const rail = read(join('src', 'perso', 'PersoRail.tsx'));
+    assert.match(rail, /railBlocks\(\{ entries: props\.entries, sections: props\.sections \?\? null \}\)/, 'the rail paints railBlocks');
+    assert.match(rail, /onPress=\{\(\) => props\.onToggleFolder\?\.\(block\.id\)\}/, 'a folder tap toggles its section');
+    assert.match(rail, /folder-outline/, 'a closed folder shows its outline icon');
+    assert.match(rail, /folder-open-outline/, 'and an open one the open icon');
+    assert.match(rail, /export function railWidthFor\(/, 'the rail exports its footprint');
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /sections=\{roster\.sections\}/, 'the split hands the shared sections model to the rail');
+    assert.match(split, /onToggleFolder=\{\(id\) => roster\.sectionActions\.toggle\(id\)\}/, 'the toggle goes through the roster action that writes sections-v1');
+  });
+
+  test('0.33.0: the top bar spans the whole left box — rail included', () => {
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /import \{ PersoRail, railWidthFor \} from '\.\.\/perso\/PersoRail'/, 'the box is sized from the rail footprint');
+    assert.match(split, /const railW = railWidthFor\(scale\);/, 'rail width read once');
+    assert.match(
+      split,
+      /const leftBoxWidth = \(mode === 'main' \? railW : 0\) \+ \(showList \? \(stripMode \? FOCUS_STRIP_WIDTH : paneWidth\) : 0\);/,
+      'the left box = rail + pane (strip width when mini)',
+    );
+    const box = split.slice(split.indexOf('styles.leftBox, { width: leftBoxWidth }'));
+    assert.match(box, /\{showToolbar \? toolbar : null\}/, 'the toolbar is drawn ABOVE the row holding rail and list');
+    assert.ok(box.indexOf('{showToolbar ? toolbar : null}') < box.indexOf('<View style={styles.leftRow}>'), 'before the rail/list row');
+    const listPane = split.slice(split.indexOf('const listColumn = showList ? ('));
+    assert.ok(!/\{toolbar\}/.test(listPane), 'the list pane no longer carries its own copy of the toolbar');
   });
 
 

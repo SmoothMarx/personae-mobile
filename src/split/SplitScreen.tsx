@@ -45,7 +45,7 @@ import { t, useLanguage } from '../i18n';
 import type { FeedSession, SessionRowModel } from '../logic/rosterFeed';
 import type { RailEntry } from '../perso/rail';
 import { parseActive, railEntries, railOrder } from '../perso/rail';
-import { PersoRail } from '../perso/PersoRail';
+import { PersoRail, railWidthFor } from '../perso/PersoRail';
 import { useRoster } from '../roster/useRoster';
 import { useSettings, useTextScale } from '../SettingsContext';
 import { storeGet, storeSet } from '../storage';
@@ -469,7 +469,6 @@ export function SplitScreen() {
       </View>
     ) : (
       <View style={[styles.listPane, { width: paneWidth }]}>
-        {toolbar}
         {searchOpen ? (
           <TextInput
             value={query}
@@ -520,27 +519,44 @@ export function SplitScreen() {
     )
   ) : null;
 
+  const showToolbar = mode === 'main' ? !listCollapsed : focusView === 'expanded';
+  const railW = railWidthFor(scale);
+  const leftBoxWidth = (mode === 'main' ? railW : 0) + (showList ? (stripMode ? FOCUS_STRIP_WIDTH : paneWidth) : 0);
+  const railEl = (
+    <PersoRail
+      entries={rail}
+      onSelect={onDisc}
+      sections={roster.sections}
+      onToggleFolder={(id) => roster.sectionActions.toggle(id)}
+    />
+  );
+
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      {mode === 'main' ? (
-        listCollapsedNow ? (
-          <Pressable
-            onPress={() => setListCollapsed(false)}
-            accessibilityRole="button"
-            accessibilityLabel={t.split.expandList}
-            style={styles.railColumn}
-          >
-            <PersoRail entries={rail} onSelect={onDisc} />
-          </Pressable>
-        ) : (
-          <View style={styles.railColumn}>
-            <PersoRail entries={rail} onSelect={onDisc} />
+      {leftBoxWidth > 0 ? (
+        <View style={[styles.leftBox, { width: leftBoxWidth }]}>
+          {showToolbar ? toolbar : null}
+          <View style={styles.leftRow}>
+            {mode === 'main' ? (
+              listCollapsedNow ? (
+                <Pressable
+                  onPress={() => setListCollapsed(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.split.expandList}
+                  style={styles.railColumn}
+                >
+                  {railEl}
+                </Pressable>
+              ) : (
+                <View style={styles.railColumn}>{railEl}</View>
+              )
+            ) : null}
+            {listColumn}
           </View>
-        )
+        </View>
       ) : null}
 
-      {listColumn}
-      {listColumn ? (
+      {showList && !stripMode ? (
         <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t.split.resizePane} style={styles.separator}>
           <View style={styles.separatorGrip} />
         </View>
@@ -601,6 +617,8 @@ export function SplitScreen() {
 const makeStyles = (scale: TextScaleStep) => {
   return StyleSheet.create({
     screen: { flex: 1, flexDirection: 'row', backgroundColor: colors.bg },
+    leftBox: { flexDirection: 'column' },
+    leftRow: { flex: 1, flexDirection: 'row', minHeight: 0 },
     railColumn: { flexDirection: 'row', alignItems: 'stretch' },
     listPane: { minWidth: 0 },
     chatPane: { flex: 1, minWidth: 0, position: 'relative' },
