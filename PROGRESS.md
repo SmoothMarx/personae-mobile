@@ -4908,3 +4908,17 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
 - All view: profiles holding groups now get their 500-row page fetched (+ the selected profile), so
   boxes in All have their members instead of count 0.
 - Suite 504/504. CI 53201403831 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
+
+## 0.36.0 — hamburger slots, trimmed focus bar, mini dots, Activity 404, quiet poll (2027-01-01)
+
+- Main collapsed: the hamburger sits at the top-left of the rail column (the slot the toolbar's
+  hamburger occupies when expanded) and still expands. Focus: search/activity/settings gone from
+  the toolbar (hamburger + Target only); hidden focus shows a top-left hamburger instead of the
+  mid-screen edge arrow, and expands the list.
+- Mini strip: rows carry a status dot (spinner in the Running dock), items are bucketed Unread →
+  Read with small headers and Running is the dock at the bottom. The focus model is bucketed too.
+- Activity 404: rows were opened by their stored (possibly ancestor) id and cron runs leaked in.
+  Activity now gets conversations only and opens resolved_id (the live continuation).
+- Running staleness: the roster had no live channel for other sessions' turns. `quietRefresh`
+  (no spinner) + a 5 s poll while the app is active now moves a finished turn out of Running.
+- Suite 505/505. CI 53204973192 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
