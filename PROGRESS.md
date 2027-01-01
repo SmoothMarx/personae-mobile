@@ -4895,3 +4895,16 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
 - Missing groups: the list now walks every profile that holds groups, even with no sessions in hand
   (before, only profiles present in the loaded list got their groups).
 - Suite 504/504. CI 53193980328 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
+
+## 0.35.0–0.35.1 — buckets, docked Running, folder filter, divider (2027-01-01)
+
+- Rail folders: LayoutAnimation on open/close; status dot moved to the TOP-RIGHT of the folder face;
+  a folder tap also filters the list to that section's profiles (onlyProfiles in the model; the
+  selected folder gets an accent ring; All/a disc clears the filter).
+- Divider: a full-height 2px line between the panes behind the drag grip.
+- Buckets like the desktop pane: a group BOX holds sub-buckets (running → unread → read); ungrouped
+  sessions fall under list-level Unread/Read headers; the Running bucket is a pinned dock at the
+  BOTTOM with ActivityIndicator in the header and in place of each row's dot, rows stacked upward.
+- All view: profiles holding groups now get their 500-row page fetched (+ the selected profile), so
+  boxes in All have their members instead of count 0.
+- Suite 504/504. CI 53201403831 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
