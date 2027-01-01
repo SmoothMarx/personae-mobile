@@ -278,6 +278,11 @@ const en = {
     signInTitle: 'Sign in to your backend',
     signInBody: 'Sign in to your Hermes gateway to load profiles and sessions here.',
     signIn: 'Sign in',
+    // 0.30.0 — the pane's gestures: hamburger, divider drag, focus retract.
+    collapseList: 'Collapse the session list',
+    expandList: 'Show the session list',
+    resizePane: 'Resize the list',
+    retractList: 'Shrink the session list',
   },
 
   /**
@@ -968,6 +973,11 @@ const en = {
     failNetwork: 'Could not reach the dashboard to finish pairing.',
     failServer: (status: number) => `The dashboard refused the pairing (HTTP ${status}).`,
     badLink: 'That is not a Personae pairing link.',
+    // 0.30.0 — the one-screen sign-in (src/connect/SignIn.tsx).
+    signInAddress: 'Gateway address',
+    signInButton: 'Sign in',
+    signInBusy: 'Waiting for the dashboard sign-in…',
+    signInDone: 'Signed in',
     scanTitle: 'Point the camera at the QR code on the dashboard’s /pair page',
     cameraDenied: 'Camera permission is needed to scan the QR code.',
     grantCamera: 'Allow camera',
@@ -1471,6 +1481,10 @@ const pt: PtStrings = {
     signInTitle: 'Inicia sessão no teu backend',
     signInBody: 'Inicia sessão no teu gateway Hermes para carregar perfis e conversas aqui.',
     signIn: 'Iniciar sessão',
+    collapseList: 'Fechar a lista de conversas',
+    expandList: 'Mostrar a lista de conversas',
+    resizePane: 'Redimensionar a lista',
+    retractList: 'Encolher a lista de conversas',
   },
 
   /**
@@ -2027,6 +2041,10 @@ const pt: PtStrings = {
     failNetwork: 'Não foi possível chegar ao dashboard para concluir o emparelhamento.',
     failServer: (status: number) => `O dashboard recusou o emparelhamento (HTTP ${status}).`,
     badLink: 'Isso não é uma ligação de emparelhamento da Personae.',
+    signInAddress: 'Endereço do gateway',
+    signInButton: 'Iniciar sessão',
+    signInBusy: 'À espera do início de sessão no dashboard…',
+    signInDone: 'Sessão iniciada',
     scanTitle: 'Aponta a câmara para o código QR na página /pair do dashboard',
     cameraDenied: 'É preciso autorização para a câmara para ler o código QR.',
     grantCamera: 'Autorizar câmara',

@@ -1808,17 +1808,8 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
               {subtitleOf(liveInfo.model, liveInfo.effort)}
             </Text>
           </Pressable>
-          <Pressable
-            onPress={() => void startApropos()}
-            accessibilityRole="button"
-            accessibilityLabel={t.thread.apropos}
-            accessibilityState={{ busy: aproposBusy }}
-            disabled={aproposBusy}
-            hitSlop={8}
-            style={{ paddingHorizontal: space.sm, opacity: aproposBusy ? 0.4 : 1 }}
-          >
-            <Text style={styles.aproposMark}>◆</Text>
-          </Pressable>
+          {/* 0.30.0 — no Apropos glyph in the iPad pane header (Pedro: "remove the apropos button on
+              the top right"). The phone route's header keeps its own. */}
         </View>
       ) : (
       <Stack.Screen

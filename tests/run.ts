@@ -283,7 +283,8 @@ import {
 import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
 import { filterSessions, parseActive, railEntries, railOrder } from '../src/perso/rail';
 import type { FeedSession } from '../src/logic/rosterFeed';
-import { isSplitWidth, SPLIT_MIN_WIDTH } from '../src/split/layout';
+import { CHAT_MIN_WIDTH, FOCUS_STRIP_WIDTH, LEFT_MIN_WIDTH, SPLIT_MIN_WIDTH, clampLeftWidth, defaultLeftWidth, isSplitWidth, retractTitle } from '../src/split/layout';
+import { buildSplitList } from '../src/split/model';
 import {
   EMPTY_PREFS,
   SWATCHES,
@@ -11924,6 +11925,8 @@ async function main(): Promise<void> {
       ['src/thread/ThreadScreen.tsx', 2],
       // 0.29.0 — the iPad split builds its sheet from the step like every other screen.
       ['src/split/SplitScreen.tsx', 1],
+      // 0.30.0 — the one-screen sign-in builds its sheet from the step too.
+      ['src/connect/SignIn.tsx', 1],
       ['app/index.tsx', 1],
       ['app/settings.tsx', 3],
       // 0.23.0 — Perso's row sheet and its screen. Same rule: a size literal here would be a row that
@@ -13991,26 +13994,24 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.equal(isSplitWidth(Number.NaN), false, 'a NaN measurement must not open the split');
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
-    assert.match(split, /<PersoRail entries=\{rail\} onSelect=\{selectProfile\} \/>/, "the rail is Perso's own");
-    assert.match(split, /<PersoRow/, 'and the rows are PersoRow');
+    assert.match(split, /<PersoRail entries=\{rail\} onSelect=\{onDisc\} \/>/, "the rail is Perso's own");
     assert.match(
       split,
       /<ThreadScreen[\s\S]{0,220}embedded[\s\S]{0,220}sessionId=\{selected\.id\}/,
       "the chat pane is the thread route's own screen, embedded",
     );
-    assert.match(
-      split,
-      /setSelected\(\{ id: row\.openId, profile: row\.profile, title: row\.title \}\)/,
-      'a row selects the live continuation (resolved_id), never the ancestor id',
-    );
+    assert.match(split, /const openRow = useCallback\(\(model: SessionRowModel\) => \{\s*setSelected\(\{ id: model\.openId \|\| model\.id/, 'a row selects the live continuation (resolved_id), never the ancestor id');
     assert.ok(!/pathname: '\/thread\/\[id\]'/.test(split), 'selection is not a navigation');
-    assert.match(split, /chatPane: \{ flex: 2/, 'the chat is two thirds of the width');
     assert.match(split, /router\.push\('\/perso'\)/, 'the Perso view switch is on the toolbar');
     assert.ok(!/t\.perso\.openRoster/.test(split), 'and there is no Personae switch: the split IS Personae');
 
     const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
     assert.match(thread, /\{embedded \? \(\s*<View style=\{styles\.paneHeader\}>/, 'the pane draws its own header instead of a stack screen');
     assert.match(thread, /props\.onOpenSession\(\{ id: child\.id/, 'an Apropos child opens in the pane when embedded');
+    // 0.30.0 — Pedro: "remove the apropos button on the top right" (the iPad pane's, not the phone's).
+    const paneHeader = thread.slice(thread.indexOf('<View style={styles.paneHeader}>'), thread.indexOf(') : ('));
+    assert.ok(!/aproposMark/.test(paneHeader), 'the pane header no longer draws the Apropos glyph');
+    assert.match(thread, /accessibilityLabel=\{t\.thread\.apropos\}/, 'the phone route header keeps its own');
 
     const route = read(join('app', 'split.tsx'));
     assert.match(route, /if \(!isSplitWidth\(width\)\) return <Redirect href="\/" \/>/, 'a narrow window leaves the split');
@@ -14019,26 +14020,148 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(index, /const \{ width: windowWidth \} = useWindowDimensions\(\);/, 'measured, not guessed');
   });
 
-  test('0.29.0: the Settings sign-in card lands on the embedded wizard and never navigates away', () => {
+  test('0.30.0: the split list carries every synced document — groups, colours, sort, hidden, focus', () => {
+    const mk = (id: string, profile: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        profile,
+        title: `S ${id}`,
+        preview: `preview ${id}`,
+        source: 'app',
+        last_active: 1_700_000_000,
+        ...extra,
+      }) as unknown as FeedSession;
+    const sessions = [mk('a', 'work'), mk('b', 'work'), mk('c', 'home', { hidden: true })];
+    const groups = {
+      work: {
+        groups: [{ id: 'g1', name: 'Clients', apropos: false, color: 'blue' }],
+        members: { a: 'g1' },
+        order: ['g1'],
+        collapsed: [],
+      },
+    };
+
+    const out = buildSplitList({ profile: 'work', sessions, sessionGroups: groups as never });
+    assert.equal(out[0].kind, 'group', 'the group heading opens the list');
+    assert.equal((out[0] as { name: string }).name, 'Clients');
+    assert.equal((out[0] as { color: string | null }).color, 'blue', 'the colour comes from session-groups-v1');
+    assert.equal((out[0] as { count: number }).count, 1);
+    const ids = out.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : ''));
+    assert.deepEqual(ids, ['a', 'b'], 'grouped member first, then the ungrouped tail');
+
+    const collapsed = buildSplitList({
+      profile: 'work',
+      sessions,
+      sessionGroups: { work: { ...groups.work, collapsed: ['g1'] } } as never,
+    });
+    assert.ok(!collapsed.some((i) => i.kind === 'session' && i.model.id === 'a'), 'a collapsed group hides its sessions');
+    assert.equal(collapsed.filter((i) => i.kind === 'session').length, 1, 'its ungrouped sibling still draws');
+
+    assert.equal(buildSplitList({ profile: 'home', sessions }).length, 0, 'a hidden session is not drawn by default');
+    assert.equal(
+      buildSplitList({ profile: 'home', sessions, filters: { kind: 'all', activity: 'all', profiles: [], hidden: true } }).length,
+      1,
+      'and filters-v1.hidden brings it back',
+    );
+
+    const byName = buildSplitList({ profile: 'work', sessions, sessionSort: { work: 'name' } });
+    assert.deepEqual(
+      byName.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : '')),
+      ['a', 'b'],
+    );
+    const manual = buildSplitList({
+      profile: 'work',
+      sessions,
+      sessionSort: { work: 'manual' },
+      sessionOrder: { work: ['b', 'a'] },
+    });
+    assert.deepEqual(
+      manual.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : '')),
+      ['b', 'a'],
+      'manual order from session-order-v1 wins',
+    );
+
+    const focused = buildSplitList({ profile: 'work', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
+    assert.deepEqual(
+      focused.map((i) => (i.kind === 'session' ? i.model.id : '')).filter(Boolean),
+      ['b'],
+      'focus mode draws only the Focus entries',
+    );
+    const focusedOther = buildSplitList({ profile: 'home', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
+    assert.deepEqual(
+      focusedOther.map((i) => (i.kind === 'session' ? i.model.id : '')).filter(Boolean),
+      ['b'],
+      'focus mode ignores the rail selection (the rail is hidden there)',
+    );
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /buildSplitList\(\{/, 'the screen draws the pure model');
+    assert.match(split, /roster\.prefs\.sessionGroups/, 'groups from the synced prefs');
+    assert.match(split, /roster\.prefs\.colours/, 'session colours from the synced prefs');
+    assert.match(split, /roster\.prefs\.sessionSort/, 'the per-profile sort mode');
+    assert.match(split, /roster\.prefs\.filters/, 'the filters document');
+    assert.match(split, /focus: mode === 'focus' \? focus\.entries : null/, 'and the focus list');
+    assert.match(split, /const roster = useRoster\(\)/, 'all of it comes from the roster hook that owns the sync');
+  });
+
+  test('0.30.0: hamburger, divider drag and the focus strip are wired and bounded', () => {
+    assert.equal(LEFT_MIN_WIDTH, 220);
+    assert.equal(CHAT_MIN_WIDTH, 320);
+    assert.equal(FOCUS_STRIP_WIDTH, 96);
+    assert.equal(defaultLeftWidth(1024), 341);
+    assert.equal(clampLeftWidth(10, 1024), LEFT_MIN_WIDTH, 'the drag stops at the left floor');
+    assert.equal(clampLeftWidth(5000, 1024), 1024 - CHAT_MIN_WIDTH, 'and at the chat floor');
+    assert.equal(clampLeftWidth(400, 1024), 400, 'a legal width passes through');
+    assert.equal(clampLeftWidth(Number.NaN, 900), defaultLeftWidth(900), 'NaN falls back to the default third');
+    assert.equal(retractTitle('A very long session title'), 'A very long…', 'twelve characters and an ellipsis');
+    assert.equal(retractTitle('short'), 'short', 'short titles are not cut');
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /setListCollapsed\(true\)/, 'the hamburger collapses the list');
+    assert.match(split, /onPress=\{\(\) => setListCollapsed\(false\)\}/, 'the hamburger expands it again');
+    assert.match(split, /selectProfile\(profile\);\s*setListCollapsed\(false\);/, 'and so does a profile picture');
+    assert.match(split, /PanResponder\.create\(/, 'the separator drags');
+    assert.match(split, /clampLeftWidth\(dragStart\.current \+ gesture\.dx, windowWidth\)/, 'the drag is bounded');
+    assert.match(split, /setMode\('focus'\)/, 'the Target button switches this screen into focus mode');
+    assert.match(split, /mode === 'main' \? \(\s*<View style=\{styles\.railColumn\}>/, 'the rail is drawn in main mode only');
+    assert.match(split, /onPress=\{\(\) => setRetracted\(true\)\}/, 'a touch on the chat retracts the list');
+    assert.match(split, /onPress=\{\(\) => setRetracted\(false\)\}/, 'a touch on the strip expands it');
+    assert.match(split, /retractTitle\(model\.title\)/, 'the strip shows the short title');
+    assert.match(split, /style=\{\[styles\.listPane, \{ width: paneWidth \}\]\}/, 'the pane takes the dragged width');
+    assert.match(split, /retractedNow\s*\?\s*FOCUS_STRIP_WIDTH/, 'which is the strip width when retracted');
+  });
+
+  test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
+    const signIn = read(join('src', 'connect', 'SignIn.tsx'));
+    assert.match(signIn, /pairPageUrl\(checked\.value, settings\.deviceLabel\), 'personae:\/\/connect'\)/, 'opens the in-app pairing page with the app=1 flag');
+    assert.match(signIn, /redeemPairing\(link\)/, 'the returned deep link is redeemed');
+    assert.match(signIn, /update\(settingsAfterPairing\(settings, paired\)\)/, 'and the device token is stored');
+    assert.match(signIn, /t\.connect\.signInButton/, 'the one button');
+    assert.ok(!/wizardSteps|scanning|setScanning|<CameraView|pasteLink/.test(signIn), 'no service step, QR scanner or paste field');
+
     const screen = read(join('app', 'settings.tsx'));
-    assert.match(screen, /t\.settings\.backendSignIn/, 'the card is drawn');
-    assert.match(screen, /onPress=\{\(\) => setPage\('gateway'\)\}/, 'and opens the Gateway page in place');
+    assert.match(screen, /<SignIn \/>/, 'Settings carries the one-screen sign-in inline');
+    assert.ok(!/onPress=\{\(\) => setPage\('gateway'\)\}/.test(screen), 'the old jump to the gateway wizard is gone from that card');
     assert.ok(!/router\.push\('\/connect'\)/.test(screen), 'never a push to the wizard route (0.7.0 rule)');
     assert.match(screen, /t\.settings\.backendSignedIn\(form\.baseUrl\)/, 'the card says whether a backend is signed in');
-    assert.match(screen, /<ConnectWizard embedded onDone=/, 'the wizard itself is still the embedded one');
+
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /<SignIn \/>/, 'the split empty state is the same component');
+
     for (const lang of ['en', 'pt'] as const) {
       const table = stringsFor(lang);
-      assert.ok(table.split.signIn.length > 0, `${lang}: split.signIn exists`);
+      assert.ok(table.connect.signInAddress.length > 0, `${lang}: connect.signInAddress exists`);
+      assert.ok(table.connect.signInButton.length > 0, `${lang}: connect.signInButton exists`);
+      assert.ok(table.split.collapseList.length > 0, `${lang}: split.collapseList exists`);
       assert.ok(table.settings.backendSignIn.length > 0, `${lang}: settings.backendSignIn exists`);
     }
     assert.notEqual(stringsFor('en').split.emptyTitle, stringsFor('pt').split.emptyTitle, 'both tables carry real copy');
 
-    // 0.29.0 — the pairing flow on a device with no loopback module (iOS): no native sign-in button,
-    // the pairing page is the one door.
     const wizard = read(join('src', 'connect', 'Wizard.tsx'));
     assert.match(wizard, /\{loopbackAvailable\(\) \? \(/, 'the loopback sign-in exists only where the module does');
     assert.match(wizard, /import \{ loopbackAvailable/, 'and the check is the module probe, not Platform.OS');
   });
+
 }
 
 // ─────────────────────────────────────────────────────── report ──
