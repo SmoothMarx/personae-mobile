@@ -84,6 +84,8 @@ export async function loadSettings(): Promise<Settings> {
     // 0.14.3: same ADDITIVE rule — a blob with no `messageVisibility` loads on today's behaviour
     // (everything the app paints now, scaffolding still dropped).
     messageVisibility: normalizeMessageVisibility(parsed.messageVisibility),
+    // 0.27.0 T3: ADDITIVE — a blob without `foldTurns` loads on the default (on), like a fresh install.
+    foldTurns: asBoolean(parsed.foldTurns, true),
     // 0.8.0 D. ADDITIVE, and the interesting case is the ABSENT one: a `personae.settings.v1` blob
     // written by 0.7.0 has no `sessionTypes` key at all, and it must load as "conversations on, runs
     // off" — never as `undefined`, which would make `types[name]` throw at the first filter. Only a
@@ -136,6 +138,7 @@ export async function saveSettings(settings: Settings): Promise<void> {
     openTailscaleOnFailure: settings.openTailscaleOnFailure,
     insecureRouteAck: settings.insecureRouteAck,
     messageVisibility: settings.messageVisibility,
+    foldTurns: settings.foldTurns,
     sessionTypes: settings.sessionTypes,
     notifications: settings.notifications,
     micMode: settings.micMode,

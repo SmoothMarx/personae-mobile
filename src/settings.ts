@@ -192,6 +192,13 @@ export type Settings = {
    */
   messageVisibility: MessageVisibility;
 
+  // ── 0.27.0 T3 — turn-level fold (the official app's "Collapses tool calls and thinking…") ──
+  /**
+   * One row per answered turn ("Worked for 45 sec · 3 tools") instead of a card per tool run.
+   * Default ON, matching the official app's switch; device-local like the Messages page it lives on.
+   */
+  foldTurns: boolean;
+
   // ── the microphone's gesture (0.11.0 R3) ────────────────────────────────────
   /** How the mic button works on this phone: tap to start/stop, or hold to record. Device-local. */
   micMode: MicMode;
@@ -248,6 +255,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notifications: DEFAULT_NOTIFY,
   // 0.14.3: exactly what the app paints today — scaffolding has always been dropped.
   messageVisibility: DEFAULT_MESSAGE_VISIBILITY,
+  // 0.27.0 T3: on by default — the official app collapses an answered turn's work too.
+  foldTurns: true,
   // 0.11.0 R3: the behaviour the user asked for is the default (a tap in 'hold' mode is a refusal).
   micMode: DEFAULT_MIC_MODE,
   // 0.20.0 T2: the default step is multiplier 1 — every size the app draws today.

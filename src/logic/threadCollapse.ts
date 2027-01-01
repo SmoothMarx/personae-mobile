@@ -100,10 +100,12 @@ export function summaryFor(item: ThreadItem, live = false): ItemSummary | null {
 
 /**
  * Is this item unfolded when nobody has tapped it? Everything that is not machinery is: the
- * conversation always shows, and so does any kind this module does not know.
+ * conversation always shows, and so does any kind this module does not know. 0.27.0 T3 — the
+ * turn-level `work` fold is machinery too (one "Worked for …" row per answered turn), so it opens
+ * shut like the tool and reasoning cards it groups.
  */
 export function defaultExpanded(item: { kind: string }): boolean {
-  return item.kind !== 'tools' && item.kind !== 'reasoning';
+  return item.kind !== 'tools' && item.kind !== 'reasoning' && item.kind !== 'work';
 }
 
 /**

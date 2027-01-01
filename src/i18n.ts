@@ -265,6 +265,22 @@ const en = {
     emptyProfileBody: 'This profile has no sessions in the window the app has loaded. Press All to see every profile again.',
   },
 
+  /**
+   * 0.27.0 F1 — Focus mode, the desktop pane's Target list on the phone. Each entry is a session
+   * the user put in focus; three days later its row asks to be removed, or kept five more days.
+   */
+  focus: {
+    title: 'Focus',
+    open: 'Focus mode',
+    add: 'Add to focus mode',
+    removeFrom: 'Remove from focus mode',
+    emptyTitle: 'Nothing in focus mode',
+    emptyHint: 'Long-press a session → Add to focus mode.',
+    expiredAsk: (days: number) => `In focus ${days} day${days === 1 ? '' : 's'} — remove?`,
+    remove: 'Remove',
+    keep: 'Keep 5 more days',
+  },
+
   thread: {
     // ── 0.9.0 G: attachments, WhatsApp's shape ──
     attach: {
@@ -334,6 +350,23 @@ const en = {
     reasoningSummary: (chars: number) => `Thinking · ${chars} char${chars === 1 ? '' : 's'}`,
     /** 0.19.0 T2 — a block that is STILL streaming stays folded, and its row says so. */
     inProgress: 'in progress',
+    /**
+     * 0.27.0 T3 — the answered turn's ONE folded row, mirroring the Nous Android app: "Worked for
+     * 45 sec · 3 tools". `toolCount` pluralises; the verbs inside the expansion describe what ran
+     * ("ran 2 commands", "read 3 files"), never raw tool names.
+     */
+    worked: 'Worked',
+    workedFor: (duration: string) => `Worked for ${duration}`,
+    durationSec: (n: number) => `${n} sec`,
+    durationMin: (n: number) => `${n} min`,
+    durationHr: (n: number) => `${n} hr`,
+    toolCount: (n: number) => (n === 1 ? '1 tool' : `${n} tools`),
+    ranCommands: (n: number) => `ran ${n} command${n === 1 ? '' : 's'}`,
+    editedFiles: (n: number) => `edited ${n} file${n === 1 ? '' : 's'}`,
+    readFiles: (n: number) => `read ${n} file${n === 1 ? '' : 's'}`,
+    searchedWeb: (n: number) => `searched the web ${n} time${n === 1 ? '' : 's'}`,
+    readPages: (n: number) => `read ${n} webpage${n === 1 ? '' : 's'}`,
+    madeCalls: (n: number) => `made ${n} tool call${n === 1 ? '' : 's'}`,
     showTools: 'Show details',
     hideTools: 'Hide details',
     reasoning: 'Thinking',
@@ -552,6 +585,9 @@ const en = {
       noticesHelp: 'Failed turns and internal gateway notifications.',
       scaffolding: 'Scaffolding rows',
       scaffoldingHelp: 'Raw transport rows Personae hides by default. Useful when something looks wrong.',
+      foldLabel: 'Collapse each turn’s work',
+      foldHelp:
+        'Collapse tool calls and thinking into one row once Hermes has answered. Off shows each run as its own row.',
       caveat: 'Roster previews are computed by the gateway, so a hidden type may still appear on a session row. This may not work without changes to hermes.',
     },
     scopeTitle: 'What syncs',
@@ -1401,6 +1437,21 @@ const pt: PtStrings = {
     emptyProfileBody: 'Este perfil não tem conversas na janela que a app carregou. Carrega em Tudo para voltares a ver todos os perfis.',
   },
 
+  /**
+   * 0.27.0 F1 — Modo foco, a lista Target do painel de desktop no telefone.
+   */
+  focus: {
+    title: 'Foco',
+    open: 'Modo foco',
+    add: 'Adicionar ao modo foco',
+    removeFrom: 'Remover do modo foco',
+    emptyTitle: 'Nada no modo foco',
+    emptyHint: 'Clique longo numa conversa → Adicionar ao modo foco.',
+    expiredAsk: (days: number) => `Em foco há ${days} dia${days === 1 ? '' : 's'} — remover?`,
+    remove: 'Remover',
+    keep: 'Manter mais 5 dias',
+  },
+
   thread: {
     // ── 0.9.0 G: anexos, a forma do WhatsApp ──
     attach: {
@@ -1465,6 +1516,18 @@ const pt: PtStrings = {
     },
     reasoningSummary: (chars: number) => `Pensamento · ${chars} caracteres`,
     inProgress: 'a decorrer',
+    worked: 'Trabalhou',
+    workedFor: (duration: string) => `Trabalhou durante ${duration}`,
+    durationSec: (n: number) => `${n} seg`,
+    durationMin: (n: number) => `${n} min`,
+    durationHr: (n: number) => `${n} h`,
+    toolCount: (n: number) => (n === 1 ? '1 ferramenta' : `${n} ferramentas`),
+    ranCommands: (n: number) => `correu ${n} comando${n === 1 ? '' : 's'}`,
+    editedFiles: (n: number) => `editou ${n} ficheiro${n === 1 ? '' : 's'}`,
+    readFiles: (n: number) => `leu ${n} ficheiro${n === 1 ? '' : 's'}`,
+    searchedWeb: (n: number) => `pesquisou na web ${n} vez${n === 1 ? '' : 'es'}`,
+    readPages: (n: number) => `leu ${n} página${n === 1 ? '' : 's'}`,
+    madeCalls: (n: number) => `fez ${n} chamada${n === 1 ? '' : 's'} a ferramentas`,
     showTools: 'Ver detalhes',
     hideTools: 'Esconder detalhes',
     reasoning: 'Pensamento',
@@ -1642,6 +1705,9 @@ const pt: PtStrings = {
       reasoningHelp: 'O raciocínio do modelo, à medida que chega.',
       tools: 'Chamadas e resultados de ferramentas',
       toolsHelp: 'Cada ferramenta que o agente correu, com argumentos e resultado.',
+      foldLabel: 'Fechar o trabalho de cada turno',
+      foldHelp:
+        'Fecha chamadas a ferramentas e raciocínio numa só linha quando o Hermes responde. Desligado mostra cada bloco na sua própria linha.',
       compaction: 'Resumos de compactação',
       compactionHelp: 'O resumo escrito quando uma conversa longa é compactada.',
       notices: 'Avisos de estado',

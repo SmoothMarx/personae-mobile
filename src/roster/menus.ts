@@ -100,6 +100,8 @@ export type SessionMenuInput = {
   hidden?: boolean;
   /** 0.9.0 E — can this long press also open a selection? (The WhatsApp model.) */
   canSelect?: boolean;
+  /** 0.27.0 F1 — is this session in the Focus list right now? Flips the verb to Remove. */
+  focused?: boolean;
   /**
    * 0.17.0 — the group this session is in RIGHT NOW (`null` = ungrouped), so `Move to group ▸` ticks
    * it. Without this the picker offered the verb and never said which answer was current.
@@ -147,6 +149,8 @@ export function sessionMenuEntries(input: SessionMenuInput): MenuEntry[] {
       icon: 'chatbox-ellipses-outline',
       children: [
         { key: 'mark-unread', label: 'markUnread', icon: 'mail-unread-outline' },
+        // 0.27.0 F1 — the Focus list's membership toggle (desktop: right-click → Add to focus mode).
+        { key: 'toggle-focus', label: input.focused ? 'focusRemove' : 'focusAdd', icon: 'locate-outline' },
         { key: 'rename', label: 'rename', icon: 'create-outline' },
         { key: 'branch', label: 'branch', icon: 'git-branch-outline' },
         { key: 'copy-id', label: 'copyId', icon: 'copy-outline' },

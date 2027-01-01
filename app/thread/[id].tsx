@@ -121,6 +121,7 @@ import {
 } from '../../src/logic/voice';
 import { log } from '../../src/logging';
 import { buildItems, type ThreadItem } from '../../src/logic/thread';
+import { foldTurnWork, toolRunSummary, workTitle, type ThreadDisplayItem } from '../../src/logic/turnFold';
 import { horizontalInset } from '../../src/insets';
 import { threadTitle } from '../../src/logic/roster';
 import { distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../../src/logic/scrollPin';
@@ -356,7 +357,7 @@ export default function ThreadScreen() {
   const liveTextRef = useRef('');
   const pendingRef = useRef('');
   const errorRef = useRef<ApiError | null>(null);
-  const listRef = useRef<FlatList<ThreadItem>>(null);
+  const listRef = useRef<FlatList<ThreadDisplayItem>>(null);
   /** 0.14.3 — is the reader away from the end? Drives the scroll-to-end button, and nothing else. */
   const [awayFromEnd, setAwayFromEnd] = useState(false);
 
@@ -1414,10 +1415,12 @@ export default function ThreadScreen() {
 
   // 0.14.3 — the Messages switches, device-local. `buildItems` is the ONE place a stored row becomes
   // something on screen, so the filter lives there and this screen only supplies the preference.
-  const items = useMemo(
-    () => buildItems(messages, settings.messageVisibility),
-    [messages, settings.messageVisibility],
-  );
+  const items = useMemo<ThreadDisplayItem[]>(() => {
+    const built = buildItems(messages, settings.messageVisibility);
+    // 0.27.0 T3 — an ANSWERED turn's reasoning + tool runs fold into one "Worked for …" row.
+    // The switch is Settings → Messages; off keeps the per-run cards 0.19.0 drew.
+    return settings.foldTurns === false ? built : foldTurnWork(built);
+  }, [messages, settings.messageVisibility, settings.foldTurns]);
 
   /**
    * 0.15.0 — SEEN HERE, READ EVERYWHERE.
@@ -1464,56 +1467,89 @@ export default function ThreadScreen() {
     </View>
   );
 
-  const renderItem = ({ item }: { item: ThreadItem }) => {
-    /**
-     * 0.19.0 T2 — THE MACHINERY FOLDS; THE CONVERSATION DOES NOT.
-     *
-     * `summaryFor` builds the row's ONE line (count + distinct names, or the kind and its size) and
-     * `isExpanded` answers open-or-shut from the default for this KIND and the taps recorded against
-     * this item's KEY. Both live in `src/logic/threadCollapse.ts`, so the rule is testable without a
-     * device. The `message` branch below is untouched: what either person said is always unfolded.
-     */
-    if (item.kind === 'tools' || item.kind === 'reasoning') {
-      const reasoning = item.kind === 'reasoning';
-      const summary = summaryFor(item) ?? { title: '', detail: null, live: false };
+  /**
+   * 0.19.0 T2 — THE MACHINERY FOLDS; THE CONVERSATION DOES NOT.
+   *
+   * `summaryFor` builds the row's ONE line (count + distinct names, or the kind and its size) and
+   * `isExpanded` answers open-or-shut from the default for this KIND and the taps recorded against
+   * this item's KEY. Both live in `src/logic/threadCollapse.ts`, so the rule is testable without a
+   * device. 0.27.0 T3 adds one detail line on a tools card: the verb summary ("ran 2 commands ·
+   * read 3 files") the official app uses — shown only when it says something the title does not.
+   */
+  const renderMachinery = (item: Extract<ThreadItem, { kind: 'tools' | 'reasoning' }>) => {
+    const reasoning = item.kind === 'reasoning';
+    const summary = summaryFor(item) ?? { title: '', detail: null, live: false };
+    const verb = reasoning ? '' : toolRunSummary(item);
+    const detail = reasoning ? summary.detail : verb && verb !== summary.title ? verb : summary.detail;
+    const open = isExpanded(item, expanded);
+    const accent = reasoning ? colors.amber : colors.accent;
+    return (
+      <View key={item.key} style={reasoning ? styles.reasoningCard : styles.runCard}>
+        <Pressable
+          onPress={() => toggle(item.key)}
+          style={styles.runHead}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={
+            open ? t.a11y.collapseSummary(summary.title) : t.a11y.expandSummary(summary.title)
+          }
+        >
+          <Ionicons name={reasoning ? 'bulb-outline' : 'construct-outline'} size={16} color={accent} />
+          <View style={styles.runHeadText}>
+            <Text
+              style={[styles.summaryTitle, reasoning && styles.summaryTitleReasoning]}
+              numberOfLines={1}
+            >
+              {summary.title}
+            </Text>
+            {detail ? (
+              <Text style={styles.summaryDetail} numberOfLines={1}>
+                {detail}
+              </Text>
+            ) : null}
+          </View>
+          <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={accent} />
+        </Pressable>
+        {open ? (
+          reasoning ? (
+            <MessageBody text={item.text} style={styles.reasoningBody} />
+          ) : (
+            <View style={styles.runBody}>{item.calls.map(renderCall)}</View>
+          )
+        ) : null}
+      </View>
+    );
+  };
+
+  const renderItem = ({ item }: { item: ThreadDisplayItem }) => {
+    if (item.kind === 'work') {
+      // 0.27.0 T3 — one folded row per answered turn: "Worked for 45 sec · 3 tools". Opening it
+      // reveals the turn's own reasoning and tool cards, each still folded and tappable on its own.
+      const title = workTitle(item);
       const open = isExpanded(item, expanded);
-      const accent = reasoning ? colors.amber : colors.accent;
       return (
-        <View style={reasoning ? styles.reasoningCard : styles.runCard}>
+        <View style={styles.workCard}>
           <Pressable
             onPress={() => toggle(item.key)}
             style={styles.runHead}
             accessibilityRole="button"
             accessibilityState={{ expanded: open }}
-            accessibilityLabel={
-              open ? t.a11y.collapseSummary(summary.title) : t.a11y.expandSummary(summary.title)
-            }
+            accessibilityLabel={open ? t.a11y.collapseSummary(title) : t.a11y.expandSummary(title)}
           >
-            <Ionicons name={reasoning ? 'bulb-outline' : 'construct-outline'} size={16} color={accent} />
+            <Ionicons name="hourglass-outline" size={16} color={colors.accent} />
             <View style={styles.runHeadText}>
-              <Text
-                style={[styles.summaryTitle, reasoning && styles.summaryTitleReasoning]}
-                numberOfLines={1}
-              >
-                {summary.title}
+              <Text style={styles.summaryTitle} numberOfLines={1}>
+                {title}
               </Text>
-              {summary.detail ? (
-                <Text style={styles.summaryDetail} numberOfLines={1}>
-                  {summary.detail}
-                </Text>
-              ) : null}
             </View>
-            <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={accent} />
+            <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.accent} />
           </Pressable>
-          {open ? (
-            reasoning ? (
-              <MessageBody text={item.text} style={styles.reasoningBody} />
-            ) : (
-              <View style={styles.runBody}>{item.calls.map(renderCall)}</View>
-            )
-          ) : null}
+          {open ? <View style={styles.runBody}>{item.parts.map(renderMachinery)}</View> : null}
         </View>
       );
+    }
+    if (item.kind === 'tools' || item.kind === 'reasoning') {
+      return renderMachinery(item);
     }
 
     const mine = item.role === 'user';
@@ -2363,6 +2399,13 @@ const makeStyles = (scale: TextScaleStep) =>
   reasoningCard: {
     borderRadius: radius.sm,
     backgroundColor: colors.panelAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  workCard: {
+    borderRadius: radius.sm,
+    backgroundColor: colors.panel,
     borderWidth: 1,
     borderColor: colors.border,
     overflow: 'hidden',

@@ -91,6 +91,8 @@ export default function RootLayout() {
             {/* Perso draws its own header (back glyph + the two-line title), because the list's
                 subtitle is a count that the stack header cannot carry without going stale. */}
             <Stack.Screen name="perso" options={{ headerShown: false, title: t.perso.title }} />
+            {/* 0.27.0 F1 — Focus mode draws its own header (back glyph + title), like Perso. */}
+            <Stack.Screen name="focus" options={{ headerShown: false, title: t.focus.title }} />
             <Stack.Screen name="thread/[id]" options={{ title: t.roster.sessions }} />
             <Stack.Screen name="settings" options={{ title: t.settings.title }} />
             <Stack.Screen name="connect" options={{ title: t.connect.title }} />

@@ -97,6 +97,8 @@ import {
   type RosterFilters,
 } from '../logic/rosterFilters';
 import { linksFor, markFor } from '../logic/aproposMarks';
+import { rowIdentities } from '../logic/identity';
+import { pruneFocus } from '../focus/useFocus';
 import { profileSlug } from './plusMenu';
 import { profileEchoDisagreement } from '../logic/profileEcho';
 import { loadLastSeen, saveLastSeen } from '../settingsStore';
@@ -855,12 +857,20 @@ export function useRoster() {
           ...current,
           [profile]: (current[profile] ?? []).filter((session) => session.id !== id),
         }));
+        // 0.27.0 F1 — a deleted conversation must not stay on the Focus list: prune every id its
+        // lineage answers to, so an entry stored under a retired tip goes with it (desktop rule).
+        const ids = new Set<string>([id]);
+        for (const session of allSessions) {
+          if (session.id !== id || (session.profile ?? 'default') !== (profile || 'default')) continue;
+          for (const known of rowIdentities(session)) ids.add(known);
+        }
+        pruneFocus(profile, [...ids]);
         setNotice(t.roster.menu.deleted);
       } catch (error) {
         setNotice(normalizeError(error).message);
       }
     },
-    [backend],
+    [backend, allSessions],
   );
 
   /**

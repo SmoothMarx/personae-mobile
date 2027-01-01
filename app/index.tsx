@@ -41,6 +41,8 @@ import {
 } from '../src/boot';
 import { t, useLanguage } from '../src/i18n';
 import { monogramFor } from '../src/logic/avatars';
+import { focusEntryFor } from '../src/focus/model';
+import { useFocus } from '../src/focus/useFocus';
 import { headerMetrics } from '../src/roster/geometry';
 import { showsConnectionBanner } from '../src/roster/banner';
 import {
@@ -103,7 +105,7 @@ import { scalePx, type TextScaleStep } from '../src/textScale';
 type MenuState =
   | { kind: 'none' }
   | { kind: 'profile'; name: string; label: string }
-  | { kind: 'session'; profile: string; id: string; title: string }
+  | { kind: 'session'; profile: string; id: string; title: string; identities?: string[] }
   | { kind: 'section'; id: string; name: string }
   /** 0.9.0 C — a user-authored SESSION group heading (a different noun from `section`). */
   | { kind: 'session-group'; profile: string; id: string; name: string };
@@ -125,6 +127,8 @@ export default function RosterScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const roster = useRoster();
+  /** 0.27.0 F1 — the Focus list: the menu's Add/Remove verb and the header Target's badge. */
+  const focus = useFocus();
   // Re-render (and refresh the list cells) when the interface language changes.
   const language = useLanguage();
 
@@ -369,6 +373,11 @@ export default function RosterScreen() {
         return t.roster.menu.moveUp;
       case 'moveDown':
         return t.roster.menu.moveDown;
+      // 0.27.0 F1 — the Focus list's add/remove verb.
+      case 'focusAdd':
+        return t.focus.add;
+      case 'focusRemove':
+        return t.focus.removeFrom;
       default:
         return key;
     }
@@ -524,7 +533,13 @@ export default function RosterScreen() {
             roster.openSession(item.model.profile, item.model.openId || item.model.id, item.model.title);
           }}
           onMenu={() =>
-            openMenu({ kind: 'session', profile: item.model.profile, id: item.model.id, title: item.model.title })
+            openMenu({
+              kind: 'session',
+              profile: item.model.profile,
+              id: item.model.id,
+              title: item.model.title,
+              identities: item.model.identities,
+            })
           }
           selecting={selection.active}
           ticked={isTicked(selection, selectionKey(item.model.profile, item.model.id), visibleKeys)}
@@ -663,6 +678,25 @@ export default function RosterScreen() {
           ]}
         >
           <Ionicons name="layers-outline" size={H.add} color={colors.text} />
+        </Pressable>
+        {/* 0.27.0 F1 — Focus mode: the Target badge counts entries whose 3-day ask is pending. */}
+        <Pressable
+          onPress={() => router.push('/focus')}
+          accessibilityRole="button"
+          accessibilityLabel={focus.pending ? `${t.focus.open} · ${focus.pending}` : t.focus.open}
+          hitSlop={H.hitSlop}
+          style={({ pressed }) => [
+            styles.headerIcon,
+            { width: H.boxWidth, height: H.boxHeight },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="locate-outline" size={H.add} color={focus.pending ? colors.accent : colors.text} />
+          {focus.pending ? (
+            <View style={styles.filterBadge}>
+              <Text style={styles.filterBadgeText}>{focus.pending}</Text>
+            </View>
+          ) : null}
         </Pressable>
         <Pressable
           onPress={() => router.push('/settings')}
@@ -1082,6 +1116,13 @@ export default function RosterScreen() {
                 groups: roster.sessionGroups[sessionMenu.profile]?.groups ?? [],
                 // 0.17.0 — the SESSION sort for this session's profile (`session-sort-v1`), ticked.
                 sortMode: roster.sessionSortActions.modeFor(sessionMenu.profile),
+                // 0.27.0 F1 — Focus membership through the row's WHOLE identity set (lineage).
+                focused: Boolean(
+                  focusEntryFor(focus.entries, sessionMenu.profile, {
+                    id: sessionMenu.id,
+                    identities: sessionMenu.identities ?? [],
+                  }),
+                ),
               })
             : []
         }
@@ -1139,6 +1180,14 @@ export default function RosterScreen() {
               void roster.setHidden(target.profile, target.id, !roster.isSessionHidden(target.profile, target.id));
               closeMenu();
               break;
+            // 0.27.0 F1 — Focus mode's one toggle (Add to / Remove from). Targets carry the stored
+            // id first, then every lineage id the row answers to.
+            case 'toggle-focus': {
+              const ids = [target.id, ...(target.identities ?? [])];
+              focus.toggle({ profile: target.profile, ids });
+              closeMenu();
+              break;
+            }
             // ── 0.9.0 E: the held row ticks IMMEDIATELY and the mode opens with the menu ──
             case 'select':
               closeMenu();

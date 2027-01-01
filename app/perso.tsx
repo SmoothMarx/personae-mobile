@@ -25,6 +25,7 @@ import { parseActive, railEntries, railOrder } from '../src/perso/rail';
 import { storeGet, storeSet } from '../src/storage';
 import type { PersoItem } from '../src/perso/model';
 import { usePerso } from '../src/perso/usePerso';
+import { useFocus } from '../src/focus/useFocus';
 import { useTextScale } from '../src/SettingsContext';
 import { scalePx, type TextScaleStep } from '../src/textScale';
 import { colors, font, radius, space } from '../src/theme';
@@ -51,6 +52,8 @@ export default function PersoScreen() {
   /** 0.26.1 — the rail is an overlay, so its open/closed state lives here. */
   const [railOpen, setRailOpen] = useState(false);
   const persoList = usePerso(active);
+  /** 0.27.0 F1 — the Focus list's pending count, shown on the Target glyph. */
+  const focus = useFocus();
   const names = useMemo(() => railOrder(persoList.profiles, persoList.sessions), [persoList.profiles, persoList.sessions]);
 
   const selectProfile = useCallback((profile: string | null) => {
@@ -161,6 +164,21 @@ export default function PersoScreen() {
         style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
       >
         <Ionicons name="albums-outline" size={22} color={colors.text} />
+      </Pressable>
+      {/* 0.27.0 F1 — Focus mode, the desktop's Target glyph: badge = pending 3-day asks. */}
+      <Pressable
+        onPress={() => router.push('/focus')}
+        accessibilityRole="button"
+        accessibilityLabel={focus.pending ? `${t.focus.open} · ${focus.pending}` : t.focus.open}
+        hitSlop={10}
+        style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
+      >
+        <Ionicons name="locate-outline" size={22} color={focus.pending ? colors.accent : colors.text} />
+        {focus.pending ? (
+          <View style={styles.focusBadge}>
+            <Text style={styles.focusBadgeText}>{focus.pending}</Text>
+          </View>
+        ) : null}
       </Pressable>
       <Pressable
         onPress={() => router.push('/settings')}
@@ -301,6 +319,19 @@ const makeStyles = (scale: TextScaleStep) => {
       paddingBottom: space.sm,
     },
     headerIcon: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+    focusBadge: {
+      position: 'absolute',
+      top: 1,
+      right: 1,
+      minWidth: 16,
+      height: 16,
+      paddingHorizontal: 3,
+      borderRadius: 8,
+      backgroundColor: colors.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    focusBadgeText: { color: colors.accentText, fontSize: scalePx(scale, 10), fontWeight: '700' },
     // 0.26.1 — no brand title on this bar either; the subtitle carries the flex and is the label.
     headerSubtitle: { flex: 1, color: colors.muted, fontSize: scalePx(scale, font.small) },
     help: { color: colors.muted, fontSize: scalePx(scale, font.small), textAlign: 'center' },

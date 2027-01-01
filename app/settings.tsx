@@ -292,6 +292,15 @@ export default function SettingsScreen() {
     [form.messageVisibility, update],
   );
 
+  /** 0.27.0 T3 — the turn-fold switch, saved at once like every other Messages switch. */
+  const setFoldTurns = useCallback(
+    (value: boolean) => {
+      setForm((prev) => ({ ...prev, foldTurns: value }));
+      update({ foldTurns: value });
+    },
+    [update],
+  );
+
   const tri = useCallback(
     (value: boolean | null): string => (value === null ? t.connectivity.unknown : value ? t.connectivity.yes : t.connectivity.no),
     [],
@@ -1279,6 +1288,20 @@ export default function SettingsScreen() {
           ))}
         </View>
       ))}
+      {/* 0.27.0 T3 — the turn fold (the official Android app's switch): one row per answered turn. */}
+      <View style={styles.field}>
+        <View style={styles.rowBetween}>
+          <View style={styles.pageRowText}>
+            <Text style={styles.label}>{t.settings.messages.foldLabel}</Text>
+            <Text style={styles.help}>{t.settings.messages.foldHelp}</Text>
+          </View>
+          <Switch
+            value={Boolean(form.foldTurns ?? true)}
+            onValueChange={setFoldTurns}
+            accessibilityLabel={t.settings.messages.foldLabel}
+          />
+        </View>
+      </View>
       <Text style={styles.warning}>{t.settings.messages.caveat}</Text>
         </>
       ) : null}

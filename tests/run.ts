@@ -113,6 +113,23 @@ import {
   normalizeMessageVisibility,
 } from '../src/logic/messageVisibility';
 import { isLaunchProfileBasename, profileEchoDisagreement } from '../src/logic/profileEcho';
+// 0.27.0 F1 — Focus mode's pure model (the desktop pane's Target list, ported).
+import {
+  FOCUS_SNOOZE_MS,
+  FOCUS_STORE_KEY,
+  FOCUS_TTL_MS,
+  focusDays,
+  focusEntryFor,
+  focusListRows,
+  focusPendingCount,
+  keepFocusEntry,
+  normalizeFocusEntries,
+  pruneFocusEntries,
+  removeFocusEntry,
+  toggleFocusEntries,
+} from '../src/focus/model';
+// 0.27.0 T3 — turn-level fold (the official Nous Android app's "Worked for …" row).
+import { foldTurnWork, toolKindOf, toolRunSummary, workDuration, workTitle } from '../src/logic/turnFold';
 // 0.16.0 — the five pure modules this release adds, and the store the card and the dot share.
 import {
   approvalActions,
@@ -1668,8 +1685,9 @@ test('0.8.0 G: the pressable box scales too, and the REAL touch target stays >= 
   // them. The count is the screen's, not the metrics'.
   // SUPERSEDED IN PLACE (0.17.0): a FOURTH — Filters — takes the same box and the same `hitSlop`.
   // SUPERSEDED IN PLACE (0.23.0): a FIFTH — Perso — opens the flat list; same box, same `hitSlop`.
-  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 5, 'all five header buttons inflate their target');
-  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 5, 'and all five scale');
+  // SUPERSEDED IN PLACE (0.27.0): a SIXTH — Focus mode's Target — opens /focus; same box, same `hitSlop`.
+  assert.equal(src.split('hitSlop={H.hitSlop}').length - 1, 6, 'all six header buttons inflate their target');
+  assert.equal(src.split('{ width: H.boxWidth, height: H.boxHeight }').length - 1, 6, 'and all six scale');
   assert.match(src, /<Ionicons name="add" size=\{H\.add\}/);
   assert.match(src, /<Ionicons name="settings-outline" size=\{H\.settings\}/);
   assert.ok(!/contract-outline|expand-outline/.test(src), 'the removed glyph is gone from the screen');
@@ -11654,7 +11672,9 @@ async function main(): Promise<void> {
       'screen state: a set of KEYS, in memory',
     );
     assert.equal((src.match(/setExpanded\(/g) ?? []).length, 1, 'ONE writer — the tap, inside toggle()');
-    assert.equal((src.match(/onPress=\{\(\) => toggle\(item\.key\)\}/g) ?? []).length, 1, 'and it is handed the ITEM key');
+    // SUPERSEDED IN PLACE (0.27.0 T3): a SECOND pressable — the turn-level Work row — also hands
+    // `item.key` to toggle(); both call sites key by the item, never by its kind.
+    assert.equal((src.match(/onPress=\{\(\) => toggle\(item\.key\)\}/g) ?? []).length, 2, 'both fold rows are handed the ITEM key');
     assert.ok(
       !/expanded[\s\S]{0,80}(saveSettings|settingsStore|AsyncStorage)/.test(src),
       'the fold is never persisted — a stored expansion would greet the reader with yesterday\'s open boxes',
@@ -11898,6 +11918,8 @@ async function main(): Promise<void> {
       ['src/perso/PersoRail.tsx', 1],
       // 0.26.1 — the drawer shell builds a sheet, so it is held to the same shape as everything else.
       ['src/Drawer.tsx', 1],
+      // 0.27.0 F1 — the Focus screen builds its sheet from the step like every other screen.
+      ['app/focus.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -12841,7 +12863,8 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(persoSrc, /router\.push\('\/settings'\)/, 'and settings is the roster\'s own door');
     // Every glyph on this bar inflates its target (hitSlop 10), or a thumb misses it — three of them,
     // and the subtitle deliberately has none: it is text on the bar, not a control.
-    assert.equal(persoSrc.split('hitSlop={10}').length - 1, 3, 'hamburger, switch and settings all inflate');
+    // SUPERSEDED IN PLACE (0.27.0): a FOURTH — Focus mode's Target — rides the same bar, same hitSlop.
+    assert.equal(persoSrc.split('hitSlop={10}').length - 1, 4, 'hamburger, switch, focus and settings all inflate');
     // A disc press narrows the stream AND shuts the drawer.
     assert.match(persoSrc, /selectProfile\(profile\)[\s\S]{0,80}?setRailOpen\(false\)/, 'a disc press narrows and shuts the drawer');
   });
@@ -13445,6 +13468,262 @@ test('perso: the roster has a door to it, and the words exist in both languages'
   });
 }
 
+
+// ─────────────────────────────────────────── 0.27.0 F1: Focus mode (the Target list) ──
+{
+  const NOW = 1_700_000_000_000;
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
+
+  test('focus: normalizeFocusEntries drops junk, dedupes and defaults dueAt to addedAt + 3 days', () => {
+    const list = normalizeFocusEntries([
+      { profile: 'work', sessionId: 's1', addedAt: NOW },
+      { profile: 'work', sessionId: 's1', addedAt: NOW },
+      { profile: '', sessionId: 's2', addedAt: NOW },
+      { profile: 'work', sessionId: '', addedAt: NOW },
+      { profile: 'work', sessionId: 's3', addedAt: 0 },
+      null,
+      'junk',
+      { profile: 'home', sessionId: 's4', addedAt: NOW + 5, dueAt: NOW + 999 },
+    ]);
+    assert.deepEqual(
+      list.map((e) => [e.profile, e.sessionId]),
+      [
+        ['work', 's1'],
+        ['home', 's4'],
+      ],
+    );
+    assert.equal(list[0].dueAt, NOW + FOCUS_TTL_MS, 'missing dueAt defaults to three days');
+    assert.equal(list[1].dueAt, NOW + 999, 'an existing dueAt is kept');
+    assert.deepEqual(normalizeFocusEntries('nope'), [], 'anything that is not an array is not a list');
+  });
+
+  test('focus: toggle adds a missing target with a 3-day clock and removes it again', () => {
+    const target = { profile: 'work', ids: ['s1', 'old-root'] };
+    const added = toggleFocusEntries([], [target], NOW);
+    assert.equal(added.length, 1);
+    assert.deepEqual(added[0], { profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS });
+    const viaLineage = { profile: 'work', ids: ['old-root', 's1'] };
+    assert.equal(
+      focusEntryFor(added, 'work', { id: 'tip', identities: ['tip', 's1'] })?.sessionId,
+      's1',
+      'claim through the row\'s lineage set even after compaction minted a new tip',
+    );
+    assert.equal(focusEntryFor(added, 'work', { id: 'old-root' }), null, 'an unrelated id does not claim it');
+    assert.equal(focusEntryFor(added, 'home', { id: 's1' }), null, 'another profile never claims it');
+    const removed = toggleFocusEntries(added, [viaLineage], NOW + 10);
+    assert.deepEqual(removed, [], 'all targets focused -> remove them all');
+    const second = toggleFocusEntries(added, [{ profile: 'home', ids: ['s2'] }], NOW + 20);
+    assert.equal(second.length, 2);
+    assert.equal(second[1].sessionId, 's2');
+    assert.equal(toggleFocusEntries(added, [{ profile: '', ids: ['x'] }], NOW).length, 1, 'an empty target is a no-op');
+  });
+
+  test('focus: pending count, days and Keep 5 more days move the SAME entry', () => {
+    const entries = [{ profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS }];
+    assert.equal(focusPendingCount(entries, NOW), 0, 'not due yet');
+    assert.equal(focusPendingCount(entries, NOW + FOCUS_TTL_MS), 1, 'due exactly at dueAt');
+    assert.equal(focusDays(entries[0], NOW + 4 * 86_400_000), 4, 'whole days since it entered focus');
+    assert.equal(focusDays(entries[0], NOW + 1), 1, 'at least one day');
+    const kept = keepFocusEntry(entries, entries[0], NOW + 10 * 86_400_000);
+    assert.deepEqual(kept[0], {
+      profile: 'work',
+      sessionId: 's1',
+      addedAt: NOW,
+      dueAt: NOW + 10 * 86_400_000 + FOCUS_SNOOZE_MS,
+    }, 'Keep 5 more days resets dueAt from the click, same entry');
+    assert.equal(focusPendingCount(kept, NOW + 10 * 86_400_000), 0, 'and the ask goes quiet');
+    assert.deepEqual(removeFocusEntry(kept, { profile: 'work', sessionId: 's1' }), []);
+  });
+
+  test('focus: deleting a session prunes every entry stored under any of its ids', () => {
+    const entries = [
+      { profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'work', sessionId: 'old-root', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'work', sessionId: 's2', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'home', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+    ];
+    const left = pruneFocusEntries(entries, 'work', ['s1', 'old-root']);
+    assert.deepEqual(left.map((e) => `${e.profile}:${e.sessionId}`), ['work:s2', 'home:s1']);
+  });
+
+  test('focus: the focus list is the feed rows in focus, flat, most recent activity first', () => {
+    const entries = [
+      { profile: 'work', sessionId: 'a', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'home', sessionId: 'b', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'work', sessionId: 'retired', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      { profile: 'work', sessionId: 'missing', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+    ];
+    const sessions = [
+      { id: 'a', profile: 'work', last_active: 1_700_000_010 },
+      { id: 'b', profile: 'home', last_active: 1_700_000_050 },
+      { id: 'tip', profile: 'work', last_active: 1_700_000_020, _lineage_ids: ['tip', 'retired'] },
+      { id: 'c', profile: 'work', last_active: 1_700_000_030 },
+    ];
+    const rows = focusListRows(entries, sessions);
+    assert.deepEqual(rows.map((r) => `${r.profile}:${r.session.id}`), ['home:b', 'work:tip', 'work:a']);
+    assert.equal(rows[1].entry.sessionId, 'retired', 'the lineage row carries its own entry');
+  });
+
+  test('focus: the menu offers the toggle, the bars have the Target, and delete prunes the list', () => {
+    const menu = sessionMenuEntries({ title: 'S', colour: null });
+    assert.ok(leafKeys(menu).includes('toggle-focus'), 'the session menu offers the focus verb');
+    const focusedMenu = sessionMenuEntries({ title: 'S', colour: null, focused: true });
+    const leaf = (entries: typeof menu): string | undefined => {
+      for (const e of entries) {
+        if (e.children?.length) {
+          const hit = leaf(e.children);
+          if (hit) return hit;
+        } else if (e.key === 'toggle-focus') return e.label;
+      }
+      return undefined;
+    };
+    assert.equal(leaf(menu), 'focusAdd', 'not focused -> Add');
+    assert.equal(leaf(focusedMenu), 'focusRemove', 'focused -> Remove');
+
+    const roster = read(join('app', 'index.tsx'));
+    assert.match(roster, /router\.push\('\/focus'\)/, 'the roster bar has a door to /focus');
+    assert.match(roster, /case 'toggle-focus'/, 'the roster handles the focus verb');
+    assert.match(roster, /focus\.toggle\(\{ profile: target\.profile, ids/, 'the toggle carries the lineage ids');
+    assert.match(roster, /focusEntryFor\(focus\.entries/, 'the menu tick/verb reads focus membership');
+    assert.match(roster, /case 'focusAdd':[\s\S]{0,120}case 'focusRemove':/, 'both labels resolve');
+
+    const perso = read(join('app', 'perso.tsx'));
+    assert.match(perso, /router\.push\('\/focus'\)/, 'Perso carries the Target too');
+    const layout = read(join('app', '_layout.tsx'));
+    assert.match(layout, /Stack\.Screen name="focus"/, 'the /focus route is registered');
+
+    const hook = read(join('src', 'focus', 'useFocus.ts'));
+    assert.match(hook, /FOCUS_STORE_KEY/, 'the store uses the focus key');
+    assert.match(hook, /storeSet\(FOCUS_STORE_KEY/, 'and writes the device-local store');
+    const rosterHook = read(join('src', 'roster', 'useRoster.ts'));
+    assert.match(rosterHook, /pruneFocus\(profile, \[\.\.\.ids\]\)/, 'deleting a conversation prunes its focus entries');
+
+    const screen = read(join('app', 'focus.tsx'));
+    assert.match(screen, /focusListRows\(focus\.entries, persoList\.sessions\)/, 'the screen filters the same feed');
+    assert.match(screen, /t\.focus\.keep/, 'the expiry ask offers Keep 5 more days');
+    assert.match(screen, /focusDays\(item\.entry, now\)/, 'and counts the days from the entry');
+
+    assert.equal(FOCUS_STORE_KEY, 'personae-focus-v1');
+    assert.ok(stringsFor('en').focus.add.length > 0 && stringsFor('pt').focus.add.length > 0);
+    assert.notEqual(stringsFor('en').focus.expiredAsk(3), stringsFor('pt').focus.expiredAsk(3));
+  });
+}
+
+// ──────────────────────────────── 0.27.0 T3: turn-level fold (the official app's model) ──
+{
+  const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
+  const turnRows = () => [
+    msg({ id: 'u1', role: 'user', content: 'do the thing', timestamp: 1_700_000_000 }),
+    msg({ id: 'r1', content: '', reasoning: 'I should call the terminal twice.', timestamp: 1_700_000_001 }),
+    msg({
+      id: 'c1',
+      content: '',
+      timestamp: 1_700_000_002,
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'terminal', arguments: '{"cmd":"ls"}' } },
+        { id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } },
+      ],
+    }),
+    msg({ id: 't1', role: 'tool', tool_call_id: 'call_1', tool_name: 'terminal', content: 'a', timestamp: 1_700_000_003 }),
+    msg({ id: 't2', role: 'tool', tool_call_id: 'call_2', tool_name: 'read_file', content: 'b', timestamp: 1_700_000_004 }),
+    msg({ id: 'n1', content: 'a little narration', timestamp: 1_700_000_010 }),
+    msg({ id: 'c2', content: '', timestamp: 1_700_000_011, tool_calls: [{ id: 'call_3', type: 'function', function: { name: 'web_search', arguments: '{}' } }] }),
+    msg({ id: 't3', role: 'tool', tool_call_id: 'call_3', tool_name: 'web_search', content: 'hits', timestamp: 1_700_000_012 }),
+    msg({ id: 'a1', content: 'done.', timestamp: 1_700_000_045 }),
+  ] as never as Parameters<typeof buildItems>[0];
+
+  test('turn fold: an answered turn becomes ONE Work row placed at its first machinery item', () => {
+    const flat = buildItems(turnRows());
+    assert.ok(flat.filter((i) => i.kind === 'tools' || i.kind === 'reasoning').length >= 3, 'the per-run items exist first');
+    const folded = foldTurnWork(flat);
+    const work = folded.filter((i) => i.kind === 'work');
+    assert.equal(work.length, 1, 'one row for the whole answered turn');
+    const w = work[0] as Extract<(typeof folded)[number], { kind: 'work' }>;
+    assert.equal(w.toolCount, 3, 'counts every tool call across runs');
+    assert.equal(w.durationMs, 45_000, 'from the user bubble to the answer');
+    assert.deepEqual(w.parts.map((p) => p.kind), ['reasoning', 'tools', 'tools'], 'reasoning + both runs are inside it');
+    assert.equal(folded.filter((i) => i.kind === 'tools' || i.kind === 'reasoning').length, 0, 'no per-run cards remain at top level');
+    assert.deepEqual(
+      folded.filter((i) => i.kind === 'message').map((i) => (i as Extract<(typeof folded)[number], { kind: 'message' }>).key),
+      ['u1', 'n1', 'a1'],
+      'conversation bubbles stay where they were',
+    );
+    assert.deepEqual(
+      folded.map((i) => (i.kind === 'work' ? 'work' : i.kind === 'message' ? (i as Extract<typeof i, { kind: 'message' }>).role : i.kind)),
+      ['user', 'work', 'assistant', 'assistant'],
+      'order: user, work (at first machinery), narration, answer',
+    );
+    assert.equal(w.key, `work-${w.parts[0].key}`, 'key is derived from the part keys');
+  });
+
+  test('turn fold: an unanswered turn is left exactly as built', () => {
+    const live = [
+      msg({ id: 'u1', role: 'user', content: 'hi', timestamp: 1_700_000_000 }),
+      msg({ id: 'r1', content: '', reasoning: 'thinking…', timestamp: 1_700_000_001 }),
+      msg({ id: 'c1', content: '', timestamp: 1_700_000_002, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'terminal', arguments: '{}' } }] }),
+    ] as never as Parameters<typeof buildItems>[0];
+    const flat = buildItems(live);
+    assert.deepEqual(foldTurnWork(flat), flat, 'no answer yet -> no fold');
+    assert.equal(foldTurnWork([]).length, 0, 'an empty thread stays empty');
+  });
+
+  test('turn fold: two answered turns fold separately', () => {
+    const rows = [
+      ...(turnRows() as unknown[]),
+      msg({ id: 'u2', role: 'user', content: 'again', timestamp: 1_700_000_100 }),
+      msg({ id: 'c4', content: '', timestamp: 1_700_000_101, tool_calls: [{ id: 'call_4', type: 'function', function: { name: 'write_file', arguments: '{}' } }] }),
+      msg({ id: 't4', role: 'tool', tool_call_id: 'call_4', tool_name: 'write_file', content: 'ok', timestamp: 1_700_000_102 }),
+      msg({ id: 'a2', content: 'done again', timestamp: 1_700_000_120 }),
+    ] as never as Parameters<typeof buildItems>[0];
+    const folded = foldTurnWork(buildItems(rows));
+    const works = folded.filter((i) => i.kind === 'work');
+    assert.equal(works.length, 2, 'one Work row per answered turn');
+    assert.equal((works[0] as { toolCount: number }).toolCount, 3);
+    assert.equal((works[1] as { toolCount: number }).toolCount, 1);
+  });
+
+  test('turn fold: the title matches the official app — "Worked for 45 sec · 3 tools"', async () => {
+    await inLanguage('en', () => {
+      assert.equal(workTitle({ durationMs: 45_000, toolCount: 3 }), 'Worked for 45 sec · 3 tools');
+      assert.equal(workTitle({ durationMs: 45_000, toolCount: 1 }), 'Worked for 45 sec · 1 tool');
+      assert.equal(workTitle({ durationMs: 90_000, toolCount: 0 }), 'Worked for 1 min', 'under a minute -> sec, else min');
+      assert.equal(workTitle({ durationMs: 3_600_000, toolCount: 2 }), 'Worked for 1 hr · 2 tools');
+      assert.equal(workTitle({ durationMs: null, toolCount: 2 }), 'Worked · 2 tools', 'no timestamps -> bare Worked');
+      assert.equal(workDuration(30), '1 sec', 'a sub-second turn still says something');
+      assert.equal(workDuration(null), null);
+      assert.equal(workDuration(-5), null);
+    });
+    assert.match(workTitle({ durationMs: 45_000, toolCount: 3 }), /Trabalhou/, 'and PT has its own phrasing');
+  });
+
+  test('turn fold: runs are described by verbs ("ran 2 commands", "read 3 files")', async () => {
+    const calls = (names: string[]) => names.map((name, i) => ({ id: `c${i}`, name, args: '', result: null, ok: true }));
+    await inLanguage('en', () => {
+      assert.equal(toolRunSummary({ calls: calls(['terminal', 'execute_code', 'read_file']), count: 3, names: [] }), 'ran 2 commands · read 1 file');
+      assert.equal(toolRunSummary({ calls: calls(['web_search', 'web_search']), count: 2, names: [] }), 'searched the web 2 times');
+      assert.equal(toolRunSummary({ calls: calls(['write_file', 'patch', 'web_extract', 'mystery']), count: 4, names: [] }), 'edited 2 files · read 1 webpage · made 1 tool call');
+      assert.equal(toolRunSummary({ calls: calls(['mystery']), count: 1, names: ['mystery'] }), 'made 1 tool call', 'unknown -> made N tool calls');
+      assert.equal(toolRunSummary({ calls: [], count: 2, names: [] }), 'made 2 tool calls', 'a count with no calls never vanishes');
+    });
+    assert.equal(toolKindOf('mcp__filesystem__read_file'), 'reads', 'a prefixed name still classifies');
+    assert.equal(toolKindOf(''), 'other');
+  });
+
+  test('turn fold: the setting defaults ON, is additive, and the thread reads it', () => {
+    assert.equal(DEFAULT_SETTINGS.foldTurns, true, 'fresh install folds turns');
+    const screen = read(join('app', 'thread', '[id].tsx'));
+    assert.match(screen, /foldTurnWork\(built\)/, 'the thread applies the fold');
+    assert.match(screen, /settings\.foldTurns === false \? built : foldTurnWork\(built\)/, 'and honours the switch');
+    assert.match(screen, /item\.kind === 'work'/, 'the renderer draws the work row');
+    assert.match(screen, /workTitle\(item\)/, 'with the pure title');
+    assert.match(screen, /toolRunSummary\(item\)/, 'and the verb summary on tool cards');
+    const settingsScreen = read(join('app', 'settings.tsx'));
+    assert.match(settingsScreen, /t\.settings\.messages\.foldLabel/, 'Settings -> Messages has the switch');
+    assert.match(settingsScreen, /update\(\{ foldTurns: value \}\)/, 'and it saves at once');
+    assert.equal(defaultExpanded({ kind: 'work' }), false, 'a work row opens shut like other machinery');
+    assert.equal(isExpanded({ kind: 'work', key: 'w' }, new Set(['w'])), true, 'and one tap opens it');
+  });
+}
 
 // ─────────────────────────────────────────────────────── report ──
   let index = 0;
