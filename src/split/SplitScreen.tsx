@@ -24,6 +24,7 @@ import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   LayoutAnimation,
   PanResponder,
@@ -44,7 +45,7 @@ import { SignIn } from '../connect/SignIn';
 import { useFocus } from '../focus/useFocus';
 import { softColour, solidColour } from '../logic/colours';
 import { t, useLanguage } from '../i18n';
-import type { FeedSession, SessionRowModel } from '../logic/rosterFeed';
+import { conversations, type FeedSession, type SessionRowModel } from '../logic/rosterFeed';
 import type { RailEntry } from '../perso/rail';
 import { parseActive, railEntries, railOrder } from '../perso/rail';
 import { PersoRail, railWidthFor } from '../perso/PersoRail';
@@ -196,6 +197,28 @@ export function SplitScreen() {
     const members = roster.sections.members ?? {};
     return Object.keys(members).filter((name) => members[name] === folderFilter);
   }, [folderFilter, roster.sections]);
+
+  /** Conversations only: cron runs cannot be opened and made "some sessions" 404 from Activity. */
+  const activitySessions = useMemo(() => conversations(roster.allSessions as unknown as FeedSession[]), [roster.allSessions]);
+
+  /**
+   * 0.36.0 — the roster has no live channel for OTHER sessions' turns (a thread's socket only
+   * carries its own), so a finished turn would stay "Running" until a manual pull. A quiet poll
+   * every 5 s re-reads session.list's is_active and the buckets follow (no spinner: `quietRefresh`).
+   */
+  const appActive = useRef(true);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      appActive.current = state === 'active';
+    });
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (appActive.current) void roster.quietRefresh();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [roster.quietRefresh]);
 
   const configured = Boolean(settings.baseUrl?.trim()) && Boolean(settings.apiKey?.trim());
 
@@ -406,14 +429,13 @@ export function SplitScreen() {
     [active, labelOf, roster.sessionGroupActions, rowFor, styles],
   );
 
-  /** Focus mini strip: short titles, avatars, the selected row glows; tapping another row switches. */
-  const renderStrip = useCallback(
-    ({ item }: { item: SplitItem }) => {
-      if (item.kind !== 'session') return null;
-      const model = item.model;
+  /** Focus mini strip row: short title, avatar, a status dot (spinner while running). */
+  const stripRowFor = useCallback(
+    (model: SessionRowModel, spinner = false) => {
       const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
       return (
         <Pressable
+          key={`strip:${model.profile}:${model.id}`}
           onPress={() => {
             if (isSelected) {
               setFocusView('expanded');
@@ -435,10 +457,31 @@ export function SplitScreen() {
           <Text style={[styles.stripTitle, isSelected && styles.stripTitleSelected]} numberOfLines={1}>
             {retractTitle(model.title)}
           </Text>
+          {spinner ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
+            <View style={[styles.stripDot, { backgroundColor: DOT_COLOUR[model.state] ?? colors.faint }]} />
+          )}
         </Pressable>
       );
     },
     [labelOf, roster.avatarUrls, selected, styles],
+  );
+
+  /** Focus mini strip: bucket headers (unread → read; running is the dock) and their rows. */
+  const renderStrip = useCallback(
+    ({ item }: { item: SplitItem }) => {
+      if (item.kind === 'header') {
+        return (
+          <View style={styles.stripBucket} accessibilityRole="header">
+            <Text style={styles.stripBucketLabel}>{item.bucket === 'unread' ? t.perso.unread : t.perso.read}</Text>
+          </View>
+        );
+      }
+      if (item.kind !== 'session') return null;
+      return stripRowFor(item.model);
+    },
+    [stripRowFor],
   );
 
   if (!configured) {
@@ -473,6 +516,7 @@ export function SplitScreen() {
       >
         <Ionicons name="menu" size={22} color={colors.text} />
       </Pressable>
+      {mode === 'main' ? (
       <Pressable
         onPress={searchOpen ? () => { setSearchOpen(false); setQuery(''); } : () => setSearchOpen(true)}
         accessibilityRole="button"
@@ -483,6 +527,8 @@ export function SplitScreen() {
       >
         <Ionicons name="search-outline" size={20} color={searchOpen ? colors.accent : colors.text} />
       </Pressable>
+      ) : null}
+      {mode === 'main' ? (
       <Pressable
         onPress={() => setActivityOpen(true)}
         accessibilityRole="button"
@@ -492,6 +538,7 @@ export function SplitScreen() {
       >
         <Ionicons name="pulse-outline" size={20} color={colors.text} />
       </Pressable>
+      ) : null}
       <Pressable
         onPress={mode === 'focus' ? leaveFocus : enterFocus}
         accessibilityRole="button"
@@ -508,16 +555,20 @@ export function SplitScreen() {
         ) : null}
       </Pressable>
       {/* 0.32.0 — no layers button: the Perso page is a phone view and has no place on the iPad. */}
-      <View style={styles.toolbarSpacer} />
-      <Pressable
-        onPress={() => router.push('/settings')}
-        accessibilityRole="button"
-        accessibilityLabel={t.a11y.settings}
-        hitSlop={8}
-        style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
-      >
-        <Ionicons name="settings-outline" size={20} color={colors.text} />
-      </Pressable>
+      {mode === 'main' ? (
+        <>
+          <View style={styles.toolbarSpacer} />
+          <Pressable
+            onPress={() => router.push('/settings')}
+            accessibilityRole="button"
+            accessibilityLabel={t.a11y.settings}
+            hitSlop={8}
+            style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
+          >
+            <Ionicons name="settings-outline" size={20} color={colors.text} />
+          </Pressable>
+        </>
+      ) : null}
     </View>
   );
 
@@ -528,7 +579,7 @@ export function SplitScreen() {
           data={items}
           keyExtractor={(item) => item.key}
           renderItem={renderStrip}
-          contentContainerStyle={{ paddingTop: insets.top, paddingBottom: insets.bottom + space.xl }}
+          contentContainerStyle={{ paddingTop: insets.top, paddingBottom: space.xs }}
           ListHeaderComponent={
             <Pressable
               onPress={() => setFocusView('expanded')}
@@ -546,6 +597,15 @@ export function SplitScreen() {
             </View>
           }
         />
+        {running.length ? (
+          <View style={styles.runningDock}>
+            {running.map((model) => stripRowFor(model, true))}
+            <View style={[styles.stripHeader, { paddingBottom: insets.bottom + space.xs }]}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text style={styles.stripBucketLabel}>{t.perso.running}</Text>
+            </View>
+          </View>
+        ) : null}
       </View>
     ) : (
       <View style={[styles.listPane, { width: paneWidth }]}>
@@ -645,8 +705,12 @@ export function SplitScreen() {
                   onPress={() => setListCollapsed(false)}
                   accessibilityRole="button"
                   accessibilityLabel={t.split.expandList}
-                  style={styles.railColumn}
+                  style={styles.collapsedRail}
                 >
+                  {/* 0.36.0 — the hamburger stays in the top-left slot it has when expanded. */}
+                  <View style={styles.collapsedMenu}>
+                    <Ionicons name="menu" size={22} color={colors.text} />
+                  </View>
                   {railEl}
                 </Pressable>
               ) : (
@@ -668,13 +732,13 @@ export function SplitScreen() {
       <View style={styles.chatPane}>
         {focusHidden ? (
           <Pressable
-            onPress={() => setFocusView('mini')}
+            onPress={() => setFocusView('expanded')}
             accessibilityRole="button"
             accessibilityLabel={t.split.expandList}
             hitSlop={8}
-            style={styles.focusHandle}
+            style={styles.collapsedMenuAbs}
           >
-            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+            <Ionicons name="menu" size={22} color={colors.text} />
           </Pressable>
         ) : null}
         {selected ? (
@@ -705,12 +769,20 @@ export function SplitScreen() {
       <ActivitySheet
         visible={activityOpen}
         backend={backend}
-        sessions={roster.allSessions}
+        sessions={activitySessions}
         profile={active ?? ''}
         onClose={() => setActivityOpen(false)}
         onOpen={(sessionId, profile) => {
           setActivityOpen(false);
-          setSelected({ id: sessionId, ...(profile ? { profile } : {}) });
+          // 0.36.0 — open the LIVE continuation (`resolved_id`), never the ancestor id: opening a
+          // compacted session by its stored id answered 404 from the gateway.
+          const rows = roster.allSessions as unknown as (FeedSession & { resolved_id?: string | null })[];
+          const match =
+            rows.find((row) => String(row.id) === sessionId && String(row.profile ?? 'default') === (profile || 'default')) ??
+            rows.find((row) => String(row.id) === sessionId);
+          const openId = String(match?.resolved_id ?? sessionId);
+          const openProfile = match ? String(match.profile ?? 'default') : profile;
+          setSelected(openProfile ? { id: openId, profile: openProfile } : { id: openId });
         }}
       />
     </View>
@@ -725,6 +797,25 @@ const makeStyles = (scale: TextScaleStep) => {
     railColumn: { flexDirection: 'row', alignItems: 'stretch' },
     listPane: { minWidth: 0 },
     chatPane: { flex: 1, minWidth: 0, position: 'relative' },
+    collapsedRail: { alignItems: 'center' },
+    collapsedMenu: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginTop: space.xs },
+    collapsedMenuAbs: {
+      position: 'absolute',
+      top: 4,
+      left: space.sm,
+      zIndex: 30,
+      width: 36,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.md,
+      backgroundColor: colors.panel,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    stripDot: { width: 8, height: 8, borderRadius: 4 },
+    stripBucket: { paddingHorizontal: space.xs, paddingVertical: 2, alignItems: 'center' },
+    stripBucketLabel: { color: colors.muted, fontSize: scalePx(scale, 9), fontWeight: '800', letterSpacing: 0.4, textTransform: 'uppercase' },
     focusHandle: {
       position: 'absolute',
       left: 0,

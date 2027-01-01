@@ -14123,7 +14123,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
 
     const focused = buildSplitList({ profile: 'work', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
     assert.deepEqual(names(focused), ['b'], 'focus mode draws only the Focus entries');
-    assert.ok(!focused.items.some((i) => i.kind === 'header'), 'and no bucket headers in focus mode');
+    assert.ok(focused.items.some((i) => i.kind === 'header'), 'focus is bucketed too (unread/read headers)');
     const focusedOther = buildSplitList({ profile: 'home', sessions, focus: [{ profile: 'work', sessionId: 'b' }] });
     assert.deepEqual(names(focusedOther), ['b'], 'focus mode ignores the rail selection');
 
@@ -14444,6 +14444,55 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(split, /backend\s*\n?\s*\.profileSessions\(name, SPLIT_PAGE\)/, 'each gets its own 500-row page');
     assert.match(split, /const SPLIT_PAGE = 500;/, 'the same pane-sized window');
     assert.match(split, /const extra = Object\.entries\(pages\)\.flatMap\(\(\[, rows\]\) => rows\);/, 'merged into the feed for the model');
+  });
+
+  test('0.36.0: hamburger slots, focus toolbar trimmed, mini strip dots + buckets + Running dock', () => {
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+
+    // main collapsed: hamburger in the top-left slot above the rail
+    assert.match(split, /style=\{styles\.collapsedRail\}\s*>\s*\{\/\* 0\.36\.0/, 'the collapsed sidebar is a column with the hamburger on top');
+    assert.match(split, /<View style=\{styles\.collapsedMenu\}>\s*<Ionicons name="menu" size=\{22\}/, 'a hamburger icon sits at the top-left in collapsed main');
+
+    // focus: no search / activity / settings; hidden shows the hamburger (not the mid-screen arrow)
+    assert.match(split, /\{mode === 'main' \? \(\s*<Pressable\s+onPress=\{searchOpen/, 'search only in main');
+    assert.match(split, /\{mode === 'main' \? \(\s*<Pressable\s+onPress=\{\(\) => setActivityOpen\(true\)\}/, 'activity only in main');
+    assert.match(split, /\{mode === 'main' \? \(\s*<>\s*<View style=\{styles\.toolbarSpacer\} \/>/, 'settings only in main');
+    assert.ok(!/focusHidden \? \(\s*<Pressable\s+onPress=\{\(\) => setFocusView\('mini'\)\}/.test(split), 'no old mid-screen arrow handler');
+    assert.match(split, /focusHidden \? \(\s*<Pressable\s+onPress=\{\(\) => setFocusView\('expanded'\)\}[\s\S]{0,260}styles\.collapsedMenuAbs[\s\S]{0,200}<Ionicons name="menu" size=\{22\}/, 'the hidden focus sidebar shows a hamburger at the top-left');
+    assert.ok(!/styles\.focusHandle/.test(split), 'the old edge handle style is gone');
+
+    // mini strip: dots, bucket headers, Running docked at the bottom
+    assert.match(split, /const stripRowFor = useCallback\(/, 'the strip row is its own renderer');
+    assert.match(split, /styles\.stripDot, \{ backgroundColor: DOT_COLOUR\[model\.state\] \?\? colors\.faint \}/, 'strip rows carry the status dot');
+    assert.match(split, /if \(item\.kind === 'header'\) \{\s*return \(\s*<View style=\{styles\.stripBucket\}/, 'the strip draws the bucket headers');
+    assert.match(split, /\{running\.map\(\(model\) => stripRowFor\(model, true\)\)\}/, 'and its Running rows spin at the bottom');
+    assert.match(split, /<ActivityIndicator size="small" color=\{colors\.accent\} \/>\s*<Text style=\{styles\.stripBucketLabel\}>\{t\.perso\.running\}<\/Text>/, 'under a Running header in the dock');
+
+    // Activity: only conversations, and open through resolved_id
+    assert.match(split, /conversations\(roster\.allSessions as unknown as FeedSession\[\]\)/, 'Activity gets conversations only (cron runs 404)');
+    assert.match(split, /const openId = String\(match\?\.resolved_id \?\? sessionId\);/, 'the open id is the live continuation (resolved_id)');
+
+    // real-time-ish status: quiet poll
+    const roster = read(join('src', 'roster', 'useRoster.ts'));
+    assert.match(roster, /if \(options\?\.quiet\) \{/, 'a quiet load with no spinner');
+    assert.match(roster, /quietRefresh: useCallback\(\(\) => loadAll\(\{ quiet: true \}\), \[loadAll\]\)/, 'exposed as quietRefresh');
+    assert.match(split, /if \(appActive\.current\) void roster\.quietRefresh\(\);/, 'the split polls while active');
+    assert.match(split, /\}, 5000\);/, 'every 5 s');
+
+    // focus mode model bucketing
+    const mk = (id: string, extra: Record<string, unknown> = {}) =>
+      ({ id, profile: 'work', title: `S ${id}`, preview: 'p', source: 'app', last_active: 1_700_000_100, last_read_at: 1_700_000_200, ...extra }) as unknown as FeedSession;
+    const focusList = buildSplitList({
+      profile: null,
+      sessions: [mk('a'), mk('b', { last_read_at: 1_700_000_000 }), mk('c', { is_active: true })],
+      focus: [{ profile: 'work', sessionId: 'a' }, { profile: 'work', sessionId: 'b' }, { profile: 'work', sessionId: 'c' }],
+    });
+    assert.deepEqual(
+      focusList.items.map((i) => (i.kind === 'header' ? `${i.bucket}:${i.count}` : i.kind === 'session' ? i.model.id : '')),
+      ['unread:1', 'b', 'read:1', 'a'],
+      'focus list: unread bucket, then read bucket',
+    );
+    assert.deepEqual(focusList.running.map((m) => m.id), ['c'], 'and the running entry is the dock');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

@@ -330,14 +330,18 @@ export function useRoster() {
 
   // ── the two calls that build the roster ─────────────────────────────────────
   const loadAll = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; quiet?: boolean }) => {
       if (!configured) {
         setLoading(false);
         return;
       }
       const token = loadToken.current + 1;
       loadToken.current = token;
-      if (options?.silent) setRefreshing(true);
+      // 0.36.0 — `quiet` is the background poll: no indicator at all. Reusing `silent` would flash
+      // the pull-to-refresh spinner in the list every few seconds.
+      if (options?.quiet) {
+        /* no spinner */
+      } else if (options?.silent) setRefreshing(true);
       else setLoading(true);
 
       // The profile list and the feed are INDEPENDENT: one failing must not blank the other.
@@ -1168,6 +1172,8 @@ export function useRoster() {
     openProfile,
     toggleProfile,
     refresh,
+    /** 0.36.0 — the silent poll the split uses to keep Running states honest (no spinner). */
+    quietRefresh: useCallback(() => loadAll({ quiet: true }), [loadAll]),
     createSession,
     /** 0.22.0 — `Apropos ▸ From this session`, the thread's own action from a roster row. */
     aproposSession,

@@ -128,16 +128,23 @@ export function buildSplitList(input: {
     return models;
   };
 
-  // ── focus: one flat stream, newest activity first ──────────────────────────
+  // ── focus: the Focus entries, bucketed too (0.36.0 — the mini strip shows dots grouped by
+  //    status, running last) ─────────────────────────────────────────────────────────────────────
   if (input.focus) {
-    return {
-      items: modelsFor(list).map((model) => ({
-        kind: 'session' as const,
-        key: `session:${model.profile}:${model.id}`,
-        model,
-      })),
-      running: [],
+    const models = modelsFor(list);
+    const sessionById = new Map(list.map((session) => [session.id, session]));
+    const bucketFor = (model: SessionRowModel): SplitBucket => {
+      const session = sessionById.get(model.id);
+      return session ? bucketOf(session, input.live) : 'read';
     };
+    const items: SplitItem[] = [];
+    for (const bucket of ['unread', 'read'] as const) {
+      const rows = models.filter((model) => bucketFor(model) === bucket);
+      if (!rows.length) continue;
+      items.push({ kind: 'header', key: `header:focus:${bucket}`, bucket, count: rows.length });
+      for (const model of rows) items.push({ kind: 'session', key: `session:focus:${bucket}:${model.profile}:${model.id}`, model });
+    }
+    return { items, running: models.filter((model) => bucketFor(model) === 'running') };
   }
 
   // ── the profile order (All: roster order, then whatever the feed/groups mention) ──
