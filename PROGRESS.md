@@ -4833,3 +4833,15 @@ after docker prune). Docker build dir left root-owned → `sudo chown -R` run af
 - `npm ci` ERESOLVE fix: react-dom pinned 19.2.3 (Expo SDK 57's own pair) — lock updated.
 - IPA copied to HQ Windows `C:\Users\ny200\Downloads\personae-0.28.0-split-unsigned.ipa`; Sideloadly (already
   installed there, with iTunes) install pending Pedro's Apple ID sign-in.
+
+### 0.29.0 iOS pairing fix — ATS for private/Tailscale ranges (2027-01-01)
+
+First iPad run: app signed in to the dashboard in the in-app browser, then fell to the QR step and the
+support bundle showed every probe `HTTP 0 · 0 ms` for `http://100.106.51.x:9119`. Root cause: iOS 17+
+ATS refuses plain http to an IP unless the range is named; `NSAllowsLocalNetworking` only covers local
+addresses, so 100.64/10 (Tailscale) was blocked while Safari (no ATS) worked. Fix: `NSExceptionDomains`
+CIDR entries (100.64/10, 10/8, 172.16/12, 192.168/16) with `NSExceptionAllowsInsecureHTTPLoads`; kept
+`NSAllowsLocalNetworking`, no `NSAllowsArbitraryLoads`. Also: the wizard's native loopback sign-in button
+is now drawn only where `loopbackAvailable()` (Android), so on iOS the pairing page is the one door.
+Suite 494/494. CI run 53173591636 → `dist/personae-0.28.0-split-unsigned.ipa` (Info.plist verified to
+carry the four ranges), copied to HQ Windows Downloads. Install pending.
