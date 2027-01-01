@@ -4883,3 +4883,15 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   `roster.sections` and `roster.sectionActions.toggle` (writes the synced sections document). The
   phone's Perso view and the drawer pass nothing and keep the flat rail.
 - Suite 501/501. CI 53190292660 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
+
+## 0.34.0 — folder faces, group boxes, and every group drawn (2027-01-01)
+
+- Sections design: Section now carries color/face/icon/image from sections-v1 (normalizeSections
+  validates and keeps them; writeSectionsOp no longer strips the desk's folder design); the rail
+  renders the desktop face — image, mapped codicon glyph (folderIcons.ts), or a 2×2 collage of up to
+  4 member avatars — on a soft colour fill, with the section name under it and the members' light.
+- Session groups are boxes: outline in the group colour + soft fill (0.22) around header and rows
+  (colours.ts converts the desk's hsl() strings to rgba/hex); model yields groupbox items.
+- Missing groups: the list now walks every profile that holds groups, even with no sessions in hand
+  (before, only profiles present in the loaded list got their groups).
+- Suite 504/504. CI 53193980328 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
