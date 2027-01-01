@@ -14437,6 +14437,15 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     );
   });
 
+  test('0.35.1: the profiles that hold groups get their own page — All view can draw their members', () => {
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /const groupProfiles = useMemo\(\(\) => Object\.keys\(roster\.prefs\.sessionGroups \?\? \{\}\)/, 'every profile that holds groups');
+    assert.match(split, /if \(active\) names\.add\(active\);/, 'plus the selected profile');
+    assert.match(split, /backend\s*\n?\s*\.profileSessions\(name, SPLIT_PAGE\)/, 'each gets its own 500-row page');
+    assert.match(split, /const SPLIT_PAGE = 500;/, 'the same pane-sized window');
+    assert.match(split, /const extra = Object\.entries\(pages\)\.flatMap\(\(\[, rows\]\) => rows\);/, 'merged into the feed for the model');
+  });
+
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
     const signIn = read(join('src', 'connect', 'SignIn.tsx'));
     assert.match(signIn, /pairPageUrl\(checked\.value, settings\.deviceLabel\), 'personae:\/\/connect'\)/, 'opens the in-app pairing page with the app=1 flag');

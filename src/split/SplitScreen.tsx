@@ -105,8 +105,9 @@ export function SplitScreen() {
   const [activityOpen, setActivityOpen] = useState(false);
   const [live, setLive] = useState<ReadonlySet<string>>(() => liveRequestSessions());
   const [leftWidth, setLeftWidth] = useState<number | null>(null);
-  /** The selected profile's own page (500): groups can hold sessions older than the recents window. */
-  const [page, setPage] = useState<{ profile: string; sessions: FeedSession[] } | null>(null);
+  /** Per-profile pages (500) for every profile that holds groups (+ the selected one): a group's
+   *  members are often older than the shared recents window, so All view would show empty boxes. */
+  const [pages, setPages] = useState<Record<string, FeedSession[]>>({});
   /** A rail FOLDER selected: the list narrows to the profiles in that section (0.35.0). */
   const [folderFilter, setFolderFilter] = useState<string | null>(null);
   /** The pinned Running dock: open by default, folds upward under its header. */
@@ -140,29 +141,37 @@ export function SplitScreen() {
     if (next !== active) selectProfile(next);
   }, [active, names, selectProfile]);
 
-  // The selected profile's own page, fetched when the rail moves (silently: the feed already draws).
+  // Pages for the profiles that hold groups, plus whichever profile the rail has selected.
+  const groupProfiles = useMemo(() => Object.keys(roster.prefs.sessionGroups ?? {}), [roster.prefs.sessionGroups]);
+  const wantedPages = useMemo(() => {
+    const names = new Set<string>(groupProfiles);
+    if (active) names.add(active);
+    return [...names];
+  }, [active, groupProfiles]);
+  const wantedKey = wantedPages.join('\u0000');
   useEffect(() => {
-    if (!active) {
-      setPage(null);
-      return;
-    }
     let alive = true;
-    void backend
-      .profileSessions(active, SPLIT_PAGE)
-      .then((rows) => {
-        if (alive) setPage({ profile: active, sessions: rows as unknown as FeedSession[] });
-      })
-      .catch(() => undefined);
+    for (const name of wantedKey ? wantedKey.split('\u0000') : []) {
+      if (pages[name]) continue;
+      void backend
+        .profileSessions(name, SPLIT_PAGE)
+        .then((rows) => {
+          if (alive) setPages((previous) => ({ ...previous, [name]: rows as unknown as FeedSession[] }));
+        })
+        .catch(() => undefined);
+    }
     return () => {
       alive = false;
     };
-  }, [active, backend]);
+    // `wantedKey` is the list; `pages` is read only to skip an already-loaded profile.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedKey, backend]);
 
   const feedSessions = useMemo<FeedSession[]>(() => {
     const base = roster.allSessions as unknown as FeedSession[];
-    if (page && active && page.profile === active) return [...base, ...page.sessions];
-    return base;
-  }, [roster.allSessions, page, active]);
+    const extra = Object.entries(pages).flatMap(([, rows]) => rows);
+    return extra.length ? [...base, ...extra] : base;
+  }, [roster.allSessions, pages]);
 
   const rail = useMemo<RailEntry[]>(
     () =>
