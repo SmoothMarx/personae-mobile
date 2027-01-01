@@ -4845,3 +4845,15 @@ CIDR entries (100.64/10, 10/8, 172.16/12, 192.168/16) with `NSExceptionAllowsIns
 is now drawn only where `loopbackAvailable()` (Android), so on iOS the pairing page is the one door.
 Suite 494/494. CI run 53173591636 → `dist/personae-0.28.0-split-unsigned.ipa` (Info.plist verified to
 carry the four ranges), copied to HQ Windows Downloads. Install pending.
+
+## 0.30.0 — iPad split rework (2027-01-01)
+
+Pedro's list after the first usable build: one-screen sign-in; carry the groups and every synced
+preference; hamburger to collapse the list (hamburger or a profile disc expands it); a draggable
+pane separator; focus mode as a variant of the main view (list = focus entries, rail hidden, a
+touch on the chat retracts the list to a 12-char title strip, a touch on the strip expands it);
+no Apropos glyph in the pane header. Implemented per his clarifications (one screen = address + one
+Sign in button -> dashboard -> "Continuar na app"; retracted strip = ~12-char titles; sync scope =
+everything the desktop pane syncs). Suite 496/496, tsc clean. CI run 53181870789 ->
+dist/personae-0.28.0-split-unsigned.ipa (bundle carries buildSplitList + the new strings), copied to
+HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
