@@ -30,8 +30,9 @@ import { sessionSortModeFor, sortSessions } from '../logic/sessionSort';
 export type FocusRef = { profile: string; sessionId: string };
 
 export type SplitItem =
+  /** One group BOX: its heading and (unless collapsed) its session rows, painted as one unit. */
   | {
-      kind: 'group';
+      kind: 'groupbox';
       key: string;
       profile: string;
       id: string;
@@ -39,6 +40,8 @@ export type SplitItem =
       color: string | null;
       count: number;
       collapsed: boolean;
+      /** The rows drawn inside the box (empty when collapsed). */
+      sessions: SessionRowModel[];
     }
   | { kind: 'session'; key: string; model: SessionRowModel };
 
@@ -112,18 +115,26 @@ export function buildSplitList(input: {
     }));
   }
 
-  // ── main: per-profile blocks, grouped by session-groups-v1 ────────────────
+  // ── main: per-profile group boxes from session-groups-v1, then loose sessions ──
   const present: string[] = [];
   for (const session of list) {
     const p = profileOf(session);
     if (!present.includes(p)) present.push(p);
   }
-  const order = input.profile !== null
-    ? [input.profile]
-    : [
-        ...(input.profileOrder ?? []).filter((name) => present.includes(name)),
-        ...present.filter((name) => !(input.profileOrder ?? []).includes(name)),
-      ];
+  const order: string[] = [];
+  const add = (name: string | null | undefined) => {
+    const n = String(name ?? '');
+    if (n && !order.includes(n)) order.push(n);
+  };
+  if (input.profile !== null) {
+    add(input.profile);
+  } else {
+    for (const name of input.profileOrder ?? []) add(name);
+    for (const name of present) add(name);
+    // 0.35.0 — a profile that holds groups but no session in hand still draws those groups; its
+    // profile name may exist nowhere else (0.34.0 showed groups only for profiles with sessions).
+    for (const name of Object.keys(input.sessionGroups ?? {})) add(name);
+  }
   const allowed = input.profile === null && input.filters && input.filters.profiles.length
     ? new Set(input.filters.profiles)
     : null;
@@ -132,7 +143,6 @@ export function buildSplitList(input: {
   for (const profile of order) {
     if (allowed && !allowed.has(profile)) continue;
     let mine = list.filter((session) => profileOf(session) === profile);
-    if (!mine.length) continue;
     const mode = sessionSortModeFor(input.sessionSort ?? undefined, profile);
     mine = sortSessions(mine, mode, input.sessionOrder?.[profile]);
     const models = modelsFor(mine, profile);
@@ -140,23 +150,27 @@ export function buildSplitList(input: {
     const blocks = sessionGroupBlocks(models, input.sessionGroups ?? undefined, profile);
     for (const block of blocks) {
       if (block.group) {
+        const drawn = block.sessionIds
+          .map((id) => byId.get(id))
+          .filter((model): model is SessionRowModel => Boolean(model));
         out.push({
-          kind: 'group',
+          kind: 'groupbox',
           key: `group:${profile}:${block.id}`,
           profile,
           id: block.id,
           name: block.name,
           color: block.group.color ?? null,
-          // What the rows in hand can draw; a group whose members are all outside the loaded window
-          // still paints its heading (count 0) — a synced folder that renders nothing looks unsynced.
-          count: block.sessionIds.filter((id) => byId.has(id)).length,
+          // Count what the box can draw; a group whose members are all outside the loaded window
+          // still paints (count 0) — a synced folder that renders nothing looks unsynced.
+          count: drawn.length,
           collapsed: block.collapsed,
+          sessions: block.collapsed ? [] : drawn,
         });
-        if (block.collapsed) continue;
-      }
-      for (const id of block.sessionIds) {
-        const model = byId.get(id);
-        if (model) out.push({ kind: 'session', key: `session:${model.profile}:${model.id}`, model });
+      } else {
+        for (const id of block.sessionIds) {
+          const model = byId.get(id);
+          if (model) out.push({ kind: 'session', key: `session:${model.profile}:${model.id}`, model });
+        }
       }
     }
   }

@@ -135,17 +135,36 @@ export function filterSessions(sessions: FeedSession[], active: string | null): 
  * The desk's own builder is `railBlocks` in the plugin (`desktop/plugin.js`): sections first in the
  * model's order, then ungrouped — this is that ordering without a pointer's drag handle.
  */
+/** The folder DESIGN fields a section carries in `sections-v1` (0.34.0 — the desk's own folder face). */
+export type RailSectionDesign = {
+  color?: string;
+  face?: string;
+  icon?: string;
+  image?: string;
+};
+
 export type RailBlock =
   | { kind: 'entry'; key: string; entry: RailEntry }
-  | { kind: 'group'; key: string; id: string; name: string; collapsed: boolean; count: number; entries: RailEntry[] };
+  | {
+      kind: 'group';
+      key: string;
+      id: string;
+      name: string;
+      collapsed: boolean;
+      count: number;
+      /** The discs drawn beneath the folder: its members unless it is folded. */
+      entries: RailEntry[];
+      /** Every member, folded or not (the collage face draws these). */
+      members: RailEntry[];
+    } & RailSectionDesign;
 
 export function railBlocks(input: {
   entries: RailEntry[];
-  sections?: {
-    sections?: { id: string; name: string }[];
+  sections?: ({
+    sections?: ({ id: string; name: string } & RailSectionDesign)[];
     members?: Record<string, string>;
     collapsed?: string[];
-  } | null;
+  }) | null;
 }): RailBlock[] {
   const [all, ...discs] = input.entries ?? [];
   const out: RailBlock[] = [];
@@ -170,7 +189,12 @@ export function railBlocks(input: {
       name: section.name,
       collapsed: folded,
       count: mine.length,
+      members: mine,
       entries: folded ? [] : mine,
+      ...(section.color ? { color: String(section.color) } : {}),
+      ...(section.face ? { face: String(section.face) } : {}),
+      ...(section.icon ? { icon: String(section.icon) } : {}),
+      ...(section.image ? { image: String(section.image) } : {}),
     });
   }
   for (const entry of discs) {

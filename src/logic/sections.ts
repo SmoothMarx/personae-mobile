@@ -22,7 +22,24 @@
  *     than a promise.
  */
 
-export type Section = { id: string; name: string };
+export type Section = {
+  id: string;
+  name: string;
+  /**
+   * 0.34.0 — the folder's DESIGN, as the desktop pane stores it in `sections-v1`:
+   *   color  the backdrop (a swatch string, `hsl(h s% l%)` on the desk)
+   *   face   which face is chosen — a picture, a glyph, or the collage of its members
+   *   icon   the desktop glyph name (a codicon name; the rail maps what it knows)
+   *   image  a data:image/… URL
+   * Carried so the iPad rail can draw the same folder the desk draws — and so a sections write
+   * from this app never strips another client's design (the normaliser used to rebuild every
+   * section as `{id, name}`; writeSectionsOp then wrote that back).
+   */
+  color?: string;
+  face?: 'image' | 'icon' | 'collage';
+  icon?: string;
+  image?: string;
+};
 
 export const SORT_MODES = ['activity', 'name', 'sessions', 'manual'] as const;
 export type SortMode = (typeof SORT_MODES)[number];
@@ -73,7 +90,16 @@ export function normalizeSections(value: unknown): SectionsModel {
     const name = String(record.name ?? '').trim();
     if (!id || !name || seen.has(id)) continue;
     seen.add(id);
-    sections.push({ id, name });
+    const clean: Section = { id, name };
+    const color = typeof record.color === 'string' ? record.color.trim() : '';
+    if (color) clean.color = color;
+    const icon = typeof record.icon === 'string' ? record.icon.trim() : '';
+    if (icon) clean.icon = icon;
+    const image = typeof record.image === 'string' && /^data:image\//.test(record.image) ? record.image : '';
+    if (image) clean.image = image;
+    const face = String(record.face ?? '');
+    if (face === 'image' || face === 'icon' || face === 'collage') clean.face = face;
+    sections.push(clean);
   }
 
   const members: Record<string, string> = {};

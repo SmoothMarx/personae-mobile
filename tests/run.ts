@@ -283,6 +283,7 @@ import {
 // asserted here rather than by eye on a phone.
 import { buildPerso, persoBucket, persoState, PERSO_PAGE } from '../src/perso/model';
 import { filterSessions, parseActive, railBlocks, railEntries, railOrder } from '../src/perso/rail';
+import { parseRgb, softColour, solidColour } from '../src/logic/colours';
 import type { FeedSession } from '../src/logic/rosterFeed';
 import { CHAT_MIN_WIDTH, FOCUS_STRIP_WIDTH, LEFT_MIN_WIDTH, SPLIT_MIN_WIDTH, clampLeftWidth, defaultLeftWidth, isSplitWidth, retractTitle } from '../src/split/layout';
 import { buildSplitList } from '../src/split/model';
@@ -14103,19 +14104,24 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     };
 
     const out = buildSplitList({ profile: 'work', sessions, sessionGroups: groups as never });
-    assert.equal(out[0].kind, 'group', 'the group heading opens the list');
+    assert.equal(out[0].kind, 'groupbox', 'the group is one BOX: heading + its rows');
     assert.equal((out[0] as { name: string }).name, 'Clients');
     assert.equal((out[0] as { color: string | null }).color, 'blue', 'the colour comes from session-groups-v1');
     assert.equal((out[0] as { count: number }).count, 1);
+    const box = out[0] as { sessions: { id: string }[] };
+    assert.deepEqual(box.sessions.map((m) => m.id), ['a'], 'the member row lives INSIDE the box');
     const ids = out.filter((i) => i.kind === 'session').map((i) => (i.kind === 'session' ? i.model.id : ''));
-    assert.deepEqual(ids, ['a', 'b'], 'grouped member first, then the ungrouped tail');
+    assert.deepEqual(ids, ['b'], 'then the ungrouped tail draws bare after the boxes');
 
     const collapsed = buildSplitList({
       profile: 'work',
       sessions,
       sessionGroups: { work: { ...groups.work, collapsed: ['g1'] } } as never,
     });
-    assert.ok(!collapsed.some((i) => i.kind === 'session' && i.model.id === 'a'), 'a collapsed group hides its sessions');
+    const shut = collapsed[0] as { kind: string; collapsed: boolean; sessions: unknown[]; count: number };
+    assert.equal(shut.kind, 'groupbox');
+    assert.equal(shut.sessions.length, 0, 'a collapsed group hides its sessions');
+    assert.equal(shut.count, 1, 'the heading still counts the member it holds');
     assert.equal(collapsed.filter((i) => i.kind === 'session').length, 1, 'its ungrouped sibling still draws');
 
     assert.equal(buildSplitList({ profile: 'home', sessions }).length, 0, 'a hidden session is not drawn by default');
@@ -14244,19 +14250,36 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     };
 
     const all = buildSplitList({ profile: null, profileOrder: ['work', 'home'], sessions, sessionGroups: groups as never });
-    const groupNames = all.filter((i) => i.kind === 'group').map((i) => `${(i as { profile: string }).profile}/${(i as { name: string }).name}`);
+    const groupNames = all.filter((i) => i.kind === 'groupbox').map((i) => `${(i as { profile: string }).profile}/${(i as { name: string }).name}`);
     assert.deepEqual(groupNames, ['work/Clients', 'work/Old work', 'home/Home'], 'All mode carries every profile’s groups in the roster order');
-    const zero = all.find((i) => i.kind === 'group' && (i as { name: string }).name === 'Old work') as { count: number } | undefined;
+    const zero = all.find((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Old work') as { count: number } | undefined;
     assert.equal(zero?.count, 0, 'a group whose members are outside the loaded window still paints its heading (count 0)');
-    const allIds = all.filter((i) => i.kind === 'session').map((i) => (i as { model: { id: string } }).model.id);
-    assert.deepEqual(allIds, ['a', 'b', 'c', 'd'], 'sessions follow their group blocks across profiles');
+    const drawn: string[] = [];
+    for (const item of all) {
+      if (item.kind === 'groupbox') drawn.push(...item.sessions.map((model) => model.id));
+      else if (item.kind === 'session') drawn.push(item.model.id);
+    }
+    assert.deepEqual(drawn, ['a', 'b', 'c', 'd'], 'rows draw inside their boxes, then the ungrouped tail');
+
+    // 0.34.0 — a profile that holds groups but has NO session in hand still paints its boxes.
+    const onlyGroups = buildSplitList({
+      profile: null,
+      profileOrder: ['work'],
+      sessions: [mk('a', 'work')],
+      sessionGroups: { ...groups, secretary: { groups: [{ id: 'x1', name: 'Admin Stuff', apropos: false, color: null }], members: {}, order: ['x1'], collapsed: [] } } as never,
+    });
+    assert.ok(
+      onlyGroups.some((i) => i.kind === 'groupbox' && (i as { name: string }).name === 'Admin Stuff'),
+      'a profile whose groups exist but whose sessions are not loaded still shows those groups (0.33.0 dropped them)',
+    );
 
     const deduped = buildSplitList({ profile: 'work', sessions: [...sessions, mk('a', 'work')] });
-    assert.equal(
-      deduped.filter((i) => i.kind === 'session').length,
-      2,
-      'the same session from the recents feed and the profile page appears once',
-    );
+    const dedupedIds: string[] = [];
+    for (const item of deduped) {
+      if (item.kind === 'groupbox') dedupedIds.push(...item.sessions.map((model) => model.id));
+      else if (item.kind === 'session') dedupedIds.push(item.model.id);
+    }
+    assert.deepEqual(dedupedIds, ['a', 'b'], 'the same session from the recents feed and the profile page appears once');
   });
 
   test('0.33.0: the rail carries the profile folders (sections-v1), as the desktop pane does', () => {
@@ -14326,6 +14349,97 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const listPane = split.slice(split.indexOf('const listColumn = showList ? ('));
     assert.ok(!/\{toolbar\}/.test(listPane), 'the list pane no longer carries its own copy of the toolbar');
   });
+
+  test('0.34.0: colours parse from the desk\'s hsl strings and the soft fills are real rgba', () => {
+    const rgb = parseRgb('hsl(30 68% 58%)');
+    assert.ok(rgb, 'the desk writes hsl(H S% L%) with spaces and the rail can read it');
+    assert.deepEqual([rgb!.r, rgb!.g, rgb!.b], [221, 148, 75]);
+    assert.equal(solidColour('hsl(30 68% 58%)'), '#dd944b', 'opaque form for a border');
+    assert.equal(softColour('hsl(30 68% 58%)', 0.22), 'rgba(221, 148, 75, 0.22)', 'soft fill for the group box');
+    assert.equal(solidColour('#0a0'), '#00aa00', 'hex is passed through');
+    assert.equal(parseRgb('not-a-colour'), null, 'and garbage returns null rather than painting');
+  });
+
+  test('0.34.0: folder design survives the sections round-trip (colour, face, icon, image)', () => {
+    const raw = {
+      sections: [
+        {
+          id: 's1',
+          name: 'Work',
+          color: 'hsl(30 68% 58%)',
+          face: 'icon',
+          icon: 'rocket',
+          image: 'data:image/png;base64,AAAA',
+        },
+        { id: 's2', name: 'Plain' },
+        { id: 's3', name: 'Junk', face: 'weird', image: 'http://not-a-data-url' },
+      ],
+      members: { a: 's1' },
+      collapsed: [],
+      order: {},
+      sort: {},
+    };
+    const model = normalizeSections(raw);
+    const s1 = model.sections[0];
+    assert.equal(s1.color, 'hsl(30 68% 58%)', 'the backdrop colour is kept');
+    assert.equal(s1.face, 'icon', 'the chosen face is kept');
+    assert.equal(s1.icon, 'rocket', 'the glyph is kept');
+    assert.equal(s1.image, 'data:image/png;base64,AAAA', 'the picture is kept');
+    assert.equal(model.sections[1].face, undefined, 'no face means undefined, not a bogus default');
+    assert.equal(model.sections[2].face, undefined, 'an unknown face is dropped');
+    assert.equal(model.sections[2].image, undefined, 'a non-data image URL is dropped');
+
+    // A sections write from this app must not strip what the desk wrote (0.33.0 normalise rebuilt
+    // every section as {id, name} and writeSectionsOp wrote that back).
+    const toggled = applySectionsOp(model, { kind: 'toggle', id: 's1' });
+    assert.equal((toggled.sections[0] as { icon?: string }).icon, 'rocket', 'a toggle keeps the design');
+    const renamed = applySectionsOp(model, { kind: 'rename', id: 's1', name: 'Work 2' });
+    assert.equal((renamed.sections[0] as { face?: string }).face, 'icon', 'a rename keeps the design');
+
+    const blocks = railBlocks({
+      entries: railEntries({ profiles: [{ name: 'a' }, { name: 'b' }], sessions: [], allLabel: 'All' }),
+      sections: { ...model, sections: model.sections.slice(0, 2) },
+    });
+    const folder = blocks[1] as { kind: string; color?: string; face?: string; icon?: string; image?: string; members: unknown[] };
+    assert.equal(folder.kind, 'group');
+    assert.equal(folder.color, 'hsl(30 68% 58%)', 'railBlocks carries the colour to the face');
+    assert.equal(folder.icon, 'rocket');
+    assert.equal(folder.members.length, 1, 'members travel even when the folder is folded (the mosaic needs them)');
+
+    const rail = read(join('src', 'perso', 'PersoRail.tsx'));
+    assert.match(rail, /face === 'image' \? \(\s*<Image/, 'the image face draws the picture');
+    assert.match(rail, /face === 'icon' \? \(\s*<Ionicons name=\{folderIcon\(block\.icon\)/, 'the icon face draws the mapped glyph');
+    assert.match(rail, /<FolderCollage members=\{block\.members\}/, 'the collage face draws its members');
+    assert.match(rail, /function FolderCollage/, 'a 2×2 mosaic of up to four member faces');
+    assert.match(rail, /COLLAGE_MAX = 4/, 'up to four, like the desk');
+    assert.match(rail, /styles\.folderLabel\} numberOfLines=\{1\}[\s\S]{0,40}block\.name/, 'the title sits under the face');
+    assert.match(rail, /softColour\(block\.color, 0\.22\)/, 'the face is filled with the colour softly');
+    assert.match(rail, /const face = folderFaceOf\(block\)/, 'the face choice follows the desk (stored face, image, icon, else collage)');
+    const icons = read(join('src', 'perso', 'folderIcons.ts'));
+    assert.match(icons, /rocket: 'rocket-outline'/, 'codicon names map to Ionicons');
+    assert.match(icons, /\?\? 'folder-outline'/, 'an unknown glyph falls back to the folder, never a blank face');
+  });
+
+  test('0.34.0: a session group draws as the desk\'s box — outline in its colour, soft colour fill around header and rows', () => {
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /import \{ softColour, solidColour \} from '\.\.\/logic\/colours'/, 'colours come from the pure helper');
+    assert.match(split, /if \(item\.kind === 'groupbox'\) \{/, 'the group renders as a box');
+    assert.match(split, /const fill = softColour\(item\.color, 0\.22\);/, 'the box is filled with the group colour, softly (desk: 22%)');
+    assert.match(split, /const edge = solidColour\(item\.color\) \?\? colors\.border;/, 'and outlined in the colour itself');
+    assert.match(
+      split,
+      /style=\{\[styles\.groupBox, \{ borderColor: edge, backgroundColor: fill \?\? colors\.panel \}\]\}/,
+      'box style carries both',
+    );
+    assert.match(split, /\{item\.sessions\.map\(\(model\) => rowFor\(model\)\)\}/, 'the members render inside the box');
+    assert.match(split, /groupBox: \{\s*marginHorizontal: space\.xs,\s*marginTop: space\.xs,\s*borderRadius: radius\.md,\s*borderWidth: 1,/, 'box chrome');
+
+    const model = read(join('src', 'split', 'model.ts'));
+    assert.match(model, /kind: 'groupbox'/, 'the pure model yields group boxes');
+    assert.match(model, /sessions: block\.collapsed \? \[\] : drawn,/, 'a collapsed box holds no rows');
+    assert.match(model, /for \(const name of Object\.keys\(input\.sessionGroups \?\? \{\}\)\) add\(name\);/, 'profiles that only hold groups (no sessions in hand) are still walked');
+  });
+
 
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

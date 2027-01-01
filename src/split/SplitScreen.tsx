@@ -41,6 +41,7 @@ import { Avatar } from '../Avatar';
 import { liveRequestSessions, subscribeLiveRequests } from '../api/backend';
 import { SignIn } from '../connect/SignIn';
 import { useFocus } from '../focus/useFocus';
+import { softColour, solidColour } from '../logic/colours';
 import { t, useLanguage } from '../i18n';
 import type { FeedSession, SessionRowModel } from '../logic/rosterFeed';
 import type { RailEntry } from '../perso/rail';
@@ -260,32 +261,14 @@ export function SplitScreen() {
     setFocusView((current) => (current === 'expanded' ? 'mini' : current === 'mini' ? 'hidden' : current));
   }, [mode]);
 
-  const renderItem = useCallback(
-    ({ item }: { item: SplitItem }) => {
-      if (item.kind === 'group') {
-        return (
-          <Pressable
-            onPress={() => roster.sessionGroupActions.toggle(item.profile, item.id)}
-            accessibilityRole="button"
-            accessibilityLabel={t.roster.sessionGroups.toggle(item.name, item.count)}
-            accessibilityState={{ expanded: !item.collapsed }}
-            style={({ pressed }) => [styles.groupRow, pressed && styles.pressed]}
-          >
-            <Ionicons name={item.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
-            <View style={[styles.groupSwatch, { backgroundColor: item.color ?? colors.border }]} />
-            <Text style={styles.groupName} numberOfLines={1}>
-              {active === null ? `${labelOf(item.profile)} · ${item.name}` : item.name}
-            </Text>
-            <Text style={styles.groupCount}>{item.count}</Text>
-          </Pressable>
-        );
-      }
-      const { model } = item;
+  const rowFor = useCallback(
+    (model: SessionRowModel) => {
       const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
       const showAvatar = mode === 'focus';
       const showLabel = mode === 'focus' || active === null;
       return (
         <Pressable
+          key={`${model.profile}:${model.id}`}
           onPress={() => openRow(model)}
           accessibilityRole="button"
           accessibilityLabel={model.title}
@@ -323,7 +306,39 @@ export function SplitScreen() {
         </Pressable>
       );
     },
-    [active, labelOf, mode, openRow, roster.avatarUrls, roster.sessionGroupActions, selected, styles],
+    [active, labelOf, mode, openRow, roster.avatarUrls, selected, styles],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: SplitItem }) => {
+      if (item.kind === 'groupbox') {
+        // 0.34.0 — the desktop pane's group BOX: the group's own colour outlines the box and fills
+        // it softly (header and rows share the paint). 0.33.0 drew a flat heading row over plain rows.
+        const fill = softColour(item.color, 0.22);
+        const edge = solidColour(item.color) ?? colors.border;
+        return (
+          <View style={[styles.groupBox, { borderColor: edge, backgroundColor: fill ?? colors.panel }]}>
+            <Pressable
+              onPress={() => roster.sessionGroupActions.toggle(item.profile, item.id)}
+              accessibilityRole="button"
+              accessibilityLabel={t.roster.sessionGroups.toggle(item.name, item.count)}
+              accessibilityState={{ expanded: !item.collapsed }}
+              style={({ pressed }) => [styles.groupRow, pressed && styles.pressed]}
+            >
+              <Ionicons name={item.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
+              <View style={[styles.groupSwatch, { backgroundColor: edge }]} />
+              <Text style={styles.groupName} numberOfLines={1}>
+                {active === null ? `${labelOf(item.profile)} · ${item.name}` : item.name}
+              </Text>
+              <Text style={styles.groupCount}>{item.count}</Text>
+            </Pressable>
+            {item.sessions.map((model) => rowFor(model))}
+          </View>
+        );
+      }
+      return rowFor(item.model);
+    },
+    [active, labelOf, roster.sessionGroupActions, rowFor, styles],
   );
 
   /** Focus mini strip: short titles, avatars, the selected row glows; tapping another row switches. */
@@ -678,15 +693,19 @@ const makeStyles = (scale: TextScaleStep) => {
       fontSize: scalePx(scale, font.small),
     },
     list: { flex: 1 },
+    groupBox: {
+      marginHorizontal: space.xs,
+      marginTop: space.xs,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      overflow: 'hidden',
+    },
     groupRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: space.xs,
       paddingHorizontal: space.sm,
       paddingVertical: space.xs + 2,
-      backgroundColor: colors.panelAlt,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
     },
     groupSwatch: { width: 10, height: 10, borderRadius: 3 },
     groupName: { flex: 1, color: colors.text, fontSize: scalePx(scale, font.small), fontWeight: '700' },

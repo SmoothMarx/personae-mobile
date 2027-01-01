@@ -19,13 +19,15 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '../Avatar';
 import { t } from '../i18n';
 import { dotColorKey } from '../logic/lights';
 import type { RailEntry } from './rail';
+import { folderIcon } from './folderIcons';
 import { railBlocks, type RailBlock } from './rail';
+import { solidColour, softColour } from '../logic/colours';
 import { colors, space } from '../theme';
 import { useTextScale } from '../SettingsContext';
 import { scalePx, type TextScaleStep } from '../textScale';
@@ -44,6 +46,65 @@ const BEAD_COLOUR: Record<'amber' | 'green' | 'grey', string> = {
   green: colors.green,
   grey: colors.faint,
 };
+
+/** The three faces a folder may wear, chosen exactly as the desktop pane chooses (`folderFace`). */
+function folderFaceOf(block: { face?: string; icon?: string; image?: string }): 'image' | 'icon' | 'collage' {
+  const stored = String(block.face ?? '');
+  if (stored === 'image' && block.image) return 'image';
+  if (stored === 'icon' && block.icon) return 'icon';
+  if (stored) return 'collage';
+  if (block.image) return 'image';
+  return block.icon ? 'icon' : 'collage';
+}
+
+/** A folder's light is the loudest of its members' (never a count — the rail shows no number). */
+function folderRollupState(members: RailEntry[]): 'needs-input' | 'unread' | 'idle' {
+  let state: 'needs-input' | 'unread' | 'idle' = 'idle';
+  for (const member of members) {
+    if (member.rollup.state === 'needs-input') return 'needs-input';
+    if (member.rollup.state === 'unread') state = 'unread';
+  }
+  return state;
+}
+
+const FOLDER_RADIUS = 10;
+const COLLAGE_MAX = 4;
+
+/** Up to four member faces in the folder's square: one member is the face, more make a 2×2 mosaic. */
+function FolderCollage(props: { members: RailEntry[]; size: number }): React.ReactElement | null {
+  const tiles = props.members.slice(0, COLLAGE_MAX);
+  if (!tiles.length) return null;
+  const side = tiles.length === 1 ? props.size : Math.floor((props.size - 1) / 2);
+  return (
+    <View
+      style={{
+        width: props.size,
+        height: props.size,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignContent: 'center',
+        justifyContent: 'center',
+        gap: 1,
+        borderRadius: FOLDER_RADIUS,
+        overflow: 'hidden',
+      }}
+    >
+      {tiles.map((member) => (
+        <View
+          key={String(member.profile)}
+          style={{
+            width: side,
+            height: side,
+            borderRadius: tiles.length === 1 ? FOLDER_RADIUS : 3,
+            overflow: 'hidden',
+          }}
+        >
+          <Avatar name={String(member.profile)} label={member.label} source={member.avatarUrl} size={side} />
+        </View>
+      ))}
+    </View>
+  );
+}
 
 export function PersoRail(props: {
   entries: RailEntry[];
@@ -109,6 +170,9 @@ export function PersoRail(props: {
       >
         {blocks.map((block) => {
           if (block.kind === 'entry') return renderDisc(block.key, block.entry);
+          const face = folderFaceOf(block);
+          const fill = softColour(block.color, 0.22) ?? colors.panel;
+          const edge = block.collapsed ? colors.border : solidColour(block.color) ?? colors.muted;
           return (
             <React.Fragment key={block.key}>
               <Pressable
@@ -117,16 +181,36 @@ export function PersoRail(props: {
                 accessibilityLabel={`${block.name} (${block.count})`}
                 accessibilityState={{ expanded: !block.collapsed }}
                 hitSlop={4}
-                style={({ pressed }) => [styles.item, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.item, styles.folderItem, pressed && styles.pressed]}
               >
-                <View style={[styles.disc, styles.folderDisc]}>
-                  <Ionicons name={block.collapsed ? 'folder-outline' : 'folder-open-outline'} size={18} color={colors.muted} />
+                <View
+                  style={[
+                    styles.folderFace,
+                    { width: disc, height: disc, backgroundColor: fill, borderColor: edge },
+                  ]}
+                >
+                  {face === 'image' ? (
+                    <Image
+                      source={{ uri: block.image }}
+                      style={{ width: disc, height: disc, borderRadius: FOLDER_RADIUS }}
+                      resizeMode="cover"
+                    />
+                  ) : face === 'icon' ? (
+                    <Ionicons name={folderIcon(block.icon) as React.ComponentProps<typeof Ionicons>['name']} size={Math.round(disc * 0.5)} color={colors.text} />
+                  ) : block.members.length ? (
+                    <FolderCollage members={block.members} size={disc} />
+                  ) : (
+                    <Ionicons
+                      name={block.collapsed ? 'folder-outline' : 'folder-open-outline'}
+                      size={18}
+                      color={colors.muted}
+                    />
+                  )}
                 </View>
-                {block.count > 0 ? (
-                  <View style={styles.folderBadge}>
-                    <Text style={styles.folderBadgeText}>{block.count}</Text>
-                  </View>
-                ) : null}
+                <View style={[styles.bead, { backgroundColor: BEAD_COLOUR[dotColorKey(folderRollupState(block.members))] }]} />
+                <Text style={styles.folderLabel} numberOfLines={1}>
+                  {block.name}
+                </Text>
               </Pressable>
               {block.entries.map((entry) => renderDisc(`child:${block.id}:${String(entry.profile)}`, entry))}
             </React.Fragment>
@@ -182,25 +266,19 @@ const makeStyles = (scale: TextScaleStep) => {
       borderWidth: 2,
       borderColor: colors.bg,
     },
-    folderDisc: {
-      backgroundColor: colors.panel,
-      borderColor: colors.border,
-      borderWidth: 1,
-    },
-    folderBadge: {
-      position: 'absolute',
-      right: 0,
-      bottom: 0,
-      minWidth: 16,
-      height: 16,
-      paddingHorizontal: 3,
-      borderRadius: 8,
+    folderItem: { width: disc + 8, height: disc + 22, gap: 2 },
+    folderFace: {
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: colors.panelAlt,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
+      borderRadius: FOLDER_RADIUS,
+      borderWidth: 1,
+      overflow: 'hidden',
     },
-    folderBadgeText: { color: colors.muted, fontSize: scalePx(scale, 10), fontWeight: '700' },
+    folderLabel: {
+      width: disc + 6,
+      textAlign: 'center',
+      color: colors.faint,
+      fontSize: scalePx(scale, 10),
+    },
     });
 };
