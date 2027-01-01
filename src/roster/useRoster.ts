@@ -99,6 +99,8 @@ import {
 import { linksFor, markFor } from '../logic/aproposMarks';
 import { rowIdentities } from '../logic/identity';
 import { pruneFocus } from '../focus/useFocus';
+import { FOCUS_SYNC_KEY, type FocusOp } from '../focus/model';
+import { focusStore } from '../focus/store';
 import { profileSlug } from './plusMenu';
 import { profileEchoDisagreement } from '../logic/profileEcho';
 import { loadLastSeen, saveLastSeen } from '../settingsStore';
@@ -197,7 +199,7 @@ export function useRoster() {
      * empty `drafts-v1` and let a server value seed over a document this phone already owns. One gate,
      * one truth: when `prefsReady` is true, every local shared document is known.
      */
-    void Promise.all([loadRosterPrefs(), draftStore.ready()]).then(([value]) => {
+    void Promise.all([loadRosterPrefs(), draftStore.ready(), focusStore.ready()]).then(([value]) => {
       if (!alive) return;
       setPrefs(value);
       setPrefsReady(true);
@@ -212,7 +214,7 @@ export function useRoster() {
 
   // ── options sync (0.6.0): groups/sort + session colours shared with the desktop pane ──
   const { activeUrl } = useConnectivity();
-  const { sync, status: syncStatus, writeSections } = useUiSync({
+  const { sync, status: syncStatus, writeSections, writeFocus } = useUiSync({
     enabled: configured && settings.surface === 'dashboard',
     baseUrl: activeUrl || settings.baseUrl,
     token: settings.apiKey,
@@ -223,6 +225,12 @@ export function useRoster() {
       // by `at` (a newer local sentence survives) and writes through to the device copy.
       if (key === DRAFTS_SYNC_KEY) {
         void draftStore.adopt(value);
+        return;
+      }
+      // 0.28.0 — the Focus (Target) list arrives as its own document. It goes to the focus store,
+      // which publishes the new array so the roster, Perso and /focus redraw.
+      if (key === FOCUS_SYNC_KEY) {
+        focusStore.adopt(value);
         return;
       }
       setPrefs((current) => {
@@ -249,6 +257,23 @@ export function useRoster() {
   );
 
   /**
+   * 0.28.0 — PUSH THE FOCUS LIST, entry-wise.
+   *
+   * The store queues an idempotent patch for every local change (add / remove / keep 5 more days /
+   * prune). `writeFocus` is the read-merge-write writer for `focus-v1` (the key is in
+   * `ENTRY_WISE_KEYS`, so `noteLocal` deliberately refuses it — a whole-document write from this
+   * phone's reading is exactly what must not happen). Registered here because the roster is where
+   * the sync instance lives; the store is module-level so the /focus screen and the menu share it.
+   */
+  useEffect(() => {
+    focusStore.setPusher(async (op: FocusOp) => {
+      const result = await writeFocus(op);
+      return Boolean(result?.written);
+    });
+    return () => focusStore.setPusher(null);
+  }, [writeFocus]);
+
+  /**
    * 0.15.1 — RE-READ ON FOREGROUND.
    *
    * The sync had no read-back path at all: an edit made at the desk (a group renamed, coloured or
@@ -258,7 +283,11 @@ export function useRoster() {
    */
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void sync.current?.refresh().catch(() => undefined);
+      if (state === 'active') {
+        void sync.current?.refresh().catch(() => undefined);
+        // Retry any focus op that could not be written (offline / no route) now that we are back.
+        void focusStore.flushPending();
+      }
     });
     return () => subscription.remove();
   }, [sync]);

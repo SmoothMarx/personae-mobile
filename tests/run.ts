@@ -64,6 +64,7 @@ import {
   buildPut,
   createUiSync,
   EMPTY_META,
+  writeFocusOp,
   writeSectionsOp,
   type PutBody,
   type Remote,
@@ -115,8 +116,10 @@ import {
 import { isLaunchProfileBasename, profileEchoDisagreement } from '../src/logic/profileEcho';
 // 0.27.0 F1 — Focus mode's pure model (the desktop pane's Target list, ported).
 import {
+  FOCUS_DOC_STORE_KEY,
   FOCUS_SNOOZE_MS,
   FOCUS_STORE_KEY,
+  FOCUS_SYNC_KEY,
   FOCUS_TTL_MS,
   focusDays,
   focusEntryFor,
@@ -127,7 +130,10 @@ import {
   pruneFocusEntries,
   removeFocusEntry,
   toggleFocusEntries,
+  type FocusDoc,
+  type FocusOp,
 } from '../src/focus/model';
+import { createFocusStore } from '../src/focus/store';
 // 0.27.0 T3 — turn-level fold (the official Nous Android app's "Worked for …" row).
 import { foldTurnWork, toolKindOf, toolRunSummary, workDuration, workTitle } from '../src/logic/turnFold';
 // 0.16.0 — the five pure modules this release adds, and the store the card and the dot share.
@@ -13593,10 +13599,24 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(layout, /Stack\.Screen name="focus"/, 'the /focus route is registered');
 
     const hook = read(join('src', 'focus', 'useFocus.ts'));
-    assert.match(hook, /FOCUS_STORE_KEY/, 'the store uses the focus key');
-    assert.match(hook, /storeSet\(FOCUS_STORE_KEY/, 'and writes the device-local store');
+    // 0.28.0 — the list is a shared document now: the store READS the legacy array key for
+    // migration and writes ONLY the synced document key (`personae.focus.v1`).
+    const storeSrc = read(join('src', 'focus', 'store.ts'));
+    assert.match(storeSrc, /loadLegacy: \(\) => storeGet\(FOCUS_STORE_KEY\)/, 'the legacy array is read once for migration');
+    assert.match(storeSrc, /saveDoc: \(value\) => storeSet\(FOCUS_DOC_STORE_KEY/, 'and only the synced document is written');
+    assert.equal(storeSrc.includes('storeSet(FOCUS_STORE_KEY'), false, 'the legacy key is NEVER written again');
+    assert.equal(
+      storeSrc.includes('storeDelete(FOCUS_STORE_KEY') || storeSrc.includes('deleteItemAsync(FOCUS_STORE_KEY'),
+      false,
+      'and the legacy data is never deleted',
+    );
+    assert.match(hook, /focusStore/, 'the hook reads the shared focus store');
     const rosterHook = read(join('src', 'roster', 'useRoster.ts'));
     assert.match(rosterHook, /pruneFocus\(profile, \[\.\.\.ids\]\)/, 'deleting a conversation prunes its focus entries');
+    assert.match(rosterHook, /focusStore\.adopt\(value\)/, 'a remote focus payload is adopted by the store');
+    assert.match(rosterHook, /focusStore\.ready\(\)/, 'the store is hydrated in the prefs gate, before the sync starts');
+    assert.match(rosterHook, /focusStore\.setPusher/, 'a local focus change is pushed through the entry-wise writer');
+    assert.match(read(join('src', 'sync', 'uiSync.ts')), /export async function writeFocusOp/, 'the writer reads the desk document first');
 
     const screen = read(join('app', 'focus.tsx'));
     assert.match(screen, /focusListRows\(focus\.entries, persoList\.sessions\)/, 'the screen filters the same feed');
@@ -13604,8 +13624,231 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(screen, /focusDays\(item\.entry, now\)/, 'and counts the days from the entry');
 
     assert.equal(FOCUS_STORE_KEY, 'personae-focus-v1');
+    assert.equal(FOCUS_DOC_STORE_KEY, 'personae.focus.v1');
+    assert.equal(FOCUS_SYNC_KEY, 'focus-v1');
     assert.ok(stringsFor('en').focus.add.length > 0 && stringsFor('pt').focus.add.length > 0);
     assert.notEqual(stringsFor('en').focus.expiredAsk(3), stringsFor('pt').focus.expiredAsk(3));
+  });
+}
+
+// ────────────────────────────── 0.28.0: Focus sync (`focus-v1`, entry-wise) ──
+{
+  const NOW = 1_700_000_000_000;
+
+  test('0.28.0: the legacy focus array migrates into the shared entry map — legacy key never written', async () => {
+    const writes: Record<string, string> = {};
+    const store = createFocusStore({
+      loadDoc: async () => null,
+      loadLegacy: async () =>
+        JSON.stringify([
+          { profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+          { profile: 'work', sessionId: 's1', addedAt: NOW },
+          { profile: 'home', sessionId: 's2', addedAt: NOW },
+          { profile: '', sessionId: 'junk', addedAt: NOW },
+        ]),
+      saveDoc: async (value) => {
+        writes[FOCUS_DOC_STORE_KEY] = value;
+      },
+    });
+    await store.ready();
+    const doc = store.snapshot();
+    assert.deepEqual(Object.keys(doc), ['home:s2', 'work:s1'], 'the document is the server entry map, keyed profile:sessionId');
+    assert.deepEqual(doc['work:s1'], {
+      profile: 'work',
+      sessionId: 's1',
+      addedAt: NOW,
+      dueAt: NOW + FOCUS_TTL_MS,
+    }, 'a missing dueAt is defaulted exactly as the array API did');
+    assert.deepEqual(doc['home:s2'], {
+      profile: 'home',
+      sessionId: 's2',
+      addedAt: NOW,
+      dueAt: NOW + FOCUS_TTL_MS,
+    });
+    assert.equal(FOCUS_STORE_KEY in writes, false, 'the legacy key is never written again');
+    assert.equal(FOCUS_DOC_STORE_KEY in writes, true, 'the synced document is persisted');
+    assert.deepEqual(
+      store.entries().map((e) => `${e.profile}:${e.sessionId}`),
+      ['home:s2', 'work:s1'],
+      'the array the UI reads is unchanged',
+    );
+
+    // The migration queues ONE merge op for the shared document (never a whole-document seed).
+    const ops: FocusOp[] = [];
+    store.setPusher(async (op) => {
+      ops.push(op);
+      return true;
+    });
+    await store.flushPending();
+    assert.equal(ops.length, 1, 'one seed op');
+    assert.equal(ops[0].kind, 'merge', 'a merge — entries the desk already has are carried through');
+
+    // A NON-EMPTY synced document is never re-seeded from the legacy array.
+    const second = createFocusStore({
+      loadDoc: async () => writes[FOCUS_DOC_STORE_KEY],
+      loadLegacy: async () => JSON.stringify([{ profile: 'other', sessionId: 'x', addedAt: NOW }]),
+      saveDoc: async () => undefined,
+    });
+    await second.ready();
+    assert.equal('other:x' in second.snapshot(), false, 'the legacy array cannot overwrite an existing shared list');
+    assert.deepEqual(second.entries().map((e) => `${e.profile}:${e.sessionId}`), ['home:s2', 'work:s1']);
+
+    // MUTATION: seed from legacy unconditionally → the `other:x` assertion goes red; write the legacy
+    // key in the store → `FOCUS_STORE_KEY in writes` goes red; make the store write an array → the
+    // `Object.keys(doc)` assertion goes red.
+  });
+
+  test('0.28.0: removing a focus entry is a tombstone, and only changed entries travel', async () => {
+    const deskDoc: FocusDoc = {
+      'work:s1': { profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+      'work:s2': { profile: 'work', sessionId: 's2', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+    };
+    const puts: PutBody[] = [];
+    const remote = {
+      get: async () => ({ keys: { 'focus-v1': { value: deskDoc, rev: 7 } } }),
+      put: async (body: PutBody) => {
+        puts.push(body);
+        return { keys: {} };
+      },
+    };
+    const removed = await writeFocusOp(remote as never, { kind: 'remove', profile: 'work', sessionId: 's2' });
+    assert.equal(removed.written, true);
+    assert.equal(puts.length, 1);
+    assert.deepEqual(puts[0].tombstones, [{ key: 'focus-v1', entry: 'work:s2', rev: 8 }], 'the removal is an entry tombstone');
+    assert.deepEqual(puts[0].keys, {}, 'no whole document is sent — nothing else can be wiped');
+    assert.deepEqual(
+      Object.keys((removed as { document: FocusDoc }).document),
+      ['work:s1'],
+      "the desk's other entry survives in the merged document",
+    );
+
+    // Adding on the phone sends ONLY the added entry, merged into the desk's document.
+    puts.length = 0;
+    const added = await writeFocusOp(remote as never, {
+      kind: 'toggle',
+      targets: [{ profile: 'home', ids: ['s3'] }],
+      now: NOW,
+    });
+    assert.equal(added.written, true);
+    assert.deepEqual(Object.keys(puts[0].keys['focus-v1'].value), ['home:s3'], 'only the one entry this op added');
+    assert.equal(puts[0].keys['focus-v1'].rev, 8, 'rev is the server rev read + 1');
+    assert.deepEqual(puts[0].tombstones, []);
+    const merged = (added as { document: FocusDoc }).document;
+    assert.equal(merged['work:s1'] !== undefined, true, "the desk's entry is carried through untouched");
+    assert.equal(merged['home:s3'] !== undefined, true, 'and the phone\'s entry is in the document');
+
+    // The key can never leave this surface as a whole document.
+    assert.equal(SYNC_KEY_LIST.includes('focus-v1'), true, 'focus-v1 is a synced key');
+    assert.equal(ENTRY_WISE_KEYS.has('focus-v1'), true, 'held entry-wise, like sections-v1');
+    assert.equal(DOCUMENT_KEYS.includes('focus-v1' as never), false, 'so it is not a document key');
+    assert.equal(
+      buildPut({ ...EMPTY_META, dirty: { 'focus-v1': deskDoc } } as never),
+      null,
+      'a dirty focus value never reaches the wire as a whole document',
+    );
+
+    // MUTATION: drop `focus-v1` from ENTRY_WISE_KEYS → the last two assertions go red; return a
+    // whole-document PUT from writeFocusOp → `puts[0].keys` is the full map, not `{}`.
+  });
+
+  test('0.28.0: a remote focus payload updates the array the UI reads, and a local change pushes', async () => {
+    const store = createFocusStore({
+      loadDoc: async () => null,
+      loadLegacy: async () => null,
+      saveDoc: async () => undefined,
+    });
+    await store.ready();
+    let renders = 0;
+    store.subscribe(() => {
+      renders += 1;
+    });
+    const sync = createUiSync({
+      remote: {
+        get: async () => ({
+          keys: {
+            'focus-v1': {
+              value: {
+                'desk:only': { profile: 'desk', sessionId: 'only', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+                'work:s1': { profile: 'work', sessionId: 's1', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+              },
+              rev: 4,
+            },
+          },
+        }),
+        put: async () => ({ keys: {} }),
+      },
+      loadMeta: async () => null,
+      saveMeta: async () => undefined,
+      local: () => ({ 'focus-v1': store.snapshot() as never }),
+      onRemote: (key, value) => {
+        if (key === 'focus-v1') store.adopt(value);
+      },
+      setTimer: () => 1,
+      clearTimer: () => undefined,
+    });
+    await sync.start({});
+    assert.deepEqual(
+      store.entries().map((e) => `${e.profile}:${e.sessionId}`),
+      ['desk:only', 'work:s1'],
+      'the desktop list is now the array useFocus returns',
+    );
+    assert.ok(renders >= 1, 'the store published, so every useFocus screen re-renders');
+
+    // A local change queues an idempotent entry patch for the entry-wise writer.
+    const pushed: FocusOp[] = [];
+    store.setPusher(async (op) => {
+      pushed.push(op);
+      return true;
+    });
+    store.toggle({ profile: 'home', ids: ['s9'] }, NOW);
+    await store.flushPending();
+    assert.equal(pushed.length, 1, 'the add pushed');
+    assert.deepEqual(
+      pushed[0],
+      {
+        kind: 'patch',
+        put: [{ profile: 'home', sessionId: 's9', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS }],
+        remove: [],
+      },
+      'an idempotent entry patch, not a semantic toggle',
+    );
+    assert.deepEqual(
+      store.entries().map((e) => `${e.profile}:${e.sessionId}`),
+      ['desk:only', 'home:s9', 'work:s1'],
+      'the UI array carries the desk entry AND the new local one',
+    );
+    store.remove({ profile: 'desk', sessionId: 'only' });
+    await store.flushPending();
+    assert.deepEqual(pushed[1], { kind: 'patch', put: [], remove: ['desk:only'] }, 'a removal is an entry removal');
+    store.keep({ profile: 'work', sessionId: 's1' }, NOW + 10 * 86_400_000);
+    await store.flushPending();
+    assert.equal(pushed.length, 3, 'Keep 5 more days pushes too');
+    assert.deepEqual(pushed[2], {
+      kind: 'patch',
+      put: [
+        {
+          profile: 'work',
+          sessionId: 's1',
+          addedAt: NOW,
+          dueAt: NOW + 10 * 86_400_000 + FOCUS_SNOOZE_MS,
+        },
+      ],
+      remove: [],
+    });
+
+    // An adopt while a push is queued replays the local patch on top (it is idempotent).
+    store.toggle({ profile: 'home', ids: ['s10'] }, NOW);
+    store.adopt({
+      'desk:other': { profile: 'desk', sessionId: 'other', addedAt: NOW, dueAt: NOW + FOCUS_TTL_MS },
+    });
+    assert.deepEqual(
+      store.entries().map((e) => `${e.profile}:${e.sessionId}`),
+      ['desk:other', 'home:s10'],
+      'the remote payload replaces the list (a desk removal is respected) and the pending local add survives',
+    );
+
+    // MUTATION: make `adopt` a no-op → the first deepEqual (desk list) goes red; drop `publish` from
+    // adopt → `renders` stays 0; drop the queue from a local mutation → `pushed` is empty.
   });
 }
 

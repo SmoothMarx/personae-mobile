@@ -29,6 +29,12 @@
  *                                                 call, merged into the document the server reported.
  *                                                 Never a whole-document replace — see
  *                                                 `ENTRY_WISE_KEYS`.
+ *   focus-v1           ⇄ the Focus (Target) list — { "<profile>:<sessionId>": {profile, sessionId,
+ *                                                 addedAt, dueAt} } (0.28.0). ADOPTED on every read
+ *                                                 and written ENTRY-WISE through `writeFocusOp`, one
+ *                                                 entry per op — the same rule as `sections-v1`, for
+ *                                                 the same reason: a whole-document push from a local
+ *                                                 (possibly empty) reading would wipe the desk's list.
  * The other shared keys (`hidden-v1`) describe desktop-pane features the phone does not render; the
  * phone never writes them, so it can never clobber them. Device-local state (expanded rows, search,
  * labels) never leaves the phone.
@@ -45,6 +51,13 @@
  */
 
 import { APROPOS_SYNC_KEY, mergeAproposLink, type AproposWrite } from '../logic/aproposMarks';
+import {
+  FOCUS_SYNC_KEY,
+  applyFocusOp,
+  normalizeFocusDoc,
+  type FocusDoc,
+  type FocusOp,
+} from '../focus/model';
 import {
   addSection,
   assignProfiles,
@@ -81,6 +94,10 @@ export const SYNC_KEYS = [
   // phone's list or write a guessed document over the pane's. It gets its own increment with the shape
   // read off the pane's writer, not inferred. (Pedro: hide SHOULD sync — this is sequencing, not a no.)
   'apropos-v1',
+  // 0.28.0 — the Focus (Target) list: { "<profile>:<sessionId>": {profile, sessionId, addedAt,
+  // dueAt} }. Read AND written, ENTRY-WISE (`writeFocusOp`, see `ENTRY_WISE_KEYS`): the desktop pane
+  // edits the same document, so each change is one op merged into the server's document.
+  FOCUS_SYNC_KEY,
 ] as const;
 export type SyncKey = (typeof SYNC_KEYS)[number];
 
@@ -118,8 +135,13 @@ export const READ_ONLY_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>(['session-o
  * survives — which is exactly the report: *"it lost my personal group and created another MMAPP"*.
  * The writer below applies ONE operation to the DESK's document, so an id this phone has never seen is
  * carried through untouched.
+ *
+ * 0.28.0 — `focus-v1` JOINED THIS SET for the same reason. Its entries are keyed
+ * `profile:sessionId` and both surfaces edit the same list; a whole-document push from an empty (or
+ * stale) local reading would tombstone every entry the desk holds and this phone has never seen.
+ * `writeFocusOp` reads the desk's document, applies ONE op to it, and sends only what changed.
  */
-export const ENTRY_WISE_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>([APROPOS_SYNC_KEY, 'sections-v1']);
+export const ENTRY_WISE_KEYS: ReadonlySet<SyncKey> = new Set<SyncKey>([APROPOS_SYNC_KEY, 'sections-v1', FOCUS_SYNC_KEY]);
 
 /** Keys a push may carry at all — the whole-document keys plus the entry-wise one. */
 export const WRITABLE_KEYS = SYNC_KEYS.filter((key) => !READ_ONLY_KEYS.has(key));
@@ -348,6 +370,78 @@ export async function writeSectionsOp(remote: Remote, op: SectionsOp): Promise<S
   return { written: true, document: next as unknown as Obj };
 }
 
+// ───────────────────────────────────────── 0.28.0: the entry-wise focus writer ──
+
+/** What a focus write did. `written: false` is a RESULT, never an exception. */
+export type FocusWriteResult =
+  | { written: true; document: FocusDoc }
+  | { written: false; reason: 'unreadable' | 'unsupported' | 'failed'; detail: string };
+
+/**
+ * Write ONE focus change into the shared document: READ the desk's document, apply the op to THAT,
+ * write back ONLY what changed.
+ *
+ * The same three rules as `writeSectionsOp` / `writeAproposLink`:
+ *
+ *  1. **Read first, always.** `focus-v1` is the union of both surfaces' targets. There is no local
+ *     copy entitled to replace it — a whole-value push from this phone's reading would delete every
+ *     entry the desk holds and this phone has not seen (and a removal is a tombstone, never an
+ *     omission).
+ *  2. **Apply one op.** `applyFocusOp` touches only the entries the op names.
+ *  3. **Unreadable ⇒ write NOTHING.** A GET that throws, a 404, or a slot that is not an object all
+ *     mean the phone cannot see what it would overwrite; the local list keeps the change and the
+ *     shared document is left alone.
+ *
+ * On the wire the change is ENTRY-WISE: `keys['focus-v1'].value` carries only the entries this op
+ * added or changed, and a removal is a tombstone `{key: 'focus-v1', entry: '<profile>:<sessionId>',
+ * rev}`. Entries the phone did not touch are absent from the PUT, so the server's per-entry merge
+ * keeps them. The rev is the server's rev for the key plus one.
+ */
+export async function writeFocusOp(remote: Remote, op: FocusOp): Promise<FocusWriteResult> {
+  let view: StateView | null;
+  try {
+    view = await remote.get();
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the shared options could not be read';
+    log.warn('api', `focus not written: ${detail}`);
+    return { written: false, reason: 'unreadable', detail };
+  }
+  if (view === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  if (!view.keys || typeof view.keys !== 'object') {
+    return { written: false, reason: 'unreadable', detail: 'the shared options did not enumerate their keys' };
+  }
+  const slot = view.keys[FOCUS_SYNC_KEY];
+  if (
+    slot &&
+    (slot.value === undefined || slot.value === null || typeof slot.value !== 'object' || Array.isArray(slot.value))
+  ) {
+    return { written: false, reason: 'unreadable', detail: `${FOCUS_SYNC_KEY} has no readable value` };
+  }
+  const serverDoc = normalizeFocusDoc(slot?.value ?? {});
+  const next = applyFocusOp(serverDoc, op);
+  const rev = Number(slot?.rev ?? 0) + 1;
+  // Only what this op changed travels: added/changed entries in `value`, removals as tombstones.
+  const changed: FocusDoc = {};
+  for (const [name, entry] of Object.entries(next)) {
+    if (JSON.stringify(serverDoc[name]) !== JSON.stringify(entry)) changed[name] = entry;
+  }
+  const removed = Object.keys(serverDoc).filter((name) => !(name in next));
+  // Nothing to say (a duplicate, a no-op prune): do not spend a rev.
+  if (!Object.keys(changed).length && !removed.length) return { written: true, document: next };
+  const body: PutBody = { keys: {}, tombstones: [] };
+  if (Object.keys(changed).length) body.keys[FOCUS_SYNC_KEY] = { value: changed as unknown as Obj, rev };
+  body.tombstones = removed.map((entry) => ({ key: FOCUS_SYNC_KEY, entry, rev }));
+  try {
+    const answer = await remote.put(body);
+    if (answer === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the focus list could not be written';
+    log.warn('api', `focus not written: ${detail}`);
+    return { written: false, reason: 'failed', detail };
+  }
+  return { written: true, document: next };
+}
+
 export function createUiSync(deps: SyncDeps) {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
@@ -425,6 +519,16 @@ export function createUiSync(deps: SyncDeps) {
     }
     for (const key of SYNC_KEYS) {
       if (meta.seeded[key]) continue;
+      /**
+       * 0.28.0 — an ENTRY-WISE key is never seeded from this phone's reading. Its writer reads the
+       * desk's document first (and a local seed travels as its own op — the migration `merge` for
+       * focus-v1). Setting `dirty` here would leave it stuck forever (buildPut refuses entry-wise
+       * keys) and `absorb` would then skip every remote value for that key.
+       */
+      if (ENTRY_WISE_KEYS.has(key)) {
+        meta.seeded[key] = true;
+        continue;
+      }
       const slot = view.keys?.[key];
       const serverHas = slot && isObj(slot.value) && !isEmpty(slot.value);
       if (serverHas) {

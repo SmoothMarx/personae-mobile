@@ -1,120 +1,57 @@
 /**
- * 0.27.0 F1 — the Focus list's store: one module-level state shared by every screen that reads it
- * (the roster's menu and header badge, and the /focus screen), persisted device-local under the
- * desktop's own key (`personae-focus-v1`).
+ * 0.28.0 — the Focus list's React binding. The store itself lives in `./store` and is SHARED with
+ * the desktop pane through the phone's options-sync client (`focus-v1`, an entry map keyed
+ * `profile:sessionId`). See `./store` for the migration and the push/adopt rules.
  *
- * The desktop pane keeps this list in its own plugin storage; so does the phone — the list is the
- * user's short list for THIS device, exactly like the pane view and the toasts on the desktop.
- * All the rules (normalise, toggle, due, keep, prune, lineage claim) live in `./model.ts`; this
- * file only owns the store, the listeners, and the React binding.
+ * Every function the screens import keeps the 0.27.0 signature and behaviour: the array API is
+ * unchanged — only the storage beneath it moved from a device-local array to the shared document.
  */
 
 import { useEffect, useSyncExternalStore } from 'react';
 
-import { storeGet, storeSet } from '../storage';
-import {
-  FOCUS_STORE_KEY,
-  focusPendingCount,
-  keepFocusEntry,
-  normalizeFocusEntries,
-  pruneFocusEntries,
-  removeFocusEntry,
-  toggleFocusEntries,
-  type FocusEntry,
-  type FocusTarget,
-} from './model';
-
-type FocusState = {
-  entries: FocusEntry[];
-  loaded: boolean;
-};
-
-let state: FocusState = { entries: [], loaded: false };
-let loading: Promise<void> | null = null;
-const listeners = new Set<() => void>();
-
-function publish(next: FocusState): void {
-  state = next;
-  for (const listener of [...listeners]) listener();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getSnapshot(): FocusState {
-  return state;
-}
-
-async function readStore(): Promise<void> {
-  let entries: FocusEntry[] = [];
-  try {
-    const raw = await storeGet(FOCUS_STORE_KEY);
-    entries = normalizeFocusEntries(raw ? JSON.parse(raw) : []);
-  } catch {
-    entries = [];
-  }
-  publish({ entries, loaded: true });
-}
+import { focusPendingCount, type FocusEntry, type FocusTarget } from './model';
+import { focusStore } from './store';
 
 /** Load once per process; a second caller waits on the same read. */
 export function loadFocus(): Promise<void> {
-  if (state.loaded) return Promise.resolve();
-  if (!loading) {
-    loading = readStore().finally(() => {
-      loading = null;
-    });
-  }
-  return loading;
+  return focusStore.ready();
 }
 
-/** Re-read the stored list (a screen regains focus, or another surface wrote it). */
-export async function refreshFocus(): Promise<void> {
-  await readStore();
-}
-
-function writeEntries(next: FocusEntry[]): FocusEntry[] {
-  const entries = normalizeFocusEntries(next);
-  publish({ entries, loaded: true });
-  void storeSet(FOCUS_STORE_KEY, JSON.stringify(entries)).catch(() => undefined);
-  return entries;
+/** Re-read the stored document (a screen regains focus, or another surface wrote it). */
+export function refreshFocus(): Promise<void> {
+  return focusStore.refresh();
 }
 
 /** The snapshot's entries without touching React — for callers outside a component. */
 export function focusEntries(): FocusEntry[] {
-  return state.entries;
+  return focusStore.entries();
 }
 
-/** One toggle for a menu target. Returns the next list. */
+/** One toggle for a menu target. Returns the next list and queues the entry-wise push. */
 export function toggleFocusTarget(target: FocusTarget, nowMs: number = Date.now()): FocusEntry[] {
-  return writeEntries(toggleFocusEntries(state.entries, [target], nowMs));
+  return focusStore.toggle(target, nowMs);
 }
 
 /** The row's Remove button. */
 export function removeFocus(entry: FocusEntry): FocusEntry[] {
-  return writeEntries(removeFocusEntry(state.entries, entry));
+  return focusStore.remove(entry);
 }
 
 /** "Keep 5 more days". */
 export function keepFocus(entry: FocusEntry, nowMs: number = Date.now()): FocusEntry[] {
-  return writeEntries(keepFocusEntry(state.entries, entry, nowMs));
+  return focusStore.keep(entry, nowMs);
 }
 
 /**
  * A session was deleted from the app: drop any focus entries stored under its ids. A no-op when
- * nothing changed (so it never rewrites the store on an unrelated delete).
+ * nothing changed (so it never rewrites the store or pushes on an unrelated delete).
  */
 export function pruneFocus(profile: string, ids: readonly string[]): FocusEntry[] {
-  const next = pruneFocusEntries(state.entries, profile, ids);
-  if (next.length === state.entries.length) return state.entries;
-  return writeEntries(next);
+  return focusStore.prune(profile, ids);
 }
 
 export function useFocus() {
-  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const snap = useSyncExternalStore(focusStore.subscribe, focusStore.state, focusStore.state);
 
   useEffect(() => {
     if (!snap.loaded) void loadFocus();

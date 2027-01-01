@@ -14,11 +14,15 @@ import { FILTERS_SYNC_KEY, normalizeFilters } from '../logic/rosterFilters';
 import { SESSION_ORDER_SYNC_KEY, normalizeSessionOrder } from '../logic/sessionOrder';
 import { DRAFTS_SYNC_KEY, type DraftModel } from '../logic/drafts';
 import { draftStore } from '../drafts';
+import { FOCUS_SYNC_KEY, type FocusDoc, type FocusOp } from '../focus/model';
+import { focusStore } from '../focus/store';
 import { storeGet, storeSet } from '../storage';
 import {
   createUiSync,
   httpRemote,
+  writeFocusOp,
   writeSectionsOp,
+  type FocusWriteResult,
   type Obj,
   type SectionsOp,
   type SectionsWriteResult,
@@ -31,7 +35,11 @@ import {
 export const SYNC_META_STORE_KEY = 'personae.sync.meta.v1';
 
 /** Every shared key the phone renders, read out of the roster prefs. */
-export function sharedFromPrefs(prefs: RosterPrefs, drafts: DraftModel = draftStore.snapshot()): Record<SyncKey, Obj> {
+export function sharedFromPrefs(
+  prefs: RosterPrefs,
+  drafts: DraftModel = draftStore.snapshot(),
+  focus: FocusDoc = focusStore.snapshot(),
+): Record<SyncKey, Obj> {
   return {
     'sections-v1': prefs.sections as unknown as Obj,
     'session-colors-v1': prefs.colours.sessions as Obj,
@@ -52,6 +60,10 @@ export function sharedFromPrefs(prefs: RosterPrefs, drafts: DraftModel = draftSt
     // is here so the sync can ADOPT it, and `buildPut` refuses to emit it as a document. The write goes
     // through `writeAproposLink`, which reads the desk's document first.
     'apropos-v1': prefs.apropos as unknown as Obj,
+    // 0.28.0 — ENTRY-WISE. The Focus (Target) list lives in its own store, in the server's own shape
+    // (`{ "<profile>:<sessionId>": {profile, sessionId, addedAt, dueAt} }`). This value is here so the
+    // sync can ADOPT it; `buildPut` refuses it as a document and the push is `writeFocusOp`.
+    [FOCUS_SYNC_KEY]: focus as unknown as Obj,
   };
 }
 
@@ -74,6 +86,10 @@ export function applyShared(prefs: RosterPrefs, key: SyncKey, value: Obj): Roste
   // through, because the fallthrough below is the COLOURS branch and a draft document must never be
   // read as a colour map.
   if (key === DRAFTS_SYNC_KEY) return prefs;
+  // 0.28.0 — the Focus list is NOT prefs either: it lives in `src/focus/store.ts`, and the roster
+  // routes this key to `focusStore.adopt` before it ever reaches `applyShared`. Explicit, because the
+  // fallthrough below is the COLOURS branch and a focus document must never be read as a colour map.
+  if (key === FOCUS_SYNC_KEY) return prefs;
   // Adopted from the desktop; the marks redraw from it, and nothing here is ever pushed back.
   if (key === APROPOS_SYNC_KEY) return { ...prefs, apropos: normalizeApropos(value) };
   // The one remaining key: `session-colors-v1`.
@@ -99,6 +115,12 @@ export function useUiSync(opts: {
    * that is in the middle of a tap handler.
    */
   writeSections: (op: SectionsOp) => Promise<SectionsWriteResult | null>;
+  /**
+   * 0.28.0 — the ONLY way this surface writes `focus-v1`. Like `writeSections`, it reads the desk's
+   * document, applies one op to it and writes back only what changed (entry-wise, tombstones on a
+   * removal). `null` when the sync is not configured yet.
+   */
+  writeFocus: (op: FocusOp) => Promise<FocusWriteResult | null>;
 } {
   const sync = useRef<UiSync | null>(null);
   const [status, setStatus] = useState<SyncStatus>('idle');
@@ -148,5 +170,16 @@ export function useUiSync(opts: {
     [opts.enabled, opts.baseUrl, opts.token],
   );
 
-  return { sync, status, writeSections };
+  /** 0.28.0 — the one writer of `focus-v1`, read-merge-write like `writeSections`. */
+  const writeFocus = useCallback(
+    async (op: FocusOp) => {
+      const baseUrl = opts.baseUrl;
+      const token = opts.token;
+      if (!opts.enabled || !baseUrl || !token) return null;
+      return writeFocusOp(httpRemote(baseUrl, token), op);
+    },
+    [opts.enabled, opts.baseUrl, opts.token],
+  );
+
+  return { sync, status, writeSections, writeFocus };
 }

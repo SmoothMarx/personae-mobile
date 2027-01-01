@@ -35,8 +35,18 @@ export type FocusEntry = {
   dueAt: number;
 };
 
-/** Device-local store key — the desktop's own key, kept identical for a recognizable export. */
+/**
+ * The LEGACY device-local key (0.27.0): an ARRAY of entries, this surface only.
+ *
+ * 0.28.0 — the list is shared with the desktop pane through `focus-v1`. This key is now READ-ONLY:
+ * it is the migration source for an install that already has a list, and it is never written or
+ * deleted again (the old list stays recoverable, exactly like every other `personae.*` migration).
+ */
 export const FOCUS_STORE_KEY = 'personae-focus-v1';
+/** The synced document's device copy — the server shape, an entry map (`personae.<concept>.v1`). */
+export const FOCUS_DOC_STORE_KEY = 'personae.focus.v1';
+/** The shared key (`ui_state.py`'s `SHARED_KEYS`): the desktop pane's Target list is the same document. */
+export const FOCUS_SYNC_KEY = 'focus-v1';
 export const FOCUS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 export const FOCUS_SNOOZE_MS = 5 * 24 * 60 * 60 * 1000;
 
@@ -64,6 +74,131 @@ export function normalizeFocusEntries(raw: unknown): FocusEntry[] {
     out.push({ addedAt, dueAt, profile, sessionId });
   }
   return out;
+}
+
+/**
+ * 0.28.0 — the SYNCED shape: the entry map the server stores for `focus-v1`.
+ *
+ *   { "<profile>:<sessionId>": { profile, sessionId, addedAt, dueAt } }
+ *
+ * The top-level names are the entries — that is what the server merges one at a time (per-entry
+ * rev, per-entry tombstone), so the map IS the wire contract. The array every component uses stays
+ * exactly what it was; this type and its two converters are the boundary.
+ */
+export type FocusDoc = Record<string, FocusEntry>;
+
+/** The entry's name in the shared document (the server contract). */
+export function focusEntryKey(profile: string, sessionId: string): string {
+  return `${String(profile ?? '')}:${String(sessionId ?? '')}`;
+}
+
+/** A legal entry map from anything remote. Total: malformed entries drop, names are canonical. */
+export function normalizeFocusDoc(raw: unknown): FocusDoc {
+  const out: FocusDoc = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const source = raw as Record<string, unknown>;
+  // Sorted names give the document ONE stable order, so `same` (JSON) compares documents honestly.
+  for (const name of Object.keys(source).sort()) {
+    const entry = source[name];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const profile = String(record.profile ?? '');
+    const sessionId = String(record.sessionId ?? '');
+    const addedAt = Number(record.addedAt) || 0;
+    if (!profile || !sessionId || !(addedAt > 0)) continue;
+    const dueAt = Number(record.dueAt) > 0 ? Number(record.dueAt) : addedAt + FOCUS_TTL_MS;
+    out[focusEntryKey(profile, sessionId)] = { addedAt, dueAt, profile, sessionId };
+  }
+  return out;
+}
+
+/** The array the components read → the document the server stores. */
+export function focusDocFromEntries(entries: readonly FocusEntry[]): FocusDoc {
+  const out: FocusDoc = {};
+  const doc = normalizeFocusDoc(Object.fromEntries(
+    (Array.isArray(entries) ? entries : []).map((entry) => [focusEntryKey(entry?.profile, entry?.sessionId), entry]),
+  ));
+  for (const name of Object.keys(doc).sort()) out[name] = doc[name];
+  return out;
+}
+
+/** The document → the array the components read. */
+export function focusEntriesFromDoc(doc: FocusDoc | unknown): FocusEntry[] {
+  const normal = normalizeFocusDoc(doc);
+  return Object.keys(normal).map((name) => normal[name]);
+}
+
+/** Two documents say the same thing (canonical order, so a plain JSON compare is honest). */
+export function sameFocusDoc(a: FocusDoc, b: FocusDoc): boolean {
+  return JSON.stringify(normalizeFocusDoc(a)) === JSON.stringify(normalizeFocusDoc(b));
+}
+
+/**
+ * 0.28.0 — ONE focus change, applied to the document as it exists ON THE SERVER.
+ *
+ * The phone's own change is an op, never its whole reading: `writeFocusOp` reads the desk's
+ * document, applies this to THAT, and sends only what changed. It is the same rule `sections-v1`
+ * moved to in 0.23.2, and for the same reason — a whole-document write from this surface's reading
+ * deletes every entry the other surface owns and this one has not seen.
+ */
+export type FocusOp =
+  | { kind: 'toggle'; targets: readonly FocusTarget[]; now: number }
+  | { kind: 'remove'; profile: string; sessionId: string }
+  | { kind: 'keep'; profile: string; sessionId: string; now: number }
+  | { kind: 'prune'; profile: string; ids: readonly string[] }
+  | { kind: 'merge'; entries: readonly FocusEntry[] }
+  | { kind: 'patch'; put?: readonly FocusEntry[]; remove?: readonly string[] };
+
+/**
+ * The minimal PATCH between two documents: entries added or changed, and entry names removed.
+ *
+ * This is what the store queues for the wire. Unlike a semantic op (`toggle`), replaying a patch
+ * is IDEMPOTENT — which matters when a remote payload is adopted while a local push is in flight
+ * and the queued change is re-applied on top of the server's document.
+ */
+export function focusDocPatch(before: FocusDoc, after: FocusDoc): FocusOp | null {
+  const put: FocusEntry[] = [];
+  const remove: string[] = [];
+  const left = normalizeFocusDoc(before);
+  const right = normalizeFocusDoc(after);
+  for (const [name, entry] of Object.entries(right)) {
+    if (JSON.stringify(left[name]) !== JSON.stringify(entry)) put.push(entry);
+  }
+  for (const name of Object.keys(left)) if (!(name in right)) remove.push(name);
+  if (!put.length && !remove.length) return null;
+  return { kind: 'patch', put, remove };
+}
+
+/** Pure: apply one op to a document, through the same rules the array API uses. */
+export function applyFocusOp(doc: FocusDoc, op: FocusOp): FocusDoc {
+  const entries = focusEntriesFromDoc(doc);
+  switch (op.kind) {
+    case 'toggle':
+      return focusDocFromEntries(toggleFocusEntries(entries, op.targets, op.now));
+    case 'remove':
+      return focusDocFromEntries(removeFocusEntry(entries, { profile: op.profile, sessionId: op.sessionId }));
+    case 'keep':
+      return focusDocFromEntries(keepFocusEntry(entries, { profile: op.profile, sessionId: op.sessionId }, op.now));
+    case 'prune':
+      return focusDocFromEntries(pruneFocusEntries(entries, op.profile, op.ids));
+    case 'merge': {
+      // A seed: an entry the document already has keeps the server's version (its clock may be newer).
+      const out: FocusDoc = { ...doc };
+      for (const entry of normalizeFocusEntries(op.entries)) {
+        const name = focusEntryKey(entry.profile, entry.sessionId);
+        if (!out[name]) out[name] = entry;
+      }
+      return focusDocFromEntries(Object.values(out));
+    }
+    case 'patch': {
+      const out: FocusDoc = { ...normalizeFocusDoc(doc) };
+      for (const name of op.remove ?? []) delete out[name];
+      for (const entry of normalizeFocusEntries(op.put ?? [])) {
+        out[focusEntryKey(entry.profile, entry.sessionId)] = entry;
+      }
+      return focusDocFromEntries(Object.values(out));
+    }
+  }
 }
 
 /** Every id a menu target answers to, deduped, stored id first. */
