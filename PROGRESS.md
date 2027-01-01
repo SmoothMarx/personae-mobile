@@ -4857,3 +4857,18 @@ Sign in button -> dashboard -> "Continuar na app"; retracted strip = ~12-char ti
 everything the desktop pane syncs). Suite 496/496, tsc clean. CI run 53181870789 ->
 dist/personae-0.28.0-split-unsigned.ipa (bundle carries buildSplitList + the new strings), copied to
 HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
+
+## 0.31.0–0.32.0 — clarify cards find their session; iPad split per second round (2027-01-01)
+
+- 0.31.0 (clarify boxes): the wire names the RUNTIME lease in params.session_id (0.16.0 harness:
+  `session=ed362896` for stored 20261018_…); the thread asks pendingRequestFor(storedKey) so the card
+  never matched on a real resumed session. storedKeyForLease + withStoredSession rewrite the id at
+  both doors (live srq frame, replayed open_requests); resumeColdSession adopts the lease before the
+  replay; pendingRequestFor falls back to leaseFor. Tests: resumeMint + pushRequest(lease).
+- 0.32.0 (split): one toolbar in main and focus (hamburger · search · activity · Target · settings),
+  layers/Perso button gone; main: chat tap collapses to the rail, rail tap expands; focus: rows carry
+  avatars, selecting enters the mini strip (glowing selected row), strip rows switch sessions, chat
+  tap walks expanded → mini → hidden, edge handle returns to mini; groups now group in All mode too,
+  a heading with 0 loaded rows still paints, the selected profile's page (500) is fetched + deduped.
+- Suite 499/499. CI 53185745983 → dist/personae-0.28.0-split-unsigned.ipa → copied to
+  E:\SmoothMarx\Downloads (the real Downloads folder; C:\Users\ny200\Downloads was wrong).
