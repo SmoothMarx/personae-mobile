@@ -166,6 +166,8 @@ export type Backend = {
   /** Authoritative title for one session, or null (F4's second link in the chain). */
   sessionTitle(id: string, profile?: string): Promise<string | null>;
   messages(id: string, profile: string, limit?: number): Promise<HermesMessage[]>;
+  /** 0.41.0 — a host file as a data URL (`/api/files/read`); null when the surface has no file route. */
+  fileDataUrl(path: string): Promise<{ data_url?: string; mime_type?: string; name?: string; size?: number } | null>;
   rename(id: string, title: string, profile?: string): Promise<string>;
   createSession(title: string, profile?: string): Promise<HermesSession>;
   chatStream(sessionId: string, text: string, handlers: ChatHandlers, profile?: string): StreamHandle;
@@ -1116,6 +1118,16 @@ function createDashboardBackend(settings: Settings): Backend {
       return Array.isArray(body.messages) ? body.messages : [];
     },
 
+    /** 0.41.0 — the host file behind a `::preview{file=…}` widget, as a data URL. */
+    async fileDataUrl(path) {
+      try {
+        return await client.fileDataUrl(path);
+      } catch (error) {
+        if (normalizeError(error).status === 404) return null;
+        throw error;
+      }
+    },
+
     async rename(id, title, profile = '') {
       const body = await client.rename(id, title, profile);
       return String(body.title ?? title);
@@ -1964,6 +1976,11 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
     async messages(id, profile = '', limit = 200) {
       const body = await api.messages(id, profile, limit);
       return Array.isArray(body.data) ? body.data : [];
+    },
+
+    /** 0.41.0 — the legacy surface has no file route: the preview card says so. */
+    async fileDataUrl() {
+      return null;
     },
 
     rename() {

@@ -292,6 +292,7 @@ import type { FeedSession } from '../src/logic/rosterFeed';
 import { CHAT_MIN_WIDTH, FOCUS_STRIP_WIDTH, LEFT_MIN_WIDTH, SPLIT_MIN_WIDTH, clampLeftWidth, defaultLeftWidth, isSplitWidth, retractTitle } from '../src/split/layout';
 import { buildSplitList } from '../src/split/model';
 import { moveOnto, resolveDrop, type DragPayload, type DropTarget } from '../src/split/dnd';
+import { decodeDataUrlText, extractPreviews, previewName } from '../src/logic/previews';
 import {
   EMPTY_PREFS,
   SWATCHES,
@@ -12012,6 +12013,8 @@ async function main(): Promise<void> {
       ['src/Drawer.tsx', 1],
       // 0.27.0 F1 — the Focus screen builds its sheet from the step like every other screen.
       ['app/focus.tsx', 1],
+      // 0.41.0 — the preview frame builds its sheet from the step too.
+      ['src/PreviewBlock.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -14684,6 +14687,40 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const hook = read(join('src', 'split', 'useDragController.ts'));
     assert.match(hook, /const timer = setTimeout\([\s\S]{0,1600}\}, LONG_PRESS_MS\);/, 'a hold, not a tap, arms the drag');
     assert.match(hook, /resolveDrop\(payload, hitTest\(x, y\)\)/, 'the pure resolver does the hit-test verdict');
+  });
+
+  test('0.41.0: ::preview widgets — the directive leaves the prose and the HTML renders in a frame', () => {
+    const html = '<!doctype html><html><body><h1>Hello — olá</h1></body></html>';
+    const text = `Before the widget\n::preview{file="/home/x/widget.html"}\nAfter it`;
+    const out = extractPreviews(text);
+    assert.deepEqual(out.files, ['/home/x/widget.html']);
+    assert.ok(!out.text.includes('::preview'), 'the directive never prints as prose');
+    assert.ok(out.text.includes('Before the widget') && out.text.includes('After it'), 'the words around it stay');
+    // a mention inside a sentence stays text; a fenced example stays text
+    assert.deepEqual(extractPreviews('see ::preview{file="/a.html"} for details').files, []);
+    assert.deepEqual(extractPreviews('```\n::preview{file="/a.html"}\n```\n').files, [], 'a fenced example is not a widget');
+    // only html files, only absolute paths, deduped
+    assert.deepEqual(extractPreviews('::preview{file="/a.html"}\n::preview{file="/a.html"}\n::preview{file="/b.txt"}\n::preview{file="rel.html"}\n::preview{file="/x/../etc/passwd.html"}').files, ['/a.html']);
+    assert.equal(extractPreviews('no directives here').text, 'no directives here');
+    assert.equal(previewName('/home/x/widget.html'), 'widget.html');
+    // the data URL decode (base64, utf-8) and the refusals
+    const b64 = Buffer.from(html, 'utf8').toString('base64');
+    assert.equal(decodeDataUrlText(`data:text/html;base64,${b64}`), html);
+    assert.equal(decodeDataUrlText('data:text/html,hello%20world'), 'hello world');
+    assert.equal(decodeDataUrlText('not-a-data-url'), null);
+
+    const body = read(join('src', 'MessageBody.tsx'));
+    assert.match(body, /extractPreviews\(text\)/, 'the body pulls the directives out before parsing');
+    assert.match(body, /\{files\.map\(\(file, index\) => \(\s*<PreviewBlock key=\{`pv-\$\{index\}`\} file=\{file\} \/>/, 'and draws one frame per file');
+    const frame = read(join('src', 'PreviewBlock.tsx'));
+    assert.match(frame, /import \{ WebView \} from 'react-native-webview'/, 'the frame is a WebView');
+    assert.match(frame, /backend\.fileDataUrl\(file\)/, 'which asks the gateway for the file');
+    assert.match(frame, /source=\{\{ html: state\.html \}\}/, 'and feeds the decoded HTML');
+    assert.match(frame, /decodeDataUrlText\(answer\.data_url\)/, 'decoded from the data URL');
+    const dash = read(join('src', 'api', 'dashboard.ts'));
+    assert.match(dash, /\/api\/files\/read/, 'the dashboard route it calls');
+    const pkg = JSON.parse(read(join('package.json')));
+    assert.ok(pkg.dependencies['react-native-webview'], 'the native dependency is in package.json');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

@@ -1121,6 +1121,12 @@ const en = {
     emptyTitle: 'A title is required — type one before saving.',
   },
 
+  preview: {
+    unavailable: 'This preview could not be loaded.',
+    grow: 'Grow the preview',
+    shrink: 'Shrink the preview',
+  },
+
   common: {
     back: 'Back',
     close: 'Close',
@@ -2172,6 +2178,12 @@ const pt: PtStrings = {
     rename: 'Renomear',
     untitled: 'Sessão sem título',
     emptyTitle: 'É preciso um nome — escreve um antes de guardar.',
+  },
+
+  preview: {
+    unavailable: 'Não foi possível carregar a pré-visualização.',
+    grow: 'Aumentar a pré-visualização',
+    shrink: 'Diminuir a pré-visualização',
   },
 
   common: {

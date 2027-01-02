@@ -728,6 +728,15 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
       );
     },
 
+    /** 0.41.0 — a host file as a data URL (`GET /api/files/read`): the `::preview` widget's HTML. */
+    fileDataUrl(path: string, profile = ''): Promise<{ data_url?: string; mime_type?: string; name?: string; size?: number }> {
+      return json(
+        '/api/files/read',
+        { method: 'GET' },
+        { path, ...(profile && profile !== 'default' ? { profile } : {}) },
+      );
+    },
+
     /** PATCH /api/sessions/{id} — title and/or flags; returns the stored title. */
     rename(sessionId: string, title: string, profile = ''): Promise<{ ok: boolean; title: string }> {
       return json<{ ok: boolean; title: string }>(

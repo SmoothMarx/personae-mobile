@@ -40,6 +40,8 @@ import {
 import { t } from './i18n';
 import { log } from './logging';
 import { parseBlocks, type BlockNode, type InlineNode } from './logic/markdown';
+import { extractPreviews } from './logic/previews';
+import { PreviewBlock } from './PreviewBlock';
 import { imageFallbackNote, planImage } from './logic/imageData';
 import { colors, font, radius, space } from './theme';
 import { scalePx, type TextScaleStep } from './textScale';
@@ -83,15 +85,27 @@ export function MessageBody(props: Props): React.ReactElement | null {
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
 
-  const blocks = useMemo(() => parseBlocks(text, streaming === true), [text, streaming]);
+  /**
+   * 0.41.0 — `::preview{file="…"}` lines are the desktop's HTML widgets: pulled out of the markdown
+   * (the prose never prints them) and each file rendered in a frame under the words.
+   */
+  const { text: prose, files } = useMemo(() => extractPreviews(text), [text]);
+  const blocks = useMemo(() => parseBlocks(prose, streaming === true), [prose, streaming]);
 
-  if (!blocks.length) {
+  if (!blocks.length && !files.length) {
     // Nothing to draw: return no element rather than an empty one, so the bubble's own `gap: 4`
     // does not grow a phantom slot where an empty `<Text>` used to sit.
     return null;
   }
 
-  return <View>{blocks.map((block, index) => renderBlock(block, `b${index}`, style, styles, scale, selectable))}</View>;
+  return (
+    <View>
+      {blocks.map((block, index) => renderBlock(block, `b${index}`, style, styles, scale, selectable))}
+      {files.map((file, index) => (
+        <PreviewBlock key={`pv-${index}`} file={file} />
+      ))}
+    </View>
+  );
 }
 
 // ── inline ──────────────────────────────────────────────────────────────────────────────────────
