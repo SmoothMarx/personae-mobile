@@ -662,6 +662,11 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
       });
     },
 
+    /** 0.45.0 — GET /api/cron/jobs — the Routines panel. Raw jobs list (tolerant reader). */
+    cronJobs(profile = 'all'): Promise<{ jobs?: unknown; errors?: unknown }> {
+      return json<{ jobs?: unknown; errors?: unknown }>('/api/cron/jobs', { method: 'GET' }, { profile });
+    },
+
     /** GET /api/profiles/sessions/sidebar — the batched recents/cron/messaging slices. */
     sidebar(profile = 'all', query: Record<string, string | number | undefined> = {}): Promise<SidebarResponse> {
       return json<SidebarResponse>('/api/profiles/sessions/sidebar', { method: 'GET' }, {

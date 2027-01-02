@@ -20,7 +20,8 @@ import { useRouter } from 'expo-router';
 import type { MessageHit, ProfileInfo } from '../api/backend';
 // 0.16.0 W1 — the live requests drive the amber dot; a subscription (not a poll) repaints the roster
 // the moment one arrives or settles.
-import { liveRequestSessions, subscribeLiveRequests } from '../api/backend';
+import { liveRequestSessions, subscribeLiveRequests, activeListError } from '../api/backend';
+import { noteLiveProbe } from '../logic/liveProbe';
 import { normalizeError, type ApiError } from '../api/errors';
 import { useConnectivity } from '../ConnectivityContext';
 import { log } from '../logging';
@@ -210,7 +211,11 @@ export function useRoster() {
     const tick = async () => {
       try {
         const rows = await backend.activeList();
-        if (!alive || rows === null) return;
+        if (!alive) return;
+        if (rows === null) {
+          noteLiveProbe({ at: Date.now(), ok: false, working: 0, waiting: 0, error: activeListError() });
+          return;
+        }
         const set = new Set<string>();
         const wait = new Set<string>();
         for (const row of rows) {
@@ -221,8 +226,9 @@ export function useRoster() {
         }
         setWorkingIds(set);
         setWaitingIds(wait);
-      } catch {
-        /* a poll that failed leaves the last truth in place */
+        noteLiveProbe({ at: Date.now(), ok: true, working: set.size, waiting: wait.size });
+      } catch (error) {
+        noteLiveProbe({ at: Date.now(), ok: false, working: 0, waiting: 0, error: String(error) });
       }
     };
     void tick();

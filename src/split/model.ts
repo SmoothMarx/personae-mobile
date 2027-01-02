@@ -78,21 +78,25 @@ function bucketOf(
   live?: ReadonlySet<string> | null,
   working?: ReadonlySet<string> | null,
 ): SplitBucket {
-  if (isWaiting(session, live) || isUnread(session)) return 'unread';
   /**
-   * 0.42.0 — WHAT "RUNNING" MEANS.
+   * 0.45.0 — PRIORITY: waiting (needs you) → running (working) → unread → read.
    *
-   * The list row's `is_active` is a 300-second window over `last_active`
-   * (`session_rules.activity.session_is_active`): a turn that finished ten seconds ago still reads
-   * active for the next five minutes, which is why a done session sat in the Running dock "for
-   * ages". The live truth is the gateway's `session.active_list` — each live session's status
-   * (`working` / `waiting` / `starting` / `idle`). When the screen supplies that set (`working`),
-   * running means "its status says working"; when it does not (null), the old `is_active` rule
-   * stands as the fallback.
+   * The old order asked `unread` before `working`, so a session that had been read once and then
+   * started another turn stayed in the unread bucket instead of entering the Running dock.
+   *
+   * 0.42.0 — WHAT "RUNNING" MEANS. The list row's `is_active` is a 300-second window over
+   * `last_active` (`session_rules.activity.session_is_active`): a turn that finished ten seconds
+   * ago still reads active for five minutes. The live truth is the gateway's `session.active_list`
+   * (each live session's status: working / waiting / starting / idle). When the screen supplies
+   * that set (`working`), running means "its status says working"; when it does not (null), the
+   * old `is_active` rule stands as the fallback.
    */
+  if (isWaiting(session, live)) return 'unread';
   if (working) {
-    return [...rowIdentities(session as Parameters<typeof rowIdentities>[0])].some((id) => working.has(id)) ? 'running' : 'read';
+    if ([...rowIdentities(session as Parameters<typeof rowIdentities>[0])].some((id) => working.has(id))) return 'running';
+    return isUnread(session) ? 'unread' : 'read';
   }
+  if (isUnread(session)) return 'unread';
   if ((session as { is_active?: boolean | null }).is_active) return 'running';
   return 'read';
 }

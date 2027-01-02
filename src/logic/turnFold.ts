@@ -66,14 +66,21 @@ export function foldTurnWork(items: readonly ThreadItem[]): ThreadDisplayItem[] 
     const answers = segment.filter(
       (item): item is Extract<ThreadItem, { kind: 'message' }> => item.kind === 'message' && item.role === 'assistant',
     );
-    if (!machinery.length || !answers.length) {
+    /**
+     * 0.45.0 — FOLD EVERY TURN WITH MACHINERY, answered or not. The old rule required an answer
+     * ("once Hermes has answered"), so a running or failed turn still drew one card per tool run.
+     * Pedro: one bubble for all tool calls and thinking, collapsed by default the whole time — the
+     * live turn is covered by the screen's own live bubble; this covers the stored rows the moment
+     * they exist. An unanswered turn has no duration (the title drops "for … sec").
+     */
+    if (!machinery.length) {
       out.push(...segment);
       segment = [];
       return;
     }
-    const answer = answers[answers.length - 1];
+    const answer = answers.length ? answers[answers.length - 1] : null;
     const startAt = segment.map(timestampOf).find((at): at is number => at !== null) ?? null;
-    const endAt = typeof answer.at === 'number' && answer.at > 0 ? answer.at : null;
+    const endAt = answer && typeof answer.at === 'number' && answer.at > 0 ? answer.at : null;
     const durationMs = startAt !== null && endAt !== null && endAt >= startAt ? endAt - startAt : null;
     const work: WorkItem = {
       kind: 'work',

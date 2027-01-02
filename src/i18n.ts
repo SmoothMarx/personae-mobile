@@ -635,6 +635,7 @@ const en = {
     versionDetailConnection: 'Connection',
     versionShow: 'Show what is installed',
     versionHide: 'Hide what is installed',
+    liveStatusProbe: 'Live status',
 
     // ── 0.10.0: Gateway Settings and the connection wizard ───────────────────
     // The two nouns the user uses for the two kinds of connection, and the only words the connections
@@ -1229,6 +1230,7 @@ export const EN_ONLY_SETTINGS_KEYS = [
   'versionDetailConnection',
   'versionShow',
   'versionHide',
+  'liveStatusProbe',
 ] as const;
 
 type EnOnlySettingsKey = (typeof EN_ONLY_SETTINGS_KEYS)[number];

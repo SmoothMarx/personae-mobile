@@ -98,3 +98,47 @@ export function spliceCompletion(draft: string, replaceFrom: unknown, item: stri
 export function isStaleAnswer(seq: number, latestSeq: number): boolean {
   return seq < latestSeq;
 }
+
+
+/**
+ * 0.45.0 — THE COMMAND PALETTE's rows, from `commands.catalog`.
+ *
+ * The Android app reads the same RPC (`commands.catalog` — allowlist in cu6.java) to build its
+ * command list; here every command comes with its DESCRIPTION as the row's tooltip line and its
+ * category as the group, so typing after `/` searches names AND descriptions offline instead of
+ * asking the server on every keystroke.
+ */
+export type PaletteRow = { group: string; item: SlashItem };
+
+export function paletteFromCatalog(payload: unknown): PaletteRow[] {
+  const out: PaletteRow[] = [];
+  const seen = new Set<string>();
+  const body = (payload ?? {}) as { categories?: unknown; pairs?: unknown };
+  const push = (name: string, desc: string, group: string) => {
+    const text = name.startsWith('/') ? name : `/${name}`;
+    const key = text.toLowerCase();
+    if (!text || seen.has(key)) return;
+    seen.add(key);
+    out.push({ group, item: { text, display: text, meta: desc || '', kind: 'command' } });
+  };
+  if (Array.isArray(body.categories)) {
+    for (const cat of body.categories as { name?: unknown; pairs?: unknown }[]) {
+      const group = String(cat?.name ?? 'Commands');
+      for (const pair of Array.isArray(cat?.pairs) ? (cat.pairs as unknown[]) : []) {
+        if (Array.isArray(pair) && pair.length) push(String(pair[0] ?? ''), String(pair[1] ?? ''), group);
+      }
+    }
+  } else if (Array.isArray(body.pairs)) {
+    for (const pair of body.pairs as unknown[]) {
+      if (Array.isArray(pair) && pair.length) push(String(pair[0] ?? ''), String(pair[1] ?? ''), 'Commands');
+    }
+  }
+  return out;
+}
+
+/** Case-insensitive substring search over a command's name AND its description. */
+export function filterPalette(rows: readonly PaletteRow[], query: string): PaletteRow[] {
+  const q = query.trim().toLowerCase().replace(/^\//, '');
+  if (!q) return [...rows];
+  return rows.filter((row) => row.item.display.toLowerCase().includes(q) || row.item.meta.toLowerCase().includes(q));
+}

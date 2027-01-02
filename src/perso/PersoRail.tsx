@@ -132,6 +132,8 @@ export function PersoRail(props: {
   highlightKey?: string | null;
   /** 0.39.0 — a drag is in flight: the rail's own scroll must not steal the move. */
   dragActive?: boolean;
+  /** 0.45.0 — the rail's panel buttons (Execution / Artifacts / Routines), like the Android rail. */
+  onOpenPanel?: (tab: 'execution' | 'artifacts' | 'routines') => void;
 }): React.ReactElement {
   // The rail follows the text-size step like every other sheet: the monogram inside a disc scales,
   // so a disc frozen at 38 px would clip its own initial at the larger steps.
@@ -264,6 +266,30 @@ export function PersoRail(props: {
           );
         })}
       </ScrollView>
+      {/* 0.45.0 — the rail's panel buttons, after the Android reference's vertical rail: Execution,
+          Artifacts, Routines. Each opens the work panel on that tab. */}
+      {props.onOpenPanel ? (
+        <View style={styles.panelButtons}>
+          {(
+            [
+              ['execution', 'git-network-outline', 'Execution'],
+              ['artifacts', 'albums-outline', 'Artifacts'],
+              ['routines', 'timer-outline', 'Routines'],
+            ] as const
+          ).map(([tab, icon, label]) => (
+            <Pressable
+              key={tab}
+              onPress={() => props.onOpenPanel?.(tab)}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              hitSlop={4}
+              style={({ pressed }) => [styles.panelButton, pressed && { opacity: 0.6 }]}
+            >
+              <Ionicons name={icon} size={18} color={colors.muted} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -272,6 +298,14 @@ const makeStyles = (scale: TextScaleStep) => {
   const disc = scalePx(scale, DISC);
   const bead = scalePx(scale, BEAD_SIZE);
   return StyleSheet.create({
+    panelButtons: {
+      alignItems: 'center',
+      gap: 2,
+      paddingVertical: space.xs,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+    },
+    panelButton: { width: 36, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
     rail: {
       width: railWidthFor(scale),
       borderRightWidth: StyleSheet.hairlineWidth,

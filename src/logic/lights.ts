@@ -35,6 +35,8 @@ import { rowIdentities } from './identity';
 
 /** The subset of a session row the dot needs. Structural on purpose: extra fields are ignored. */
 export type DotInput = {
+  /** 0.45.0 — the server's own row flag (the Android app reads this): when present it wins. */
+  unread?: boolean | null;
   /** 0.16.0 W1 — needed to match a LIVE request's `session_id` against this row. */
   id?: string;
   last_active?: number | null;
@@ -83,6 +85,13 @@ function toMs(value: number | null | undefined): number | null {
 /** Activity newer than the read watermark. A missing watermark is unknown, and unknown is quiet. */
 export function isUnread(session: DotInput | null | undefined): boolean {
   if (!session) return false;
+  /**
+   * 0.45.0 — the SERVER's own `unread` flag first. That is what the official Android app reads
+   * (`RESTSessionListRow.unread` / `lastReadAt`), and it is the same rule the listing itself uses
+   * (the roster row's `unread` from `SessionDB.session_unread`). The watermark maths below stays as
+   * the fallback for rows that carry no flag.
+   */
+  if (typeof session.unread === 'boolean') return session.unread;
   /**
    * 0.43.0 — `last_read_at === 0` is the server's EXPLICIT "marked unread" watermark
    * (`session_unread`: `float(last_read) == 0` → unread). The old guard sent 0 through `toMs`,

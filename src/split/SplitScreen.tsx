@@ -26,6 +26,7 @@ import {
   ActivityIndicator,
   Animated,
   AppState,
+  Easing,
   FlatList,
   LayoutAnimation,
   PanResponder,
@@ -51,6 +52,7 @@ import { UNASSIGNED, applyScopeOrder } from '../logic/sections';
 import type { RailEntry } from '../perso/rail';
 import { parseActive, railEntries, railOrder } from '../perso/rail';
 import { PersoRail, railWidthFor } from '../perso/PersoRail';
+import { PanelSheet, type PanelTab } from '../PanelSheet';
 import { useRoster } from '../roster/useRoster';
 import { useSettings, useTextScale } from '../SettingsContext';
 import { storeGet, storeSet } from '../storage';
@@ -105,10 +107,26 @@ export function SplitScreen() {
   const [selected, setSelected] = useState<SplitTarget | null>(null);
   const [mode, setMode] = useState<SplitMode>('main');
   const [listCollapsed, setListCollapsed] = useState(false);
+  /**
+   * 0.45.0 — the list pane SLIDES: `listAnim` 1 (open) ↔ 0 (collapsed) drives both the left box's
+   * width (rail + listAnim × list width) and the list's translateX, so expanding/collapsing is one
+   * 220 ms ease instead of a pop. Width animation is layout → non-native driver.
+   */
+  const listAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(listAnim, {
+      toValue: listCollapsed ? 0 : 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [listCollapsed, listAnim]);
   const [focusView, setFocusView] = useState<FocusView>('expanded');
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activityOpen, setActivityOpen] = useState(false);
+  /** 0.45.0 — the work panel (Execution / Artifacts / Routines), opened from the rail's buttons. */
+  const [panelTab, setPanelTab] = useState<PanelTab | null>(null);
   const [live, setLive] = useState<ReadonlySet<string>>(() => liveRequestSessions());
   /** 0.43.0 — a session waiting on a human (active_list status waiting) counts as live-waiting too. */
   const liveWaiting = useMemo<ReadonlySet<string>>(() => {
@@ -236,7 +254,9 @@ export function SplitScreen() {
   const split = useMemo<SplitList>(
     () =>
       buildSplitList({
-        profile: mode === 'focus' ? null : active,
+        /* 0.45.0 — a folder filter REPLACES the profile filter: picking a folder the active profile
+           is not in used to intersect to nothing. */
+        profile: mode === 'focus' || folderFilter ? null : active,
         profileOrder: roster.contacts.map((row) => row.name),
         onlyProfiles: mode === 'focus' ? null : folderProfiles,
         sessions: feedSessions,
@@ -254,6 +274,7 @@ export function SplitScreen() {
     [
       mode,
       active,
+      folderFilter,
       roster.contacts,
       folderProfiles,
       feedSessions,
@@ -433,10 +454,8 @@ export function SplitScreen() {
 
   /** A tap on the chat pane: main collapses to the rail, focus walks expanded → mini → hidden. */
   const onChatTap = useCallback(() => {
-    if (mode === 'main') {
-      setListCollapsed(true);
-      return;
-    }
+    /* 0.45.0 — main's list is DOCKED: tapping the chat never retracts it. Only the hamburger does. */
+    if (mode === 'main') return;
     setFocusView((current) => (current === 'expanded' ? 'mini' : current === 'mini' ? 'hidden' : current));
   }, [mode]);
 
@@ -657,11 +676,12 @@ export function SplitScreen() {
     );
   }
 
-  const listCollapsedNow = mode === 'main' && listCollapsed;
   const focusHidden = mode === 'focus' && focusView === 'hidden';
   const stripMode = mode === 'focus' && focusView === 'mini';
-  const showList = mode === 'main' ? !listCollapsed : focusView !== 'hidden';
-  const overlay = mode === 'main' ? !listCollapsed : focusView !== 'hidden';
+  /* 0.45.0 — in main the list stays MOUNTED while collapsed (the slide-out needs it); its width and
+     translate are driven by `listAnim`. */
+  const showList = mode === 'main' ? true : focusView !== 'hidden';
+  const overlay = mode === 'focus' && focusView !== 'hidden';
 
   const toolbar = (
     <View style={styles.toolbar}>
@@ -868,7 +888,11 @@ export function SplitScreen() {
 
   const showToolbar = mode === 'main' ? !listCollapsed : focusView === 'expanded';
   const railW = railWidthFor(scale);
-  const leftBoxWidth = (mode === 'main' ? railW : 0) + (showList ? (stripMode ? FOCUS_STRIP_WIDTH : paneWidth) : 0);
+  const listW = showList ? (stripMode ? FOCUS_STRIP_WIDTH : paneWidth) : 0;
+  const leftBoxWidth = (mode === 'main' ? railW : 0) + listW;
+  /** 0.45.0 — main's left box width follows the slide: rail + listAnim × list width. */
+  const mainLeftWidth = Animated.add(railW, Animated.multiply(listAnim, listW));
+  const listSlide = listAnim.interpolate({ inputRange: [0, 1], outputRange: [-Math.max(listW, 1), 0] });
   const railEl = (
     <PersoRail
       entries={rail}
@@ -882,6 +906,7 @@ export function SplitScreen() {
         onFolderPress(id);
       }}
       activeFolder={folderFilter}
+      onOpenPanel={mode === 'main' ? (tab) => setPanelTab(tab) : undefined}
       dragActive={Boolean(dnd.ghost)}
       dragFor={dnd.dragProps}
       registerDrop={dnd.registerTarget}
@@ -892,33 +917,49 @@ export function SplitScreen() {
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       {leftBoxWidth > 0 ? (
-        <View style={[styles.leftBox, { width: leftBoxWidth }]}>
-          {showToolbar ? toolbar : null}
-          <View style={styles.leftRow}>
-            {mode === 'main' ? (
-              listCollapsedNow ? (
+        <Animated.View
+          style={[
+            styles.leftBox,
+            { width: mode === 'main' ? mainLeftWidth : leftBoxWidth },
+            mode === 'main' && styles.leftClip,
+          ]}
+        >
+          {mode === 'main' ? (
+            /* 0.45.0 — THE HEADER SLOT IS ALWAYS THERE in main: the toolbar (or, collapsed, just the
+               hamburger) sits in a fixed-height strip, so the vertical rail starts at the same y
+               whether the top bar is showing or not. */
+            <View style={styles.headerSlot}>
+              {showToolbar ? (
+                toolbar
+              ) : (
                 <Pressable
                   onPress={() => setListCollapsed(false)}
                   accessibilityRole="button"
                   accessibilityLabel={t.split.expandList}
-                  style={styles.collapsedRail}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
                 >
-                  {/* 0.36.0 — the hamburger stays in the top-left slot it has when expanded. */}
-                  <View style={styles.collapsedMenu}>
-                    <Ionicons name="menu" size={22} color={colors.text} />
-                  </View>
-                  {railEl}
+                  <Ionicons name="menu" size={22} color={colors.text} />
                 </Pressable>
-              ) : (
-                <View style={styles.railColumn}>{railEl}</View>
-              )
-            ) : null}
-            {listColumn}
+              )}
+            </View>
+          ) : showToolbar ? (
+            toolbar
+          ) : null}
+          <View style={styles.leftRow}>
+            {mode === 'main' ? <View style={styles.railColumn}>{railEl}</View> : null}
+            {mode === 'main' ? (
+              <Animated.View style={[styles.listSlide, { width: listW, transform: [{ translateX: listSlide }] }]}>
+                {listColumn}
+              </Animated.View>
+            ) : (
+              listColumn
+            )}
           </View>
-        </View>
+        </Animated.View>
       ) : null}
 
-      {showList && !stripMode ? (
+      {(mode === 'main' ? !listCollapsed : showList) && !stripMode ? (
         <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t.split.resizePane} style={styles.separator}>
           <View pointerEvents="none" style={styles.separatorLine} />
           <View pointerEvents="none" style={styles.separatorGrip} />
@@ -990,6 +1031,15 @@ export function SplitScreen() {
         </Animated.View>
       ) : null}
 
+      <PanelSheet
+        visible={panelTab !== null}
+        tab={panelTab ?? 'execution'}
+        onTab={(tab) => setPanelTab(tab)}
+        onClose={() => setPanelTab(null)}
+        backend={backend}
+        profile={active ?? 'all'}
+      />
+
       <ActivitySheet
         visible={activityOpen}
         backend={backend}
@@ -1012,6 +1062,9 @@ export function SplitScreen() {
     </View>
   );
 }
+
+/** 0.45.0 — the toolbar / header-slot height, one number so the rail never shifts a pixel. */
+const TOOLBAR_H = 44;
 
 const makeStyles = (scale: TextScaleStep) => {
   return StyleSheet.create({
@@ -1112,11 +1165,25 @@ const makeStyles = (scale: TextScaleStep) => {
       alignItems: 'center',
       gap: space.xs,
       paddingHorizontal: space.sm,
-      paddingVertical: space.xs,
+      paddingVertical: 0,
+      height: TOOLBAR_H,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.border,
       backgroundColor: colors.panel,
     },
+    /* 0.45.0 — the fixed header strip (toolbar or bare hamburger) above the rail and list in main. */
+    headerSlot: {
+      height: TOOLBAR_H,
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: space.sm,
+      gap: space.xs,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+      backgroundColor: colors.panel,
+    },
+    leftClip: { overflow: 'hidden' },
+    listSlide: { minWidth: 0 },
     toolbarSpacer: { flex: 1 },
     toolButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
     pressed: { opacity: 0.6 },

@@ -39,6 +39,7 @@ import {
   type SettingsPageRow,
 } from '../src/settingsPages';
 import { appVersion, buildLogDocument, log } from '../src/logging';
+import { liveProbe, subscribeLiveProbe } from '../src/logic/liveProbe';
 import { parseErrorForDisplay } from '../src/api/display';
 import { disconnectPatch } from '../src/boot';
 import { xhrTransport } from '../src/api/transport';
@@ -215,6 +216,9 @@ export default function SettingsScreen() {
    * versionName, versionCode, system, connection — is one tap away.
    */
   const [versionOpen, setVersionOpen] = useState(false);
+  /** 0.45.0 — live-status probe: what `session.active_list` last answered (or why it did not). */
+  const [probe, setProbe] = useState(() => liveProbe());
+  useEffect(() => subscribeLiveProbe(() => setProbe(liveProbe())), []);
 
   // ── 0.7.0 — the tailnet device picker (host endpoint, never the phone) ────────
   const [peers, setPeers] = useState<PeersResult | null>(null);
@@ -769,6 +773,17 @@ export default function SettingsScreen() {
                 : null}
             </View>
           ))}
+          {/* 0.45.0 — the live-status diagnostic line (Settings → bottom). */}
+          <View style={styles.field}>
+            <Text style={styles.label}>{t.settings.liveStatusProbe}</Text>
+            <Text style={styles.help}>
+              {probe
+                ? probe.ok
+                  ? `ok · ${probe.working} working / ${probe.waiting} waiting · ${new Date(probe.at).toLocaleTimeString()}`
+                  : `failed: ${probe.error || 'no answer'} · ${new Date(probe.at).toLocaleTimeString()}`
+                : 'not asked yet'}
+            </Text>
+          </View>
         </ScrollView>
       </>
     );

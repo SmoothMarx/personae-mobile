@@ -187,7 +187,6 @@ import {
 } from '../src/logic/models';
 import { doingFromTool, progressBody, progressId, progressPlan, stopAvailable, type RunProgress } from '../src/logic/notificationProgress';
 import { base64Bytes, IMAGE_MAX_BYTES, isBase64, planImage } from '../src/logic/imageData';
-import { sessionDotStateFor } from '../src/logic/lights';
 import {
   __resetLiveRequests,
   addLiveRequest,
@@ -259,7 +258,7 @@ import {
   sectionOf,
   setScopeOrder,
 } from '../src/logic/sections';
-import { dotStateFor, isUnread, profileRollup, showBadge } from '../src/logic/lights';
+import { dotStateFor, isUnread, profileRollup, sessionDotStateFor, showBadge } from '../src/logic/lights';
 import {
   NON_CONVERSATION_SOURCES,
   RUN_SOURCES,
@@ -461,7 +460,9 @@ import {
   wireTextFor,
 } from '../src/logic/attachments';
 import {
+  filterPalette,
   isStaleAnswer,
+  paletteFromCatalog,
   slashQueryOf,
   spliceCompletion,
   spliceIndexFor,
@@ -11851,19 +11852,17 @@ async function main(): Promise<void> {
     // 0.22.0 T3 changed the second half: a long OWN message shows a preview (the desktop's own
     // behaviour, and the precondition for its Expand verb), so the claim is now "no `isExpanded` on a
     // bubble, and the fold is the own-message helper, gated on `mine`".
-    const bubble = src.slice(src.indexOf("const mine = item.role === 'user';"), src.indexOf('const liveReasoningOpen'));
+    const bubble = src.slice(src.indexOf("const mine = item.role === 'user';"), src.indexOf('const liveWorkOpen'));
     assert.ok(!bubble.includes('isExpanded'), 'a conversation bubble never shares the machinery fold rule');
     assert.match(bubble, /const preview = mine\s*\?\s*messagePreviewFor/, 'the preview is the OWN-message helper, and only for `mine`');
     assert.match(bubble, /: \{ text: item\.text, truncated: false, open: true \}/, 'every other role is painted whole');
     assert.match(bubble, /<MessageBody text=\{preview\.text\} style=\{styles\.bubbleText\} \/>/, 'and is drawn through the same body renderer');
 
     // the live tail: fixed keys (a delta must not look like a new item), gated bodies, in-progress mark
-    assert.match(src, /const LIVE_REASONING_KEY = 'live-reasoning'/);
-    assert.match(src, /const LIVE_TOOLS_KEY = 'live-tools'/);
-    assert.match(src, /\{liveReasoningOpen \? \(/, 'the streaming reasoning body is gated — it does not auto-open');
-    assert.match(src, /\{liveToolsOpen \? \(/, 'and so is the streaming tool list');
+    assert.match(src, /const LIVE_WORK_KEY = 'live-work'/, '0.45.0: ONE live work bubble, with its own fixed key');
+    assert.match(src, /\{liveWorkOpen \? \(/, 'the streaming work body is gated — it does not auto-open');
     assert.match(src, /t\.thread\.inProgress/, 'the summary row says it is still arriving');
-    assert.match(src, /<ActivityIndicator size="small" color=\{colors\.amber\} \/>/, 'with the spinner, not an expansion');
+    assert.match(src, /<ActivityIndicator size="small" color=\{colors\.accent\} \/>\s*\n\s*<View style=\{styles\.runHeadText\}>/, 'with the spinner, not an expansion');
     assert.ok(
       !/setExpanded[\s\S]{0,80}liveReasoning/.test(src),
       'nothing on the delta path opens the block',
@@ -12017,6 +12016,8 @@ async function main(): Promise<void> {
       ['app/focus.tsx', 1],
       // 0.41.0 — the preview frame builds its sheet from the step too.
       ['src/PreviewBlock.tsx', 1],
+      // 0.45.0 — the work panel (Execution / Artifacts / Routines) follows the same rule.
+      ['src/PanelSheet.tsx', 1],
     ];
     // The SET, not a keyword: every file in the app that builds a sheet is on this list, and no other.
     const tree: string[] = [];
@@ -13992,14 +13993,25 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.equal(w.key, `work-${w.parts[0].key}`, 'key is derived from the part keys');
   });
 
-  test('turn fold: an unanswered turn is left exactly as built', () => {
+  test('turn fold: an unanswered turn folds into one Work row too (0.45.0)', () => {
     const live = [
       msg({ id: 'u1', role: 'user', content: 'hi', timestamp: 1_700_000_000 }),
       msg({ id: 'r1', content: '', reasoning: 'thinking…', timestamp: 1_700_000_001 }),
       msg({ id: 'c1', content: '', timestamp: 1_700_000_002, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'terminal', arguments: '{}' } }] }),
     ] as never as Parameters<typeof buildItems>[0];
     const flat = buildItems(live);
-    assert.deepEqual(foldTurnWork(flat), flat, 'no answer yet -> no fold');
+    /* 0.45.0 — an unanswered turn folds too: ONE bubble for its thinking and tool calls. */
+    const foldedOpen = foldTurnWork(flat);
+    const worksOpen = foldedOpen.filter((i) => i.kind === 'work');
+    assert.equal(worksOpen.length, 1, 'unanswered: one work row as well');
+    assert.equal((worksOpen[0] as { toolCount: number }).toolCount, 1);
+    assert.equal((worksOpen[0] as { durationMs: number | null }).durationMs, null, 'no answer -> no duration');
+    assert.deepEqual(
+      (worksOpen[0] as { parts: { kind: string }[] }).parts.map((p) => p.kind),
+      ['reasoning', 'tools'],
+      'thinking and the tool run live in the same row',
+    );
+    assert.equal(foldedOpen.filter((i) => i.kind === 'tools' || i.kind === 'reasoning').length, 0, 'nothing per-run left');
     assert.equal(foldTurnWork([]).length, 0, 'an empty thread stays empty');
   });
 
@@ -14276,14 +14288,11 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
     assert.match(split, /import \{ PersoRail, railWidthFor \} from '\.\.\/perso\/PersoRail'/, 'the box is sized from the rail footprint');
     assert.match(split, /const railW = railWidthFor\(scale\);/, 'rail width read once');
-    assert.match(
-      split,
-      /const leftBoxWidth = \(mode === 'main' \? railW : 0\) \+ \(showList \? \(stripMode \? FOCUS_STRIP_WIDTH : paneWidth\) : 0\);/,
-      'the left box = rail + pane (strip width when mini)',
-    );
-    const box = split.slice(split.indexOf('styles.leftBox, { width: leftBoxWidth }'));
-    assert.match(box, /\{showToolbar \? toolbar : null\}/, 'the toolbar is drawn ABOVE the row holding rail and list');
-    assert.ok(box.indexOf('{showToolbar ? toolbar : null}') < box.indexOf('<View style={styles.leftRow}>'), 'before the rail/list row');
+    assert.match(split, /const listW = showList \? \(stripMode \? FOCUS_STRIP_WIDTH : paneWidth\) : 0;/, '0.45.0: the list width is one value');
+    assert.match(split, /const leftBoxWidth = \(mode === 'main' \? railW : 0\) \+ listW;/, 'the left box = rail + pane');
+    const box = split.slice(split.indexOf('styles.leftBox,'));
+    assert.match(box, /<View style=\{styles\.headerSlot\}>/, 'the toolbar is drawn in the fixed header slot ABOVE the row holding rail and list');
+    assert.ok(box.indexOf('styles.headerSlot') < box.indexOf('<View style={styles.leftRow}>'), 'before the rail/list row');
     const listPane = split.slice(split.indexOf('const listColumn = showList ? ('));
     assert.ok(!/\{toolbar\}/.test(listPane), 'the list pane no longer carries its own copy of the toolbar');
   });
@@ -14468,8 +14477,9 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
 
     // main collapsed: hamburger in the top-left slot above the rail
-    assert.match(split, /style=\{styles\.collapsedRail\}\s*>\s*\{\/\* 0\.36\.0/, 'the collapsed sidebar is a column with the hamburger on top');
-    assert.match(split, /<View style=\{styles\.collapsedMenu\}>\s*<Ionicons name="menu" size=\{22\}/, 'a hamburger icon sits at the top-left in collapsed main');
+    // 0.45.0 — the hamburger lives in the fixed HEADER SLOT above the rail (the same slot the toolbar takes).
+    assert.match(split, /<View style=\{styles\.headerSlot\}>/, 'the fixed header slot above the rail');
+    assert.match(split, /onPress=\{\(\) => setListCollapsed\(false\)\}[\s\S]{0,400}<Ionicons name="menu" size=\{22\}/, 'a hamburger icon sits at the top-left in collapsed main');
 
     // focus: no search / activity / settings; hidden shows the hamburger (not the mid-screen arrow)
     assert.match(split, /\{mode === 'main' \? \(\s*<Pressable\s+onPress=\{searchOpen/, 'search only in main');
@@ -14865,7 +14875,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(screen, /void send\(\);\s*\}\s*\}\s*\/>\s*\n/, 'otherwise it sends');
     assert.match(screen, /Keyboard\.addListener\('keyboardWillShow'/, 'the software keyboard is tracked on iOS');
     assert.match(screen, /Keyboard\.addListener\('keyboardWillHide'/, '…and its hide');
-    assert.match(screen, /useEffect\(\(\) => armCtrlEnter\(appendNewline\), \[appendNewline\]\);/, 'hardware ctrl+Return appends a newline');
+    assert.match(screen, /useEffect\(\(\) => armCtrlEnter\(appendNewline\), \[appendNewline\]\);/, 'hardware Shift+Return appends a newline');
     assert.match(screen, /const next = `\$\{draftRef\.current\}\\n`;/, 'the newline is a real "\\n" on the draft');
     assert.match(screen, /scrollAnimationFor\(\{ openNow, streaming \}\) === 'animated'/, 'the follow uses the pure animation rule');
     assert.match(screen, /if \(intent === 'end'\) \{\s*\n\s*listRef\.current\?\.scrollToEnd\(\{ animated: scrollAnimationFor/, 'one call site still');
@@ -14876,7 +14886,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     // the native module: a UIKeyCommand for ctrl+Return on the key window
     const swift = read(join('modules', 'key-commands', 'ios', 'KeyCommandsModule.swift'));
     assert.match(swift, /UIKeyCommand\(input: command, modifierFlags: flags, action: action\)/, 'a UIKeyCommand is built');
-    assert.match(swift, /KeyCommandsModule\.install\(command: "\\r", flags: \.control,/, 'ctrl+Return on return');
+    assert.match(swift, /KeyCommandsModule\.install\(command: "\\r", flags: \.shift,/, 'Shift+Return on return');
     assert.match(swift, /root\.addKeyCommand\(cmd\)/, 'attached to the root view controller');
     assert.match(swift, /Name\("KeyCommands"\)/, 'the module name matches the JS lookup');
     assert.match(swift, /Events\("onKeyCombo"\)/, 'and its event');
@@ -14887,6 +14897,137 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.deepEqual(cfg.apple?.modules, ['KeyCommandsModule'], 'exports the Swift class');
     const wrap = read(join('src', 'logic', 'keyCommands.ts'));
     assert.match(wrap, /requireOptionalNativeModule\('KeyCommands'\)/, 'loaded optionally');
+  });
+
+  test('0.45.0: folder filter replaces the profile filter; folder × groups list the right sessions', () => {
+    const mk = (id: string, profile: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        profile,
+        title: `S ${id}`,
+        preview: `p ${id}`,
+        source: 'app',
+        last_active: 1_700_000_100,
+        last_read_at: 1_700_000_200,
+        ...extra,
+      }) as never as FeedSession;
+    const sessions = [mk('a1', 'alpha'), mk('a2', 'alpha'), mk('a3', 'alpha'), mk('b1', 'beta')];
+    const groups = {
+      alpha: {
+        groups: [{ id: 'g1', name: 'G1', apropos: false, color: null }],
+        members: { a1: 'g1', a2: 'g1' },
+        order: ['g1'],
+        collapsed: [],
+      },
+    } as never;
+
+    // A folder holding only alpha: alpha's box and loose session, nothing from beta.
+    const folder = buildSplitList({ profile: null, onlyProfiles: ['alpha'], sessions, sessionGroups: groups });
+    const box = folder.items.find((x) => x.kind === 'groupbox') as unknown as { buckets: { sessions: { id: string }[] }[] };
+    assert.ok(box, 'the session group box is drawn inside the folder view');
+    assert.deepEqual(box.buckets.flatMap((b) => b.sessions.map((m) => m.id)).sort(), ['a1', 'a2'], 'its members are the group\'s');
+    const drawn = folder.items.filter((x) => x.kind === 'session').map((x) => (x as unknown as { model: { id: string } }).model.id).sort();
+    assert.deepEqual(drawn, ['a3'], 'the loose session is listed; beta is not');
+    assert.ok(!folder.items.some((x) => x.kind === 'session' && (x as unknown as { model: { profile: string } }).model.profile === 'beta'), 'other profiles absent');
+
+    // Closing the folder (no filter) restores everything, group intact.
+    const all = buildSplitList({ profile: null, onlyProfiles: null, sessions, sessionGroups: groups });
+    const ids = all.items.filter((x) => x.kind === 'session').map((x) => (x as unknown as { model: { id: string } }).model.id).sort();
+    assert.deepEqual(ids, ['a3', 'b1'], 'the unfiltered list shows every loose session again');
+    assert.ok(all.items.some((x) => x.kind === 'groupbox'), 'and the group box survives the round trip');
+
+    // The screen drops the profile filter when a folder is chosen (folder wins) and toggles the filter.
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /profile: mode === 'focus' \|\| folderFilter \? null : active,/, 'folder selection replaces the profile filter');
+    assert.match(split, /setFolderFilter\(\(current\) => \(current === id \? null : id\)\)/, 'a folder tap opens/closes the filter');
+  });
+
+  test('0.45.0: bucket priority — working beats unread; the server unread flag wins over the watermark', () => {
+    const mk = (id: string, extra: Record<string, unknown> = {}) =>
+      ({ id, profile: 'work', title: id, preview: 'p', source: 'app', last_active: 1_700_000_100, last_read_at: 1_700_000_000, ...extra }) as never as FeedSession;
+    // unread by watermark, yet listed as working: it belongs in the Running dock.
+    const session = mk('s1');
+    const running = buildSplitList({ profile: 'work', sessions: [session], working: new Set(['s1']) });
+    assert.deepEqual(running.running.map((m) => m.id), ['s1'], 'a working session is Running even when its watermark says unread');
+    assert.ok(!running.items.some((x) => x.kind === 'session'), 'and it is not also listed below');
+    const idleRead = buildSplitList({ profile: 'work', sessions: [session], working: new Set(['other']) });
+    assert.deepEqual(idleRead.running, [], 'not working -> no dock');
+    assert.deepEqual(idleRead.items.filter((x) => x.kind === 'session').length, 1);
+
+    // the server's own row flag first, the watermark maths only as fallback
+    assert.equal(isUnread({ unread: true, last_active: 1_700_000_000, last_read_at: 1_700_000_900 }), true, 'server unread true wins');
+    assert.equal(isUnread({ unread: false, last_active: 1_700_000_900, last_read_at: 1_700_000_000 }), false, 'server unread false wins');
+    assert.equal(isUnread({ last_active: 1_700_000_900, last_read_at: 1_700_000_000 }), true, 'no flag -> watermark maths');
+  });
+
+  test('0.45.0: the main list is docked, the rail sits in a fixed header slot, the list slides, chat taps never retract it', () => {
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /const overlay = mode === 'focus' && focusView !== 'hidden';/, 'the retract catcher exists only in focus');
+    assert.match(split, /if \(mode === 'main'\) return;\s*\n\s*setFocusView/, 'tapping the chat no longer collapses main\'s list');
+    assert.match(split, /const TOOLBAR_H = 44;/, 'one header height constant');
+    assert.match(split, /<View style=\{styles\.headerSlot\}>/, 'main always has the header slot above the rail');
+    assert.match(split, /const mainLeftWidth = Animated\.add\(railW, Animated\.multiply\(listAnim, listW\)\);/, 'the left box width follows the slide');
+    assert.match(split, /const listSlide = listAnim\.interpolate\(\{ inputRange: \[0, 1\], outputRange: \[-Math\.max\(listW, 1\), 0\] \}\);/, 'and the list translates in');
+    assert.match(split, /useNativeDriver: false,\s*\n\s*\}\)\.start\(\);/, 'the width animation runs on the JS driver');
+    assert.match(split, /styles\.leftClip/, 'the box clips the sliding list');
+    assert.match(split, /height: TOOLBAR_H,/, 'toolbar height equals the slot height');
+  });
+
+  test('0.45.0: one live work bubble, island composer, rail panel buttons + PanelSheet, the live probe, Shift+Return', () => {
+    const screen = read(join('src', 'thread', 'ThreadScreen.tsx'));
+    assert.match(screen, /const LIVE_WORK_KEY = 'live-work';/, 'one live work bubble key');
+    assert.match(screen, /\{liveWorkOpen \? \(/, 'server reasoning card is gone; the merged live card gates');
+    assert.ok(!/\{liveReasoning \? \(\s*<View style=\{styles\.reasoningCard\}>/.test(screen), 'no separate live reasoning card');
+    assert.ok(!/\{liveTools\.length \? \(\s*<View style=\{styles\.runCard\}>/.test(screen), 'no separate live tools card');
+    assert.match(screen, /\{live && \(liveReasoning \|\| liveTools\.length\) \? \(/, 'the single bubble appears as soon as thinking or a tool lands');
+    // island
+    assert.match(screen, /borderRadius: 22,/, 'the composer field is a pill');
+    assert.match(screen, /width: 40,\s*\n\s*height: 40,\s*\n\s*marginBottom: 2,\s*\n\s*borderRadius: 20,/, 'the send button is round');
+    // panel
+    const rail = read(join('src', 'perso', 'PersoRail.tsx'));
+    assert.match(rail, /onOpenPanel\?: \(tab: 'execution' \| 'artifacts' \| 'routines'\) => void;/, 'the rail takes the panel opener');
+    assert.match(rail, /\['routines', 'timer-outline', 'Routines'\]/, 'Routines button');
+    assert.match(rail, /\['artifacts', 'albums-outline', 'Artifacts'\]/, 'Artifacts button');
+    assert.match(rail, /\['execution', 'git-network-outline', 'Execution'\]/, 'Execution button');
+    const panel = read(join('src', 'PanelSheet.tsx'));
+    assert.match(panel, /backend\s*\n?\s*\.cronJobs/, 'Routines read /api/cron/jobs via the backend');
+    assert.match(panel, /No Execution Activity/, 'Execution empty state from the Android app');
+    const backendTs = read(join('src', 'api', 'backend.ts'));
+    assert.match(backendTs, /cronJobs\(profile = 'all'\)/, 'the dashboard backend implements cronJobs');
+    assert.match(read(join('src', 'api', 'dashboard.ts')), /\/api\/cron\/jobs/, 'and calls the cron route');
+    // live probe
+    const settings = read(join('app', 'settings.tsx'));
+    assert.match(settings, /liveStatusProbe/, 'Settings shows the live-status probe');
+    const roster = read(join('src', 'roster', 'useRoster.ts'));
+    assert.match(roster, /noteLiveProbe\(\{ at: Date\.now\(\), ok: true/, 'the poll records what active_list answered');
+    // Shift+Return
+    const swift = read(join('modules', 'key-commands', 'ios', 'KeyCommandsModule.swift'));
+    assert.match(swift, /flags: \.shift,/, 'the key command is Shift+Return now');
+    assert.ok(!/flags: \.control,/.test(swift), 'Control is gone');
+  });
+
+  test('0.45.0: command palette — catalog rows carry descriptions, search matches name AND description, catalog is queried', () => {
+    const payload = {
+      categories: [
+        { name: 'Session', pairs: [['/compact', 'Compress the conversation'], ['/resume', 'Switch to another session']] },
+        { name: 'Model', pairs: [['/model', 'Pick the model and effort']] },
+      ],
+    };
+    const rows = paletteFromCatalog(payload);
+    assert.deepEqual(rows.map((r) => r.item.display), ['/compact', '/resume', '/model'], 'every command, categories in order');
+    assert.deepEqual(rows.map((r) => r.group), ['Session', 'Session', 'Model'], 'category as the group');
+    assert.equal(rows[0].item.meta, 'Compress the conversation', 'description is the row tooltip line');
+    assert.deepEqual(filterPalette(rows, 'mod').map((r) => r.item.display), ['/model'], 'name search');
+    assert.deepEqual(filterPalette(rows, 'compress').map((r) => r.item.display), ['/compact'], 'description search too');
+    assert.deepEqual(filterPalette(rows, '/resu').map((r) => r.item.display), ['/resume'], 'a typed slash still matches');
+    assert.equal(filterPalette(rows, '').length, 3, 'empty search lists all');
+    assert.deepEqual(paletteFromCatalog({ pairs: [['/x', 'desc x']] }).map((r) => r.item.display), ['/x'], 'flat pairs fallback');
+
+    const backendTs = read(join('src', 'api', 'backend.ts'));
+    assert.match(backendTs, /live\.rpc\('commands\.catalog'/, 'the catalog rides commands.catalog');
+    const screen = read(join('src', 'thread', 'ThreadScreen.tsx'));
+    assert.match(screen, /backend\s*\n?\s*\.commandsCatalog\(sessionId, profile\)/, 'the thread fetches it once per session');
+    assert.match(screen, /filterPalette\(catalog, query\.slice\(1\)\)/, 'typing filters the catalog locally');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

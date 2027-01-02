@@ -46,6 +46,12 @@ import { normaliseSubagents, normaliseTail, type SubagentList } from '../logic/a
 import { effortOf, normaliseModelOptions, type ModelOptions } from '../logic/models';
 
 /** Live tool activity as it happens (the half of F3 that only the WS channel can carry). */
+/** 0.45.0 — why the last `session.active_list` poll failed (shown by the Settings probe). */
+let lastActiveListError = '';
+export function activeListError(): string {
+  return lastActiveListError;
+}
+
 export type LiveTool = {
   phase: 'start' | 'complete';
   id: string;
@@ -168,6 +174,10 @@ export type Backend = {
   messages(id: string, profile: string, limit?: number): Promise<HermesMessage[]>;
   /** 0.41.0 — a host file as a data URL (`/api/files/read`); null when the surface has no file route. */
   fileDataUrl(path: string): Promise<{ data_url?: string; mime_type?: string; name?: string; size?: number } | null>;
+  /** 0.45.0 — the profile's cron jobs for the Routines panel (null when the surface can't ask). */
+  /** 0.45.0 — `commands.catalog`: every slash command with its description (the palette's source). */
+  commandsCatalog(sessionId: string, profile?: string): Promise<unknown | null>;
+  cronJobs(profile?: string): Promise<{ id: string; name: string; schedule: string; enabled: boolean }[] | null>;
   /**
    * 0.42.0 — the gateway's live session list (`session.active_list`): each live session with its
    * `status` (`working` / `waiting` / `starting` / `idle`). `null` when the surface cannot ask
@@ -1166,6 +1176,35 @@ function createDashboardBackend(settings: Settings): Backend {
       return Array.isArray(body.messages) ? body.messages : [];
     },
 
+    /** 0.45.0 — `commands.catalog` over the socket (the full palette with descriptions). */
+    async commandsCatalog(sessionId, profile = '') {
+      try {
+        const live = await shared();
+        return await live.rpc('commands.catalog', {
+          ...(sessionId ? { session_id: sessionId } : {}),
+          ...(profile ? { profile } : {}),
+        });
+      } catch {
+        return null;
+      }
+    },
+
+    /** 0.45.0 — GET /api/cron/jobs?profile — the Routines panel (tolerant row reader). */
+    async cronJobs(profile = 'all') {
+      try {
+        const body = await client.cronJobs(profile);
+        const rows = Array.isArray(body?.jobs) ? (body.jobs as Record<string, unknown>[]) : [];
+        return rows.map((row) => ({
+          id: String(row.id ?? row.job_id ?? ''),
+          name: String(row.name ?? row.title ?? row.id ?? 'routine'),
+          schedule: String(row.schedule ?? row.schedule_display ?? row.cron ?? ''),
+          enabled: row.enabled !== false && row.paused !== true && row.status !== 'paused',
+        }));
+      } catch {
+        return null;
+      }
+    },
+
     /**
      * 0.42.0 — the live truth for "is this session working": `session.active_list` over the shared
      * socket. The list rows' `is_active` is a 300-second window, so a finished turn kept spinning.
@@ -1175,12 +1214,14 @@ function createDashboardBackend(settings: Settings): Backend {
         const live = await shared();
         const answer = await live.rpc<{ sessions?: unknown }>('session.active_list', {});
         const rows = Array.isArray(answer?.sessions) ? (answer.sessions as Record<string, unknown>[]) : [];
+        lastActiveListError = '';
         return rows.map((row) => ({
           id: String(row.id ?? ''),
           sessionKey: String(row.session_key ?? row.id ?? ''),
           status: String(row.status ?? ''),
         }));
-      } catch {
+      } catch (error) {
+        lastActiveListError = String((error as { message?: string })?.message ?? error);
         return null;
       }
     },
@@ -2052,6 +2093,16 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
 
     /** 0.42.0 — no `session.active_list` on the legacy surface: the caller falls back to `is_active`. */
     async activeList() {
+      return null;
+    },
+
+    /** 0.45.0 — no cron surface on the legacy path. */
+    async cronJobs() {
+      return null;
+    },
+
+    /** 0.45.0 — no catalog surface on the legacy path. */
+    async commandsCatalog() {
       return null;
     },
 

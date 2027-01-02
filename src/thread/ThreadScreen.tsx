@@ -65,7 +65,7 @@ import {
   wireTextFor,
   type StagedAttachment,
 } from '../logic/attachments';
-import { isStaleAnswer, slashQueryOf, spliceCompletion, type SlashItem } from '../logic/slash';
+import { filterPalette, paletteFromCatalog, isStaleAnswer, slashQueryOf, spliceCompletion, type PaletteRow, type SlashItem } from '../logic/slash';
 // 0.12.0 — the message-body renderer. Imported here rather than beside the roster components because
 // it is the thread's own body painter, and it renders the FOUR text sites below and nothing else.
 import { MessageBody } from '../MessageBody';
@@ -160,6 +160,8 @@ const SLASH_DEBOUNCE_MS = 140;
  */
 const LIVE_REASONING_KEY = 'live-reasoning';
 const LIVE_TOOLS_KEY = 'live-tools';
+/** 0.45.0 — the live turn's ONE work bubble (thinking + every tool call), collapsed by default. */
+const LIVE_WORK_KEY = 'live-work';
 
 /**
  * 0.22.0 T1 — the empty thread's hero face.
@@ -356,6 +358,28 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
    * is still in flight. `null` = no menu. The sequence ref is the last-write-wins guard.
    */
   const [slash, setSlash] = useState<{ query: string; rows: SlashRow[]; replaceFrom: number; loading: boolean } | null>(null);
+  /**
+   * 0.45.0 — THE COMMAND PALETTE: `commands.catalog` read once per session (the same RPC the
+   * Android app uses), so the `/` menu lists EVERY command with its description (the row's
+   * tooltip line) and typing searches names AND descriptions. If the catalog is unavailable the
+   * old `complete.slash` path answers unchanged.
+   */
+  const [catalog, setCatalog] = useState<PaletteRow[] | null>(null);
+  useEffect(() => {
+    if (!ready || !sessionId) return undefined;
+    let alive = true;
+    void backend
+      .commandsCatalog(sessionId, profile)
+      .then((payload) => {
+        if (!alive || !payload) return;
+        const rows = paletteFromCatalog(payload);
+        if (rows.length) setCatalog(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [backend, profile, ready, sessionId]);
   const slashSeq = useRef(0);
   const slashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Is the caret at the END of the draft? `replace_from` is computed from the string's end, so the
@@ -1332,6 +1356,14 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
         dismissSlash();
         return;
       }
+      if (catalog && catalog.length && !query.includes(' ')) {
+        const rows = filterPalette(catalog, query.slice(1)).slice(0, 60);
+        if (rows.length) {
+          slashSeq.current += 1;
+          setSlash({ query, rows, replaceFrom: 1, loading: false });
+          return;
+        }
+      }
       const seq = (slashSeq.current += 1);
       setSlash((prev) => ({
         query,
@@ -1359,7 +1391,7 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
           });
       }, SLASH_DEBOUNCE_MS);
     },
-    [backend, dismissSlash, profile, sessionId],
+    [backend, catalog, dismissSlash, profile, sessionId],
   );
 
   /**
@@ -1598,7 +1630,19 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
             </View>
             <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.accent} />
           </Pressable>
-          {open ? <View style={styles.runBody}>{item.parts.map(renderMachinery)}</View> : null}
+          {/* 0.45.0 — expanding shows the turn's thinking and every tool call INLINE in this one
+              bubble (no nested per-run cards). */}
+          {open ? (
+            <View style={styles.runBody}>
+              {item.parts.map((part) =>
+                part.kind === 'reasoning' ? (
+                  <MessageBody key={part.key} text={part.text} style={styles.reasoningBody} />
+                ) : (
+                  <View key={part.key}>{part.calls.map((call) => renderCall(call))}</View>
+                ),
+              )}
+            </View>
+          ) : null}
         </View>
       );
     }
@@ -1686,8 +1730,8 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
    * 0.19.0 T2 — the live tail's fold state, resolved ONCE per render (the row asks three times: label,
    * chevron, body). The keys are fixed, so a delta does not reset them.
    */
-  const liveReasoningOpen = isExpanded({ kind: 'reasoning', key: LIVE_REASONING_KEY }, expanded);
-  const liveToolsOpen = isExpanded({ kind: 'tools', key: LIVE_TOOLS_KEY }, expanded);
+  /** 0.45.0 — ONE live work bubble: thinking + every tool call of the running turn, collapsed by default. */
+  const liveWorkOpen = isExpanded({ kind: 'work', key: LIVE_WORK_KEY }, expanded);
   /** The live tools block as a `ThreadItem`, so its summary line comes from the SAME template. */
   const liveToolsItem: ThreadItem = {
     kind: 'tools',
@@ -1709,39 +1753,6 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
           that is not the conversation stays shut, and its summary row says it is still arriving. The
           row is tappable, so the reader who DOES want it open gets it open with one tap — the choice
           moved from the default to the reader. */}
-      {liveReasoning ? (
-        <View style={styles.reasoningCard}>
-          <Pressable
-            onPress={() => toggle(LIVE_REASONING_KEY)}
-            style={styles.runHead}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: liveReasoningOpen }}
-            accessibilityLabel={
-              liveReasoningOpen
-                ? t.a11y.collapseSummary(`${t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
-                : t.a11y.expandSummary(`${t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
-            }
-          >
-            <Ionicons name="bulb-outline" size={16} color={colors.amber} />
-            <View style={styles.runHeadText}>
-              <Text style={[styles.summaryTitle, styles.summaryTitleReasoning]} numberOfLines={1}>
-                {t.thread.reasoningSummary(liveReasoning.length)}
-              </Text>
-              <Text style={styles.summaryDetail} numberOfLines={1}>
-                {t.thread.inProgress}
-              </Text>
-            </View>
-            {/* The in-progress mark: the same spinner idiom the empty state uses, never an auto-open. */}
-            <ActivityIndicator size="small" color={colors.amber} />
-            <Ionicons name={liveReasoningOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.amber} />
-          </Pressable>
-          {liveReasoningOpen ? (
-            <Text style={styles.reasoningBody} numberOfLines={10}>
-              {liveReasoning}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
       {/* R1 — the user's own bubble carries the CAPTION, never the `@file:` refs, and exists only when
           there is something to show: a turn started on another machine has no caption to echo. */}
       {live && live.user ? (
@@ -1752,51 +1763,55 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
           </View>
         </View>
       ) : null}
-      {liveTools.length ? (
-        <View style={styles.runCard}>
-          {/* 0.19.0 T2 — folded while it runs: the row counts the calls and says it is in progress;
-              the args/results of each are one tap away, not painted at the reader as they arrive. */}
+      {/* 0.45.0 — ONE bubble for the running turn's thinking and every tool call: collapsed by
+          default like the finished turn's Work row, tap to expand. */}
+      {live && (liveReasoning || liveTools.length) ? (
+        <View style={styles.workCard}>
           <Pressable
-            onPress={() => toggle(LIVE_TOOLS_KEY)}
+            onPress={() => toggle(LIVE_WORK_KEY)}
             style={styles.runHead}
             accessibilityRole="button"
-            accessibilityState={{ expanded: liveToolsOpen }}
+            accessibilityState={{ expanded: liveWorkOpen }}
             accessibilityLabel={
-              liveToolsOpen
-                ? t.a11y.collapseSummary(`${liveToolsSummary.title} · ${t.thread.inProgress}`)
-                : t.a11y.expandSummary(`${liveToolsSummary.title} · ${t.thread.inProgress}`)
+              liveWorkOpen
+                ? t.a11y.collapseSummary(`${liveTools.length ? liveToolsSummary.title : t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
+                : t.a11y.expandSummary(`${liveTools.length ? liveToolsSummary.title : t.thread.reasoningSummary(liveReasoning.length)} · ${t.thread.inProgress}`)
             }
           >
-            <Ionicons name="pulse-outline" size={16} color={colors.green} />
+            <ActivityIndicator size="small" color={colors.accent} />
             <View style={styles.runHeadText}>
               <Text style={styles.summaryTitle} numberOfLines={1}>
-                {liveToolsSummary.title}
+                {liveTools.length ? liveToolsSummary.title : t.thread.reasoningSummary(liveReasoning.length)}
               </Text>
               <Text style={styles.summaryDetail} numberOfLines={1}>
                 {t.thread.inProgress}
               </Text>
             </View>
-            <ActivityIndicator size="small" color={colors.green} />
-            <Ionicons name={liveToolsOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.green} />
+            <Ionicons name={liveWorkOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.accent} />
           </Pressable>
-          {liveToolsOpen ? (
+          {liveWorkOpen ? (
             <View style={styles.runBody}>
+              {liveReasoning ? (
+                <Text style={styles.reasoningBody} numberOfLines={10}>
+                  {liveReasoning}
+                </Text>
+              ) : null}
               {liveTools.map((tool) => (
-              <View key={`live-${tool.id || tool.name}-${tool.phase}`} style={styles.call}>
-                <View style={styles.callHead}>
-                  <Ionicons
-                    name={tool.phase === 'start' ? 'sync-outline' : tool.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
-                    size={14}
-                    color={tool.phase === 'start' ? colors.amber : tool.ok ? colors.green : colors.red}
-                  />
-                  <Text style={styles.callName}>{tool.name || t.thread.liveActivity}</Text>
-                  <Text style={styles.callLabel}>
-                    {tool.phase === 'start' ? t.thread.liveToolRunning : t.thread.liveToolDone}
-                  </Text>
+                <View key={`live-${tool.id || tool.name}-${tool.phase}`} style={styles.call}>
+                  <View style={styles.callHead}>
+                    <Ionicons
+                      name={tool.phase === 'start' ? 'sync-outline' : tool.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                      size={14}
+                      color={tool.phase === 'start' ? colors.amber : tool.ok ? colors.green : colors.red}
+                    />
+                    <Text style={styles.callName}>{tool.name || t.thread.liveActivity}</Text>
+                    <Text style={styles.callLabel}>
+                      {tool.phase === 'start' ? t.thread.liveToolRunning : t.thread.liveToolDone}
+                    </Text>
+                  </View>
+                  {tool.args ? <Text style={styles.callBody}>{tool.args}</Text> : null}
+                  {tool.phase === 'complete' && tool.result ? <Text style={styles.callBody}>{tool.result}</Text> : null}
                 </View>
-                {tool.args ? <Text style={styles.callBody}>{tool.args}</Text> : null}
-                {tool.phase === 'complete' && tool.result ? <Text style={styles.callBody}>{tool.result}</Text> : null}
-              </View>
               ))}
             </View>
           ) : null}
@@ -2517,31 +2532,35 @@ const makeStyles = (scale: TextScaleStep) =>
     paddingHorizontal: space.md,
     paddingBottom: space.md,
   },
+  /* 0.45.0 — the island: the Android app's chat composer — one rounded pill holding the attach
+     button, the field, the mic and the circular send / stop. Grows to a pill box on multiple lines. */
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: space.sm,
-    padding: space.md,
+    gap: 2,
+    paddingHorizontal: space.sm,
+    paddingTop: space.sm,
     borderTopWidth: 1,
     borderTopColor: colors.border,
     backgroundColor: colors.panel,
   },
   composerInput: {
     flex: 1,
-    maxHeight: 120,
+    maxHeight: 132,
     minHeight: 44,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    borderRadius: radius.md,
+    borderRadius: 22,
     paddingHorizontal: space.md,
-    paddingVertical: space.sm,
+    paddingVertical: 10,
     color: colors.text,
     backgroundColor: colors.bg,
   },
   sendButton: {
-    width: 52,
-    height: 44,
-    borderRadius: radius.md,
+    width: 40,
+    height: 40,
+    marginBottom: 2,
+    borderRadius: 20,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',

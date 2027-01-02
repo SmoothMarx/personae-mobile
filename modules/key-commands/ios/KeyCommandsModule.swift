@@ -1,9 +1,9 @@
 import ExpoModulesCore
 import UIKit
 
-/// 0.44.0 — hardware ctrl+Return, for the composer.
+/// 0.45.0 — hardware Shift+Return, for the composer (the newline shortcut; 0.44.0 shipped ctrl+Return).
 ///
-/// RN's iOS TextInput carries no modifier flags to JS, so the "ctrl+Return makes a newline"
+/// RN's iOS TextInput carries no modifier flags to JS, so the "Shift+Return makes a newline"
 /// shortcut has to be caught in UIKit: a UIKeyCommand (input "\r", .control) on the key window.
 /// The responder chain of the focused text view always reaches its window, so the command fires
 /// for the composer wherever the app's text input lives, and posting `onKeyCombo` lets JS insert
@@ -31,7 +31,7 @@ public class KeyCommandsModule: Module {
         CtrlEnterBroker.shared.onCombo = { [weak self] in
           self?.sendEvent("onKeyCombo", ["combo": "ctrl+enter"])
         }
-        KeyCommandsModule.install(command: "\r", flags: .control,
+        KeyCommandsModule.install(command: "\r", flags: .shift,
                                   action: #selector(UIResponder.personaeCtrlEnter(_:)))
       }
     }
