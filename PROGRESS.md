@@ -4968,3 +4968,16 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
 - Suite 508/508. CI 53237144458 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
 - Open: renders (HTML previews / ::preview widgets → needs a WebView dep + a file source from the
   host) and whiteboards (board rendering on iPad; the desktop board is a Desktop pane).
+
+## 0.41.0 — ::preview widgets render in a WebView (2027-01-02)
+
+- react-native-webview 13.16.1 added (Expo install; CI prebuild + pods carried it).
+- src/logic/previews.ts: extractPreviews pulls ::preview{file="…"} lines (whole trimmed line, outside
+  fences, absolute .html/.htm only, deduped) out of the markdown; decodeDataUrlText decodes the
+  data URL (base64 + utf-8 by hand).
+- src/PreviewBlock.tsx: card with the file name + chevron (320 px frame, 640 expanded); fetches the
+  HTML from the host via backend.fileDataUrl → GET /api/files/read (data URL), feeds WebView html.
+- backend: fileDataUrl added to the interface, the dashboard client (route probed live: 401
+  unauthenticated = mounted) and the legacy surface (null).
+- Suite 509/509. CI 53239472098 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+- Next on WebView: whiteboards (needs the board's data/route, then render on the same frame).
