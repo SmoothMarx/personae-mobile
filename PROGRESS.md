@@ -4981,3 +4981,13 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   unauthenticated = mounted) and the legacy surface (null).
 - Suite 509/509. CI 53239472098 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
 - Next on WebView: whiteboards (needs the board's data/route, then render on the same frame).
+
+## 0.42.0 — Running dock follows the live status (2027-01-02)
+
+- Cause: the dock used the list row's `is_active`, a 300 s window over `last_active`
+  (session_rules.activity.session_is_active), so a finished turn stayed "Running" for minutes.
+- Fix: session.active_list (the authority's live list with status working/waiting/starting/idle)
+  is polled every 3 s over the shared socket; a row is in the dock only while its live status is
+  working/starting (matched on id, resolved_id, lineage). null (surface can't ask) keeps the old
+  is_active fallback.
+- Suite 510/510. CI 53243024491 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
