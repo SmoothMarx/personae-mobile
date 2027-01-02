@@ -65,7 +65,6 @@ const HEADING_SIZE: Record<number, number> = {
 const MARKER_WIDTH = 22;
 /** A table column is a fixed 140dp — over the 96dp floor, and fixed so a long cell WRAPS inside its
  *  column instead of widening the grid (which is what keeps the horizontal scroll predictable). */
-const TABLE_COL_WIDTH = 140;
 
 /** The sheet a block is painted with — built once per scale by `makeStyles` and threaded down. */
 type Sheet = ReturnType<typeof makeStyles>;
@@ -197,20 +196,24 @@ function renderBlock(
   switch (block.t) {
     case 'p': {
       /**
-       * 0.16.0 W6 — a paragraph that is ONLY images is where an image may actually be painted.
-       *
-       * The policy is `src/logic/imageData.ts`: a `data:image/<png|jpeg|webp>;base64,…` URL under 4 MiB
-       * decoded renders; everything else — `http(s)`, relative, `file:` — degrades to its alt text
-       * exactly as before, and a malformed payload logs one line instead of throwing.
+       * 0.40.0 — an image is drawn wherever it is, not only in a paragraph that is nothing else:
+       * every `![alt](src)` in the prose is pulled out of the text and painted under the words it
+       * came with. The policy is still `src/logic/imageData.ts` (data: decode capped at 4 MiB, and
+       * now an http(s) URL is a picture too — the app fetches it itself).
        */
-      const onlyImages = block.c.length > 0 && block.c.every((node) => node.t === 'image' || node.t === 'break');
-      if (onlyImages) {
+      const hasImage = block.c.some((node) => node.t === 'image');
+      if (hasImage) {
         const images = block.c.filter((node): node is { t: 'image'; src: string; alt: string } => node.t === 'image');
+        const words = block.c.filter((node) => node.t !== 'image');
+        const hasText = words.some((node) => (node.t === 'text' ? node.v.trim().length > 0 : true));
         return (
-          <View key={key} style={styles.imageRow}>
-            {images.map((node, index) => (
-              <ImageBlock key={`${key}-${index}`} src={node.src} alt={node.alt} />
-            ))}
+          <View key={key}>
+            {hasText ? inlineLeaf(words, key, style, styles.paragraph, styles, selectable) : null}
+            <View style={styles.imageRow}>
+              {images.map((node, index) => (
+                <ImageBlock key={`${key}-${index}`} src={node.src} alt={node.alt} />
+              ))}
+            </View>
           </View>
         );
       }
@@ -307,9 +310,21 @@ function CodeBlock(props: { lang: string; value: string }): React.ReactElement {
   );
 }
 
-// ── T3: a GFM table — a horizontal-scroll grid, and the ONLY thing here that scrolls sideways ───
+// ── T3: a GFM table — 0.40.0: it takes the FULL width of the bubble (no sideways scroll) ────────
 
 const ALIGN: Record<string, TextStyle['textAlign']> = { l: 'left', c: 'center', r: 'right' };
+
+/** The words of one cell (for the width weights only; nothing else reads it). */
+function inlineTextOf(nodes: InlineNode[]): string {
+  let out = '';
+  for (const node of nodes ?? []) {
+    if (!node) continue;
+    if (node.t === 'text' || node.t === 'code') out += node.v;
+    else if (node.t === 'image') out += node.alt;
+    else if ('c' in node) out += inlineTextOf(node.c);
+  }
+  return out;
+}
 
 function TableView(props: {
   align: (('l' | 'c' | 'r') | null)[];
@@ -322,38 +337,44 @@ function TableView(props: {
   const styles = useMemo(() => makeStyles(scale), [scale]);
   const { align, head, rows, style } = props;
   const grid: InlineNode[][][] = [head, ...rows];
+  const columns = grid.reduce((max, cells) => Math.max(max, cells.length), 0);
+  // 0.40.0 — every column FLEXES to the bubble's full width; the share it gets follows how much
+  // text it carries (clamped), the cells wrap, and nothing scrolls sideways any more. The old grid
+  // was 140 dp per column inside a horizontal ScrollView — on the iPad's split pane that left the
+  // table hugging the left edge and scrolling for a column that had the room to wrap.
+  const weights = Array.from({ length: columns }, (_value, column) => {
+    let longest = 4;
+    for (const cells of grid) longest = Math.max(longest, inlineTextOf(cells[column] ?? []).length);
+    return Math.min(48, Math.max(6, longest));
+  });
 
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator>
-      <View style={styles.table}>
-        {grid.map((cells, rowIndex) => (
-          <View key={`row-${rowIndex}`} style={[styles.tr, rowIndex < grid.length - 1 ? styles.trLine : null]}>
-            {cells.map((cell, columnIndex) =>
-              inlineLeaf(
-                cell,
-                `row-${rowIndex}-${columnIndex}`,
-                style,
-                [styles.td, { textAlign: ALIGN[align[columnIndex] ?? 'l'] ?? 'left' }, rowIndex === 0 ? styles.th : null],
-                styles,
-                props.selectable,
-              ),
-            )}
-          </View>
-        ))}
-      </View>
-    </ScrollView>
+    <View style={styles.table}>
+      {grid.map((cells, rowIndex) => (
+        <View key={`row-${rowIndex}`} style={[styles.tr, rowIndex < grid.length - 1 ? styles.trLine : null]}>
+          {Array.from({ length: columns }, (_value, columnIndex) => (
+            <View
+              key={`cell-${rowIndex}-${columnIndex}`}
+              style={[
+                styles.td,
+                { flexGrow: weights[columnIndex], flexBasis: 0 },
+                columnIndex < columns - 1 ? styles.tdLine : null,
+              ]}
+            >
+              <Text
+                style={[style, styles.tdText, { textAlign: ALIGN[align[columnIndex] ?? 'l'] ?? 'left' }, rowIndex === 0 ? styles.th : null]}
+                selectable={props.selectable}
+              >
+                {renderInline(cells[columnIndex] ?? [], `row-${rowIndex}-${columnIndex}`, styles, props.selectable)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ))}
+    </View>
   );
 }
 
-// ── 0.16.0 W6: the ONE renderable image ─────────────────────────────────────────────────────────
-
-/**
- * One `![alt](src)` as a picture or as its alt text.
- *
- * `planImage` decides; this component only paints. The log line is the whole failure surface: a
- * malformed or oversized data URL must never throw into the message list — it degrades to text, once,
- * with one line saying why.
- */
 function ImageBlock(props: { src: string; alt: string }): React.ReactElement {
   const scale = useTextScale();
   const styles = useMemo(() => makeStyles(scale), [scale]);
@@ -440,23 +461,32 @@ const makeStyles = (scale: TextScaleStep) =>
   codeCopy: { color: colors.accent, fontSize: scalePx(scale, font.small) },
   codeText: { fontFamily: MONO, fontSize: scalePx(scale, font.small + 1), lineHeight: scalePx(scale, 19), color: colors.text, padding: space.sm },
 
-  table: { marginTop: space.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, overflow: 'hidden' },
-  tr: { flexDirection: 'row' },
+  // 0.40.0 — the table is a full-width grid: columns flex (weights computed per table), cells wrap.
+  table: {
+    marginTop: space.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+    alignSelf: 'stretch',
+  },
+  tr: { flexDirection: 'row', alignItems: 'stretch' },
   trLine: { borderBottomWidth: 1, borderBottomColor: colors.border },
   td: {
-    width: TABLE_COL_WIDTH,
+    flexShrink: 1,
+    minWidth: 0,
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
-    borderRightWidth: 1,
-    borderRightColor: colors.border,
+    justifyContent: 'center',
   },
+  tdLine: { borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
+  tdText: { flexShrink: 1 },
   th: { fontWeight: '700' },
 
   /** 0.16.0 W6 — the image policy's own two paints. */
   imageRow: { marginTop: space.xs, gap: space.xs },
   image: {
     width: '100%',
-    maxWidth: 320,
     height: IMAGE_MAX_HEIGHT,
     borderRadius: radius.sm,
     backgroundColor: colors.bg,

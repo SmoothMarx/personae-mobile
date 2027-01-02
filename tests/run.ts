@@ -8204,15 +8204,18 @@ async function main(): Promise<void> {
     ]);
     // A centre-aligned column, and a table with no alignment row at all.
     assert.deepEqual(firstBlock('| a | b | c |\n|:-:|--|--:|\n| 1 | 2 | 3 |', 'table').align, ['c', null, 'r']);
-    // The grid is the ONLY thing that scrolls sideways, and the thread gains no sideways scroller.
+    // 0.40.0 — the table fills the bubble: no sideways scroll, columns flex by their content.
     const body = messageBodySource();
-    assert.match(body, /<ScrollView horizontal showsHorizontalScrollIndicator>\s*<View style=\{styles\.table\}>/);
+    assert.ok(!/<ScrollView horizontal[^>]*>\s*<View style=\{styles\.table\}>/.test(body), 'the grid no longer sits in a horizontal scroller');
+    assert.match(body, /const weights = Array\.from\(\{ length: columns \}/, 'each column gets a weight from its longest cell');
+    assert.match(body, /\{ flexGrow: weights\[columnIndex\], flexBasis: 0 \}/, 'and the columns flex to fill the width');
+    assert.match(body, /columnIndex < columns - 1 \? styles\.tdLine : null/, 'cell separators');
     assert.equal(
       (threadSource().match(/<ScrollView horizontal/g) ?? []).length,
       1,
       'the thread screen still has exactly its one pre-existing sideways scroller (the staging strip)',
     );
-    assert.match(body, /TABLE_COL_WIDTH = 140/, 'over the 96dp floor');
+    assert.ok(!/TABLE_COL_WIDTH/.test(body), 'the fixed 140 dp column is gone');
     assert.match(body, /rowIndex === 0 \? styles\.th : null/, 'the header row is bold');
     assert.match(body, /textAlign: ALIGN\[align\[columnIndex\]/, 'alignment is applied per column');
     assert.match(body, /trLine: \{ borderBottomWidth: 1/, 'row separators are 1dp in the border colour');
@@ -10550,10 +10553,12 @@ async function main(): Promise<void> {
     assert.equal(plan.ok, true);
     if (plan.ok) {
       assert.equal(plan.mime, 'image/png');
-      assert.ok(plan.bytes > 0 && plan.bytes < IMAGE_MAX_BYTES);
+      assert.ok((plan.bytes ?? 0) > 0 && (plan.bytes ?? 0) < IMAGE_MAX_BYTES);
     }
-    assert.equal(planImage('https://img/x.png', 'remote').ok, false);
-    assert.equal((planImage('https://img/x.png') as { reason: string }).reason, 'not-data-url');
+    // 0.40.0 — a remote http(s) image IS a picture now; a relative path or file: is still refused.
+    assert.equal(planImage('https://img/x.png', 'remote').ok, true, 'https images render');
+    assert.equal((planImage('https://img/x.png') as { remote?: boolean }).remote, true);
+    assert.equal((planImage('foo/bar.png') as { reason: string }).reason, 'not-data-url');
     assert.equal(planImage('file:///tmp/x.png').ok, false, 'file: is not a phone-visible path');
     assert.equal(planImage('data:image/svg+xml;base64,PHN2Zz4=').ok, false, 'svg is markup, not a picture');
 

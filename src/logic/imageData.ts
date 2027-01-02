@@ -29,8 +29,12 @@ export const IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type ImageMime = (typeof IMAGE_MIMES)[number];
 
 export type ImagePlan =
-  | { ok: true; uri: string; mime: ImageMime; bytes: number; alt: string }
-  | { ok: false; reason: 'not-data-url' | 'bad-mime' | 'bad-base64' | 'empty' | 'too-large'; bytes: number };
+  | { ok: true; uri: string; mime: ImageMime | null; bytes: number | null; alt: string; remote?: true }
+  | {
+      ok: false;
+      reason: 'not-data-url' | 'bad-mime' | 'bad-base64' | 'empty' | 'too-large' | 'bad-url';
+      bytes: number;
+    };
 
 const DATA_URL = /^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
@@ -59,8 +63,18 @@ export function isBase64(payload: string): boolean {
 }
 
 /** Everything a renderer needs to know about one `![alt](src)`. Never throws. */
+const REMOTE_URL = /^https?:\/\/[^\s]+$/i;
+
 export function planImage(src: string, alt = ''): ImagePlan {
   const url = String(src ?? '').trim();
+  /**
+   * 0.40.0 — an http(s) image is a picture now. The desktop pane paints remote markdown images and
+   * the phone dropped them to alt text; the app fetches it itself (the gateway is not involved).
+   * Still refused: relative paths, file:, and anything that is neither a URL nor a data: payload.
+   */
+  if (REMOTE_URL.test(url)) {
+    return { ok: true, uri: url, mime: null, bytes: null, alt: String(alt ?? ''), remote: true };
+  }
   if (!url.toLowerCase().startsWith('data:')) return { ok: false, reason: 'not-data-url', bytes: 0 };
   const match = DATA_URL.exec(url);
   if (!match) {
