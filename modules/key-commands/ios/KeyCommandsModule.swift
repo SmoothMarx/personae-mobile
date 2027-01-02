@@ -44,10 +44,12 @@ public class KeyCommandsModule: Module {
   static func install(command: String, flags: UIKeyModifierFlags, action: Selector) {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     let windows = scenes.flatMap { $0.windows }
-    guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else { return }
-    // Idempotent: addKeyCommand twice is harmless, but a set of our own keeps it collapsible.
+    guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first,
+          let root = window.rootViewController else { return }
+    // `addKeyCommand` is a UIViewController API; a key command matches along the first responder's
+    // chain, and every RN screen's chain climbs its view hierarchy to the root controller — so the
+    // root controller's command fires for the composer's text view.
     let cmd = UIKeyCommand(input: command, modifierFlags: flags, action: action)
-    // Newlines only matter while something is editing: a command on the window is cheap anyway.
-    window.addKeyCommand(cmd)
+    root.addKeyCommand(cmd)
   }
 }

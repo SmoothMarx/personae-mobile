@@ -14877,7 +14877,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const swift = read(join('modules', 'key-commands', 'ios', 'KeyCommandsModule.swift'));
     assert.match(swift, /UIKeyCommand\(input: command, modifierFlags: flags, action: action\)/, 'a UIKeyCommand is built');
     assert.match(swift, /KeyCommandsModule\.install\(command: "\\r", flags: \.control,/, 'ctrl+Return on return');
-    assert.match(swift, /window\.addKeyCommand\(cmd\)/, 'attached to the key window');
+    assert.match(swift, /root\.addKeyCommand\(cmd\)/, 'attached to the root view controller');
     assert.match(swift, /Name\("KeyCommands"\)/, 'the module name matches the JS lookup');
     assert.match(swift, /Events\("onKeyCombo"\)/, 'and its event');
     const pod = read(join('modules', 'key-commands', 'ios', 'KeyCommands.podspec'));
