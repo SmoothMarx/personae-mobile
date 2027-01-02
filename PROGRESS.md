@@ -4935,3 +4935,11 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   branch now adopts open_requests too.
 - Suite 506/506. CI 53223337659 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
 - Pending: drag-and-drop (answers: long-press ~0.35 s to lift; full plug-in parity).
+
+## 0.38.0 — clarify submits on Answer only (2027-01-02)
+
+- Confirmed on device: the clarify card now shows on the iPad (0.37.0 attach fix).
+- A single-select tap used to send `clarify.lock`; on a one-question batch that settled the batch
+  immediately, so the answer went out on the tap. The lock-on-tap is gone: taps only pick, the
+  footer Answer button is the only submit.
+- Suite 507/507. CI 53229920662 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
