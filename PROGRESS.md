@@ -4991,3 +4991,15 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   working/starting (matched on id, resolved_id, lineage). null (surface can't ask) keeps the old
   is_active fallback.
 - Suite 510/510. CI 53243024491 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+
+## 0.43.0 — status dots light (2027-01-02)
+
+- Unread never lit: markRead/markUnread went by REST PATCH, which the gateway refuses with 409
+  client_upgrade_required (it demands a fenced write: request_id + expected_revision), so the
+  last_read_at watermark was never written. Now a fenced `session.mutate` (operation sidebar) over
+  the WS; a stale-fence refusal carries the fresh revision/generation and the app retries once.
+  A 0 watermark (mark unread) now reads as unread.
+- Amber never lit from data: sidebar rows carry no waiting/needs_input; the session.active_list
+  poll now also yields waitingIds → merged into the live set (dot amber + unread bucket + rail bead).
+- Blue ('working') added to the session-dot state (light only; profile rollups stay 3-state).
+- Suite 511/511. CI 53323399006 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
