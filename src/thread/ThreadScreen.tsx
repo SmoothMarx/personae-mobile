@@ -124,7 +124,8 @@ import { buildItems, type ThreadItem } from '../logic/thread';
 import { foldTurnWork, toolRunSummary, workTitle, type ThreadDisplayItem } from '../logic/turnFold';
 import { horizontalInset } from '../insets';
 import { threadTitle } from '../logic/roster';
-import { distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../logic/scrollPin';
+import { distanceFromEnd, isPinned, scrollAnimationFor, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../logic/scrollPin';
+import { armCtrlEnter } from '../logic/keyCommands';
 // 0.19.0 T2 — what is folded by default, and the one line a folded row says.
 import { isExpanded, summaryFor } from '../logic/threadCollapse';
 import { useBackend } from '../useBackend';
@@ -834,6 +835,27 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
   }, []);
 
   /**
+   * 0.44.0 — IS THE ON-SCREEN KEYBOARD UP? That answers "who pressed Return": the software
+   * keyboard's Return makes a newline (a touchscreen has no ctrl), the hardware keyboard's Return
+   * sends. The composer runs `submitBehavior="submit"` (iOS) so RN hands us every Return as
+   * `onSubmitEditing`; the visibility decides which one it was.
+   */
+  const softwareKeyboard = useRef(false);
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return undefined;
+    const show = Keyboard.addListener('keyboardWillShow', () => {
+      softwareKeyboard.current = true;
+    });
+    const hide = Keyboard.addListener('keyboardWillHide', () => {
+      softwareKeyboard.current = false;
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  /**
    * The lift APPLIED to the composer row.
    *
    * 0.14.6 — ADD the inset while the keyboard is up. This comment used to say the Android keyboard's
@@ -1426,6 +1448,21 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
     }
   }, [commitDraft, dismissSlash, draft, runCommand, staged, streaming, submitTurn]);
 
+  /**
+   * 0.44.0 — THE COMPOSER'S NEWLINE for the keys that mean "break the line, don't send": the
+   * on-screen keyboard's Return (a touchscreen has no ctrl) and hardware ctrl+Return. With
+   * `submitBehavior="submit"` neither inserts "\n" by itself, so this is the one writer that does.
+   */
+  const appendNewline = useCallback(() => {
+    const next = `${draftRef.current}\n`;
+    draftRef.current = next;
+    setDraft(next);
+    draftStore.note(sessionId, next);
+  }, [sessionId]);
+
+  // 0.44.0 — hardware ctrl+Return arrives from the native UIKeyCommand (src/logic/keyCommands.ts).
+  useEffect(() => armCtrlEnter(appendNewline), [appendNewline]);
+
   const stop = useCallback(() => {
     handleRef.current?.close();
   }, []);
@@ -1909,7 +1946,15 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
           }
           const intent = openNow ? 'end' : scrollIntentFor(scrollState.current);
           scrollState.current = { ...scrollState.current, appended: false, ...(openNow ? { pinned: true } : {}) };
-          if (intent === 'end') listRef.current?.scrollToEnd({ animated: !openNow });
+          /**
+           * 0.44.0 — A STREAMING TURN FOLLOWS WITHOUT ANIMATION. Each delta restarted an animated
+           * scroll toward a target that had already moved again; an onScroll landing mid-flight reads
+           * as "away from the end" (> 48 px), which drops the pin and stops the follow for the rest of
+           * the turn. A non-animated jump lands exactly at the end every time and keeps the pin true.
+           */
+          if (intent === 'end') {
+            listRef.current?.scrollToEnd({ animated: scrollAnimationFor({ openNow, streaming }) === 'animated' });
+          }
         }}
         onScroll={(event) => {
           const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -2096,6 +2141,9 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
         >
           <Ionicons name="attach" size={22} color={colors.muted} />
         </Pressable>
+        {/* 0.44.0 — iOS only: hardware Return submits (goes to onSubmitEditing); the on-screen
+            keyboard's Return still breaks the line — the handler appends the "\n" itself.
+            Android keeps RN's default newline so a phone's Return is unchanged. */}
         <TextInput
           ref={composerRef}
           value={draft}
@@ -2125,6 +2173,14 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
           style={styles.composerInput}
           multiline
           editable={!streaming}
+          submitBehavior={Platform.OS === 'ios' ? 'submit' : 'newline'}
+          onSubmitEditing={() => {
+            if (Platform.OS === 'ios' && softwareKeyboard.current) {
+              appendNewline();
+              return;
+            }
+            void send();
+          }}
         />
         {/* F2: icon-only buttons carry a PT-PT accessibility label. */}
         {/* 0.11.0 R3 — the mic, in the mode the user chose. The GLYPH follows the gesture: in 'tap' mode

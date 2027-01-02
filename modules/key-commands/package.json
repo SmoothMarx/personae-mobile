@@ -1,0 +1,7 @@
+{
+  "name": "key-commands",
+  "version": "0.1.0",
+  "description": "Personae: a UIKeyCommand for hardware ctrl+Return (the composer's newline on an iPad keyboard).",
+  "main": "index.ts",
+  "private": true
+}

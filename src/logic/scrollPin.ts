@@ -98,3 +98,18 @@ export const SCROLL_BUTTON_PX = 200;
 export function showsScrollButton(distance: number): boolean {
   return Number.isFinite(distance) && distance > SCROLL_BUTTON_PX;
 }
+
+// ───────────────────────────────────── 0.44.0: animated or instant ──
+
+/**
+ * Whether the one scroll a change is allowed may ANIMATE.
+ *
+ * The open never animates (a jump to the end is the point — the thread should just be there). A
+ * sustained turn must not either: every delta restarts an animated scroll toward a target that has
+ * already grown, and the `onScroll` that lands mid-flight reads as "away from the end", drops the
+ * pin and stops the follow for the rest of the answer. A non-animated jump lands on the end each
+ * time and keeps the reader pinned. A discrete append (one new bubble) may animate.
+ */
+export function scrollAnimationFor(state: { openNow: boolean; streaming: boolean }): 'animated' | 'instant' {
+  return state.openNow || state.streaming ? 'instant' : 'animated';
+}

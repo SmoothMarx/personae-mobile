@@ -91,7 +91,8 @@ import {
   shouldProbeAvatar,
 } from '../src/logic/avatars';
 import { threadTitle } from '../src/logic/roster';
-import { PIN_THRESHOLD_PX, SCROLL_BUTTON_PX, distanceFromEnd, isPinned, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../src/logic/scrollPin';
+import { PIN_THRESHOLD_PX, SCROLL_BUTTON_PX, distanceFromEnd, isPinned, scrollAnimationFor, scrollIntentFor, shouldScrollOnFirstPaint, showsScrollButton } from '../src/logic/scrollPin';
+import { armCtrlEnter, __resetKeyCommandsProbe } from '../src/logic/keyCommands';
 /**
  * 0.19.0 T2 — the fold rule and the folded row's line. Pure, so this suite states the default, the
  * per-item keying and the summary's composition without a phone in the loop.
@@ -14842,6 +14843,50 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       b.dispose();
       await mock.close();
     }
+  });
+
+  test('0.44.0: composer keys (hardware Enter sends, ctrl+Enter and on-screen Return newline) and a streaming follow that stays pinned', () => {
+    // the pure half of the scroll rule
+    assert.equal(scrollAnimationFor({ openNow: false, streaming: true }), 'instant', 'a streaming append must land instantly or it drops the pin');
+    assert.equal(scrollAnimationFor({ openNow: false, streaming: false }), 'animated', 'a single appended bubble may animate');
+    assert.equal(scrollAnimationFor({ openNow: true, streaming: false }), 'instant', 'the open lands instantly');
+    assert.equal(scrollAnimationFor({ openNow: true, streaming: true }), 'instant');
+
+    // the wrapper degrades quietly in the Node runner (no native module)
+    __resetKeyCommandsProbe();
+    const off = armCtrlEnter(() => undefined);
+    assert.equal(typeof off, 'function');
+    off();
+
+    const screen = read(join('src', 'thread', 'ThreadScreen.tsx'));
+    assert.match(screen, /submitBehavior=\{Platform\.OS === 'ios' \? 'submit' : 'newline'\}/, 'iOS submits on Return; Android keeps its newline');
+    assert.match(screen, /onSubmitEditing=\{\(\) => \{/, 'Return reaches onSubmitEditing');
+    assert.match(screen, /if \(Platform\.OS === 'ios' && softwareKeyboard\.current\) \{\s*appendNewline\(\);/, 'with the on-screen keyboard up, Return is a newline');
+    assert.match(screen, /void send\(\);\s*\}\s*\}\s*\/>\s*\n/, 'otherwise it sends');
+    assert.match(screen, /Keyboard\.addListener\('keyboardWillShow'/, 'the software keyboard is tracked on iOS');
+    assert.match(screen, /Keyboard\.addListener\('keyboardWillHide'/, '…and its hide');
+    assert.match(screen, /useEffect\(\(\) => armCtrlEnter\(appendNewline\), \[appendNewline\]\);/, 'hardware ctrl+Return appends a newline');
+    assert.match(screen, /const next = `\$\{draftRef\.current\}\\n`;/, 'the newline is a real "\\n" on the draft');
+    assert.match(screen, /scrollAnimationFor\(\{ openNow, streaming \}\) === 'animated'/, 'the follow uses the pure animation rule');
+    assert.match(screen, /if \(intent === 'end'\) \{\s*\n\s*listRef\.current\?\.scrollToEnd\(\{ animated: scrollAnimationFor/, 'one call site still');
+    // the prior auto-scroll guarantees survive
+    assert.match(screen, /markTurnAppended\(\);\s*\n\s*setLive\(\(prev\) =>/, 'a streamed delta still marks an append');
+    assert.match(screen, /onContentSizeChange=\{\(_width, height\) => \{/, 'the size-change listener is the consumer');
+
+    // the native module: a UIKeyCommand for ctrl+Return on the key window
+    const swift = read(join('modules', 'key-commands', 'ios', 'KeyCommandsModule.swift'));
+    assert.match(swift, /UIKeyCommand\(input: command, modifierFlags: flags, action: action\)/, 'a UIKeyCommand is built');
+    assert.match(swift, /KeyCommandsModule\.install\(command: "\\r", flags: \.control,/, 'ctrl+Return on return');
+    assert.match(swift, /window\.addKeyCommand\(cmd\)/, 'attached to the key window');
+    assert.match(swift, /Name\("KeyCommands"\)/, 'the module name matches the JS lookup');
+    assert.match(swift, /Events\("onKeyCombo"\)/, 'and its event');
+    const pod = read(join('modules', 'key-commands', 'ios', 'KeyCommands.podspec'));
+    assert.match(pod, /s\.dependency 'ExpoModulesCore'/, 'depends on the Expo module core');
+    const cfg = JSON.parse(read(join('modules', 'key-commands', 'expo-module.config.json'))) as { platforms?: string[]; apple?: { modules?: string[] } };
+    assert.deepEqual(cfg.platforms, ['apple'], 'iOS only');
+    assert.deepEqual(cfg.apple?.modules, ['KeyCommandsModule'], 'exports the Swift class');
+    const wrap = read(join('src', 'logic', 'keyCommands.ts'));
+    assert.match(wrap, /requireOptionalNativeModule\('KeyCommands'\)/, 'loaded optionally');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
