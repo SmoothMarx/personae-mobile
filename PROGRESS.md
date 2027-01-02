@@ -4943,3 +4943,18 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   immediately, so the answer went out on the tap. The lock-on-tap is gone: taps only pick, the
   footer Answer button is the only submit.
 - Suite 507/507. CI 53229920662 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+
+## 0.39.0 — drag and drop (2027-01-02)
+
+- Long-press (~350 ms) lifts a row/heading/disc/folder; a floating copy follows the finger and the
+  drop target under it lights up. Edge auto-scroll while dragging (list re-measures its targets on
+  every scroll tick). PanResponder + Animated only — no new native dependency.
+- Kinds wired, the desktop pane's four: session into/out of a group box + row re-order (writes
+  session-order-v1 entry-wise, flips the profile to manual), group heading re-order (placeGroup),
+  rail disc into/out of folders + manual re-order (sections-v1 order[scope], rail honours it),
+  folder re-order (sections-v1 sectionOrder).
+- Pure verdicts in src/split/dnd.ts (resolveDrop) mirrored after plugin.js dropAction; pure writers
+  placeSection/setScopeOrder/applyScopeOrder/placeGroup; sync op kinds order/sectionOrder and
+  writeSessionOrderOp.
+- Suite 508/508. CI 53232378621 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+- Not device-tested: gesture feel (lift, claim from Pressable/ScrollView, edge scroll).
