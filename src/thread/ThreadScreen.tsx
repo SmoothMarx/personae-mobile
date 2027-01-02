@@ -2044,9 +2044,6 @@ export default function ThreadScreen(props: ThreadScreenProps = {}) {
             onAnswer={(id, result) => {
               void backend.answerRequest(id, result);
             }}
-            onLockQuestion={(id, qid, answer) => {
-              void backend.lockQuestion(id, qid, answer);
-            }}
             onCancelAll={(id) => {
               // Cancel-all is a result with NO `answers` key (`server_requests.py:265-290`).
               void backend.answerRequest(id, cancelAllResult());

@@ -14547,6 +14547,19 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(activateBody, /adoptLease\(sessionId, answer\);[\s\S]{0,200}adoptOpenRequests\(answer\)/, 'lease first, then the open requests');
   });
 
+  test('0.38.0: a clarify tap only picks — nothing is sent until the Answer button is pressed', () => {
+    const card = read(join('src', 'RequestCard.tsx'));
+    const thread = read(join('src', 'thread', 'ThreadScreen.tsx'));
+    assert.ok(!/onLockQuestion/.test(card), 'the card has no lock-on-tap hook any more');
+    assert.ok(!/onLockQuestion/.test(thread), 'and the thread does not wire one');
+    assert.ok(!/clarify\.lock|lockQuestion\(/.test(card + thread), 'no clarify.lock call remains on the tap path');
+    const body = card.slice(card.indexOf('function ClarifyBody').valueOf());
+    const answerAt = body.indexOf("onPress={() => void props.onAnswer(request.id, clarifyResult(answersFor(request.questions, picks)))}");
+    assert.ok(answerAt > 0, 'the footer Answer button is the one submit');
+    assert.ok(body.indexOf('toggle(question.qid') < answerAt, 'the choice rows only toggle local picks');
+    assert.ok(!/onAnswer\(/.test(body.slice(body.indexOf('(question.choices ?? []).map'), body.indexOf('onPress={() => focusOther'))), 'no answer fires from a choice row');
+  });
+
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
     const signIn = read(join('src', 'connect', 'SignIn.tsx'));
     assert.match(signIn, /pairPageUrl\(checked\.value, settings\.deviceLabel\), 'personae:\/\/connect'\)/, 'opens the in-app pairing page with the app=1 flag');

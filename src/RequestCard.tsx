@@ -46,8 +46,6 @@ export type RequestCardProps = {
   request: PendingRequest;
   /** Whole-set answer (clarify `{answers}`, approval `{choice, all}`). */
   onAnswer: (id: string, result: Record<string, unknown>) => void | Promise<void>;
-  /** One locked question (`clarify.lock`) — the batch's early answers. */
-  onLockQuestion?: (id: string, qid: string, answer: string | null) => void | Promise<void>;
   /** Cancel-all: a result with no `answers` key. */
   onCancelAll: (id: string) => void | Promise<void>;
 };
@@ -59,7 +57,7 @@ export function RequestCard(props: RequestCardProps): React.ReactElement {
   return (
     <View style={styles.card} accessibilityLiveRegion="polite">
       {request.kind === 'clarify' ? (
-        <ClarifyBody request={request} onAnswer={props.onAnswer} onLockQuestion={props.onLockQuestion} onCancelAll={props.onCancelAll} />
+        <ClarifyBody request={request} onAnswer={props.onAnswer} onCancelAll={props.onCancelAll} />
       ) : (
         <ApprovalBody request={request} onAnswer={props.onAnswer} />
       )}
@@ -72,7 +70,6 @@ export function RequestCard(props: RequestCardProps): React.ReactElement {
 function ClarifyBody(props: {
   request: ClarifyRequest;
   onAnswer: RequestCardProps['onAnswer'];
-  onLockQuestion: RequestCardProps['onLockQuestion'];
   onCancelAll: RequestCardProps['onCancelAll'];
 }): React.ReactElement {
   const scale = useTextScale();
@@ -137,24 +134,13 @@ function ClarifyBody(props: {
                   <Pressable
                     key={choice.label}
                     onPress={() => {
-                      const next = question.multiSelect
-                        ? active
-                          ? pick.selected.filter((entry) => entry !== choice.label)
-                          : [...pick.selected, choice.label]
-                        : active
-                          ? []
-                          : [choice.label];
-                      toggle(question.qid, choice.label, question.multiSelect);
                       /**
-                       * A SINGLE-select tap locks immediately (`clarify.lock`), because that is what
-                       * the server means by an early lock — and it stays EDITABLE until the last
-                       * question locks. A multi-select tap does NOT lock: a lock is one JSON array, so
-                       * locking on every tap would report a partial set as an answer. The footer's
-                       * whole-set answer is the only place a multi question is settled.
+                       * 0.38.0 — A TAP ONLY PICKS, IT NEVER ANSWERS. A single-select tap used to
+                       * send the early-lock verb; on a one-question batch that settled the batch
+                       * server-side and the answer went out the instant a choice was read.
+                       * The footer's Answer button is now the ONLY thing that submits.
                        */
-                      if (!question.multiSelect) {
-                        void props.onLockQuestion?.(request.id, question.qid, next[0] ?? null);
-                      }
+                      toggle(question.qid, choice.label, question.multiSelect);
                     }}
                     accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'}
                     accessibilityState={{ checked: active }}
