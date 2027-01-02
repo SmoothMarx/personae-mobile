@@ -491,12 +491,16 @@ export function createDashboardClient(settings: Settings, options: DashboardOpti
       pending.delete(id);
       if (entry.timer) clearTimeout(entry.timer);
       if (frame.error && typeof frame.error === 'object') {
-        const err = frame.error as { message?: string; code?: number };
+        const err = frame.error as { message?: string; code?: number; data?: unknown };
+        const data = err.data && typeof err.data === 'object' && !Array.isArray(err.data)
+          ? (err.data as Record<string, unknown>)
+          : undefined;
         entry.reject(
           new ApiError(t.errors.server(Number(err.code ?? 500), err.message || t.errors.rpcFailed), {
             kind: 'http',
             status: Number(err.code ?? 500),
             detail: err.message,
+            ...(data ? { data } : {}),
           }),
         );
         return;

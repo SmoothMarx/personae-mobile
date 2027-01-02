@@ -384,7 +384,13 @@ export function SessionRow(props: {
     }),
   ).current;
 
-  const rollup: Rollup = { state: model.state, count: 0, counts: { 'needs-input': 0, unread: 0, idle: 0 }, fresh: 0 };
+  // 0.43.0 — `working` (blue) is a session dot; this 3-state aggregate wrapper keeps its shape.
+  const rollup: Rollup = {
+    state: model.state === 'working' ? 'idle' : model.state,
+    count: 0,
+    counts: { 'needs-input': 0, unread: 0, idle: 0 },
+    fresh: 0,
+  };
   const archive = actionAvailability(props.surface, 'archive');
   const remove = actionAvailability(props.surface, 'delete');
   const buttonWidth = SWIPE.revealWidth / 2;

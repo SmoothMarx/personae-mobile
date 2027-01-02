@@ -186,6 +186,7 @@ import {
 } from '../src/logic/models';
 import { doingFromTool, progressBody, progressId, progressPlan, stopAvailable, type RunProgress } from '../src/logic/notificationProgress';
 import { base64Bytes, IMAGE_MAX_BYTES, isBase64, planImage } from '../src/logic/imageData';
+import { sessionDotStateFor } from '../src/logic/lights';
 import {
   __resetLiveRequests,
   addLiveRequest,
@@ -9770,8 +9771,8 @@ async function main(): Promise<void> {
     assert.match(thread, /backend\.markRead\(sessionId, profile\)/, 'the screen stamps on focus');
     assert.match(thread, /if \(!ready \|\| !sessionId \|\| live\) return undefined;/, 'once per settled turn');
     const backend = read(join('src', 'api', 'backend.ts'));
-    assert.match(backend, /async markRead\(id, profile = ''\) \{\s*await client\.patchFlags\(id, \{ unread: false \}, profile\);/,
-      'unread:false — the core turns that into last_read_at = now across the lineage');
+    assert.match(backend, /async markRead\(id, profile = ''\) \{\s*await sidebarMutation\(id, \{ unread: false \}, profile\);\s*\},/,
+      'unread:false — over the FENCED socket mutation (0.43.0: the REST PATCH refused every write)');
   });
 }
 
@@ -13013,7 +13014,9 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     const green = states([persoSession({ id: 'g', profile: 'default', last_read_at: 1_700_000_000, last_active: 1_700_000_900 })]);
     assert.equal(green.state, 'unread');
 
-    const running = states([persoSession({ id: 'r', profile: 'default', is_active: true, last_read_at: 0, last_active: 0 })]);
+    // 0.43.0 — `last_read_at: 0` is the EXPLICIT mark-unread watermark on the server, so the quiet
+    // "never tracked" fixture is null (a producing turn stays no light either way).
+    const running = states([persoSession({ id: 'r', profile: 'default', is_active: true, last_read_at: null, last_active: 0 })]);
     assert.equal(running.state, 'idle', 'a producing turn is not a light on a profile');
 
     const amberWins = states([
@@ -14763,13 +14766,82 @@ test('perso: the roster has a door to it, and the words exist in both languages'
 
     const roster = read(join('src', 'roster', 'useRoster.ts'));
     assert.match(roster, /backend\.activeList\(\)/, 'the roster asks the live list');
-    assert.match(roster, /row\.status !== 'working' && row\.status !== 'starting'/, 'only working/starting count');
+    assert.match(roster, /row\.status === 'working' \|\| row\.status === 'starting' \? set/, 'only working/starting count as working');
     assert.match(roster, /setInterval\(\(\) => void tick\(\), 3000\)/, 'polled every 3 s');
     assert.match(roster, /workingIds,/, 'exposed as workingIds');
     const backend = read(join('src', 'api', 'backend.ts'));
     assert.match(backend, /live\.rpc<\{ sessions\?: unknown \}>\('session\.active_list', \{\}\)/, 'the live list is session.active_list');
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
     assert.match(split, /working: roster\.workingIds,/, 'the split hands it to the model');
+  });
+
+  test('0.43.0: status dots light — working (blue), waiting (amber), unread (emerald); the read watermark is written again', async () => {
+    // isUnread: the 0 watermark is the server's explicit "marked unread"
+    assert.equal(isUnread({ last_active: 1_700_000_000, last_read_at: 0 }), true, 'mark-unread (0) is unread');
+    assert.equal(isUnread({ last_active: 1_700_000_000, last_read_at: null }), false, 'never tracked stays quiet');
+    assert.equal(isUnread({ last_active: 1_700_000_900, last_read_at: 1_700_000_000 }), true, 'newer activity is unread');
+    assert.equal(isUnread({ last_active: 1_700_000_000, last_read_at: 1_700_000_900 }), false);
+
+    // sessionDotStateFor: the three lights, in priority order
+    const row = { id: 's1', last_active: 1_700_000_900, last_read_at: 1_700_000_900 };
+    assert.equal(sessionDotStateFor(row, null, new Set(['s1'])), 'working', 'in the live working set → blue');
+    assert.equal(sessionDotStateFor({ ...row, id: 'tip' }, null, new Set(['tip'])), 'working', 'matched on identity');
+    assert.equal(sessionDotStateFor(row, new Set(['s1']), new Set(['s1'])), 'needs-input', 'waiting outranks working');
+    assert.equal(sessionDotStateFor({ ...row, last_read_at: 0 }, null, new Set(['s1'])), 'unread', 'unread outranks working');
+    assert.equal(sessionDotStateFor(row, null, null), 'idle');
+    // the aggregate never paints blue: profileRollup ignores `working`
+    const roll = profileRollup([row as never], 0, null);
+    assert.equal(roll.state, 'idle', 'a working session is not a profile light');
+
+    const lights = read(join('src', 'logic', 'lights.ts'));
+    assert.match(lights, /export function sessionDotStateFor\(/, 'the session dot function exists');
+    assert.match(lights, /if \(session\.last_read_at === 0\) return true;/, '0 = marked unread');
+    const screen = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(screen, /working: colors\.accent,/, 'the split paints working blue');
+    assert.match(screen, /const liveWaiting = useMemo<ReadonlySet<string>>/, 'waiting sessions join the live set');
+    assert.match(screen, /live: liveWaiting,/, 'and the model receives it');
+    assert.match(screen, /working: roster\.workingIds,/, 'plus the working set');
+    const roster = read(join('src', 'roster', 'useRoster.ts'));
+    assert.match(roster, /row\.status === 'waiting' \? wait : null/, 'active_list waiting → waitingIds');
+    assert.match(roster, /waitingIds,/, 'exposed on the roster');
+    const feed = read(join('src', 'logic', 'rosterFeed.ts'));
+    assert.match(feed, /state: sessionDotStateFor\(session \?\? null, live, working\)/, 'row models carry the new state');
+
+    // the wire: fenced session.mutate with one retry on the fresh fences
+    const backend = read(join('src', 'api', 'backend.ts'));
+    assert.match(backend, /live\.rpc\('session\.mutate', params\(0\)\)/, 'a sidebar mutation starts fenced at revision 0');
+    assert.match(backend, /reason === 'revision_conflict' \|\| reason === 'stale_generation'/, 'a stale fence retries');
+    assert.match(backend, /live\.rpc\('session\.mutate', params\(revision, Number\.isFinite\(generation\) \? generation : undefined\)\)/, 'with the fresh revision the refusal carried');
+    assert.ok(!/client\.patchFlags\(id, \{ unread/.test(backend), 'no bare PATCH survives for the watermark');
+    const dash = read(join('src', 'api', 'dashboard.ts'));
+    assert.match(dash, /err\.data && typeof err\.data === 'object'/, 'the rpc error reads the refusal data');
+    assert.match(dash, /\.\.\.\(data \? \{ data \} : \{\}\)/, 'and keeps it on the ApiError');
+
+    // behaviour: an fenced mutation that is refused once goes out a second time with the fresh revision
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      mutateConflictOnce: { revision: 7, execution_generation: 3 },
+    });
+    await mock.listen();
+    const b = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    try {
+      await b.markRead('sess-1', '');
+      const calls = turnCalls(mock).filter((call) => call.method === 'session.mutate');
+      assert.equal(calls.length, 2, 'a stale fence is refused once and retried once — no loop');
+      const first = calls[0];
+      assert.equal(String(first.params.operation), 'sidebar');
+      assert.deepEqual(first.params.payload, { unread: false });
+      assert.equal(typeof first.params.request_id, 'string');
+      assert.equal(Number(first.params.expected_revision), 0);
+      const second = calls[1];
+      assert.equal(Number(second.params.expected_revision), 7, 'the retry carries the fresh revision the refusal named');
+      assert.equal(Number(second.params.expected_generation), 3, 'and the fresh generation');
+      assert.equal(String(second.params.request_id), String(first.params.request_id), 'same request id: an idempotent retry');
+    } finally {
+      b.dispose();
+      await mock.close();
+    }
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

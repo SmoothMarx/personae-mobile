@@ -33,10 +33,12 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly type?: string;
   readonly detail?: string;
+  /** 0.43.0 — the server's structured refusal data (e.g. revision/execution_generation on a stale fence). */
+  readonly data?: Record<string, unknown>;
 
   constructor(
     message: string,
-    opts: { kind: ErrorKind; status?: number; code?: string; type?: string; detail?: string },
+    opts: { kind: ErrorKind; status?: number; code?: string; type?: string; detail?: string; data?: Record<string, unknown> },
   ) {
     super(message);
     this.name = 'ApiError';
@@ -45,6 +47,7 @@ export class ApiError extends Error {
     this.code = opts.code;
     this.type = opts.type;
     this.detail = opts.detail;
+    this.data = opts.data;
   }
 
   /** Short technical suffix shown under the plain-language sentence. */

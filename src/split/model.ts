@@ -141,7 +141,7 @@ export function buildSplitList(input: {
       snippet: String(session.title ?? '').trim() || session.id,
       source: 'metadata' as const,
     }));
-    let models = sessionRowModels(hits, all, input.colours ?? undefined, now, input.live ?? null);
+    let models = sessionRowModels(hits, all, input.colours ?? undefined, now, input.live ?? null, input.working ?? null);
     if (q) {
       models = models.filter((m) => m.title.toLowerCase().includes(q) || m.preview.toLowerCase().includes(q));
     }

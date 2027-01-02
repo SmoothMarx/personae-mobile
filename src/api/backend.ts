@@ -903,6 +903,48 @@ function createDashboardBackend(settings: Settings): Backend {
     profile: string,
   ): Promise<T> => withColdSession<T>(method, params, profile);
 
+  /**
+   * 0.43.0 — A FENCED SIDEBAR MUTATION OVER THE SOCKET (`session.mutate`).
+   *
+   * The REST PATCH requires the fencing identity (request_id + expected_revision) and refuses a
+   * client that sends neither with 409 `client_upgrade_required` — which is what every mark-read
+   * and mark-unread from this app had been getting, so the read watermark was NEVER written and the
+   * unread dot could never light. The WS verb hands the FRESH fences back in its refusal
+   * (`error.data.revision` / `execution_generation`, gateway/session_controls.py `mutate`), so one
+   * retry with those is all a client needs.
+   */
+  const sidebarMutation = async (
+    sessionId: string,
+    payload: Record<string, unknown>,
+    profile = '',
+  ): Promise<void> => {
+    const live = await shared();
+    const request_id = `pm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const params = (revision: number, generation?: number) => ({
+      session_id: sessionId,
+      request_id,
+      expected_revision: revision,
+      ...(generation === undefined ? {} : { expected_generation: generation }),
+      operation: 'sidebar',
+      payload,
+      ...(profile ? { profile } : {}),
+    });
+    try {
+      await live.rpc('session.mutate', params(0));
+    } catch (error) {
+      const err = normalizeError(error);
+      const data = err.data;
+      const reason = String(data?.reason ?? '');
+      const revision = Number(data?.revision);
+      if ((reason === 'revision_conflict' || reason === 'stale_generation') && Number.isFinite(revision)) {
+        const generation = Number(data?.execution_generation);
+        await live.rpc('session.mutate', params(revision, Number.isFinite(generation) ? generation : undefined));
+        return;
+      }
+      throw error;
+    }
+  };
+
   return {
     kind: 'dashboard',
     hasProfiles: true,
@@ -1014,12 +1056,12 @@ function createDashboardBackend(settings: Settings): Backend {
 
     /** 0.9.0 D — the read watermark: `unread: true` is what the desktop's verb does. */
     async markUnread(id, profile = '') {
-      await client.patchFlags(id, { unread: true }, profile);
+      await sidebarMutation(id, { unread: true }, profile);
     },
 
     /** 0.15.0 — mark read: the core stamps `last_read_at = now` for the whole lineage. */
     async markRead(id, profile = '') {
-      await client.patchFlags(id, { unread: false }, profile);
+      await sidebarMutation(id, { unread: false }, profile);
     },
 
     /**

@@ -198,9 +198,12 @@ export function useRoster() {
    * fall back to `is_active`.
    */
   const [workingIds, setWorkingIds] = useState<ReadonlySet<string> | null>(null);
+  /** 0.43.0 — sessions whose live status is `waiting` (blocked on a human): the amber dot's truth. */
+  const [waitingIds, setWaitingIds] = useState<ReadonlySet<string> | null>(null);
   useEffect(() => {
     if (!configured) {
       setWorkingIds(null);
+      setWaitingIds(null);
       return undefined;
     }
     let alive = true;
@@ -209,12 +212,15 @@ export function useRoster() {
         const rows = await backend.activeList();
         if (!alive || rows === null) return;
         const set = new Set<string>();
+        const wait = new Set<string>();
         for (const row of rows) {
-          if (row.status !== 'working' && row.status !== 'starting') continue;
-          if (row.id) set.add(row.id);
-          if (row.sessionKey) set.add(row.sessionKey);
+          const which = row.status === 'working' || row.status === 'starting' ? set : row.status === 'waiting' ? wait : null;
+          if (!which) continue;
+          if (row.id) which.add(row.id);
+          if (row.sessionKey) which.add(row.sessionKey);
         }
         setWorkingIds(set);
+        setWaitingIds(wait);
       } catch {
         /* a poll that failed leaves the last truth in place */
       }
@@ -1255,6 +1261,8 @@ export function useRoster() {
     quietRefresh: useCallback(() => loadAll({ quiet: true }), [loadAll]),
     /** 0.42.0 — ids whose live status is working/starting (null = unknown → is_active fallback). */
     workingIds,
+    /** 0.43.0 — ids whose live status is waiting (blocked on a human) — paints the amber dot. */
+    waitingIds,
     createSession,
     /** 0.22.0 — `Apropos ▸ From this session`, the thread's own action from a roster row. */
     aproposSession,

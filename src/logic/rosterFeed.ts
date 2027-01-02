@@ -24,7 +24,7 @@ import type { HermesSession } from '../api/client';
 import type { ProfileInfo } from '../api/backend';
 import type { SessionTypes } from '../settings';
 import type { DotState, Rollup } from './lights';
-import { IDLE_ROLLUP, dotStateFor, profileRollup } from './lights';
+import { IDLE_ROLLUP, dotStateFor, profileRollup, sessionDotStateFor, type SessionDotState } from './lights';
 import { sessionTitle, toRow, type SessionRow } from './roster';
 import type { SectionsModel, SortMode } from './sections';
 import { UNASSIGNED, sectionOf } from './sections';
@@ -726,7 +726,7 @@ export type SessionRowModel = SessionRow & {
    * conversation is branched or compacted, opening `id` lands on the ancestor's dead history.
    */
   openId: string;
-  state: DotState;
+  state: SessionDotState;
   color: string | null;
   /**
    * 0.18.1 — every id this row answers to (its compression lineage), so a group membership, a saved
@@ -741,6 +741,7 @@ export function sessionRowModels(
   colours: ColourModel | null | undefined,
   now = Date.now(),
   live?: ReadonlySet<string> | null,
+  working?: ReadonlySet<string> | null,
 ): SessionRowModel[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   return hits.map((hit) => {
@@ -764,7 +765,7 @@ export function sessionRowModels(
       // 0.18.1 — the live continuation, when core names one.
       openId: String((session as { resolved_id?: string | null } | undefined)?.resolved_id || hit.sessionId),
       profile: hit.profile,
-      state: dotStateFor(session ?? null, live),
+      state: sessionDotStateFor(session ?? null, live, working),
       color: coloursFor(colours, hit.profile, hit.sessionId),
       // A hit whose session is not in the loaded feed still answers to its own id — one identity, never
       // an empty set, so the row can never become unmatchable.

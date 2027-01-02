@@ -24,6 +24,15 @@
 
 export type DotState = 'needs-input' | 'unread' | 'idle';
 
+/**
+ * 0.43.0 — a SESSION row's dot can also be blue: the desktop's per-session `working` state.
+ * A PROFILE's aggregate never paints it (blue is a session colour, the desktop's own rule):
+ * `dotStateFor` / `profileRollup` stay on the three states above.
+ */
+export type SessionDotState = DotState | 'working';
+
+import { rowIdentities } from './identity';
+
 /** The subset of a session row the dot needs. Structural on purpose: extra fields are ignored. */
 export type DotInput = {
   /** 0.16.0 W1 — needed to match a LIVE request's `session_id` against this row. */
@@ -74,6 +83,12 @@ function toMs(value: number | null | undefined): number | null {
 /** Activity newer than the read watermark. A missing watermark is unknown, and unknown is quiet. */
 export function isUnread(session: DotInput | null | undefined): boolean {
   if (!session) return false;
+  /**
+   * 0.43.0 — `last_read_at === 0` is the server's EXPLICIT "marked unread" watermark
+   * (`session_unread`: `float(last_read) == 0` → unread). The old guard sent 0 through `toMs`,
+   * which treats it as "no value", so a session the user marked unread read as read here.
+   */
+  if (session.last_read_at === 0) return true;
   const read = toMs(session.last_read_at);
   if (read === null) return false;
   const active = toMs(session.last_active ?? session.started_at);
@@ -85,6 +100,26 @@ export function isUnread(session: DotInput | null | undefined): boolean {
 export function dotStateFor(session: DotInput | null | undefined, live?: ReadonlySet<string> | null): DotState {
   if (isWaiting(session, live)) return 'needs-input';
   return isUnread(session) ? 'unread' : 'idle';
+}
+
+/**
+ * 0.43.0 — ONE SESSION'S dot: waiting (amber) beats unread (emerald) beats working (blue) beats
+ * idle. `working` is the live working set from `session.active_list` (`status` working/starting),
+ * matched through the row's whole identity (id, resolved_id, lineage). A null/absent set keeps
+ * the pre-0.43.0 three-state answer.
+ */
+export function sessionDotStateFor(
+  session: DotInput | null | undefined,
+  live?: ReadonlySet<string> | null,
+  working?: ReadonlySet<string> | null,
+): SessionDotState {
+  if (isWaiting(session, live)) return 'needs-input';
+  if (isUnread(session)) return 'unread';
+  if (working && session) {
+    const ids = rowIdentities(session as Parameters<typeof rowIdentities>[0]);
+    if ([...ids].some((id) => working.has(id))) return 'working';
+  }
+  return 'idle';
 }
 
 /**

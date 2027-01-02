@@ -77,6 +77,7 @@ type FocusView = 'expanded' | 'mini' | 'hidden';
 const DOT_COLOUR: Record<SessionRowModel['state'], string> = {
   'needs-input': colors.amber,
   unread: colors.green,
+  working: colors.accent,
   idle: colors.faint,
 };
 
@@ -109,6 +110,12 @@ export function SplitScreen() {
   const [query, setQuery] = useState('');
   const [activityOpen, setActivityOpen] = useState(false);
   const [live, setLive] = useState<ReadonlySet<string>>(() => liveRequestSessions());
+  /** 0.43.0 — a session waiting on a human (active_list status waiting) counts as live-waiting too. */
+  const liveWaiting = useMemo<ReadonlySet<string>>(() => {
+    const wait = roster.waitingIds;
+    if (!wait || !wait.size) return live;
+    return new Set([...live, ...wait]);
+  }, [live, roster.waitingIds]);
   const [leftWidth, setLeftWidth] = useState<number | null>(null);
   /** Per-profile pages (500) for every profile that holds groups (+ the selected one): a group's
    *  members are often older than the shared recents window, so All view would show empty boxes. */
@@ -183,12 +190,12 @@ export function SplitScreen() {
       railEntries({
         profiles: roster.contacts,
         sessions: roster.allSessions as unknown as FeedSession[],
-        live,
+        live: liveWaiting,
         avatarUrls: roster.avatarUrls,
         active,
         allLabel: t.perso.railAllLabel,
       }),
-    [roster.contacts, roster.allSessions, live, roster.avatarUrls, active],
+    [roster.contacts, roster.allSessions, liveWaiting, roster.avatarUrls, active],
   );
 
   const labelOf = useCallback(
@@ -239,7 +246,7 @@ export function SplitScreen() {
         sessionSort: roster.prefs.sessionSort,
         sessionOrder: roster.prefs.sessionOrder,
         focus: mode === 'focus' ? focus.entries : null,
-        live,
+        live: liveWaiting,
         working: roster.workingIds,
         query,
         now: Date.now(),
@@ -256,7 +263,7 @@ export function SplitScreen() {
       roster.prefs.sessionSort,
       roster.prefs.sessionOrder,
       focus.entries,
-      live,
+      liveWaiting,
       roster.workingIds,
       query,
     ],

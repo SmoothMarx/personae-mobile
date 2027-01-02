@@ -767,6 +767,41 @@ export function createMockDashboard(options = {}) {
       );
       return;
     }
+    /**
+     * 0.43.0 — session.mutate: answers the receipt; `config.mutateConflictOnce = {revision,
+     * execution_generation}` refuses the FIRST call with the fresh fences (the retry probe).
+     */
+    if (method === 'session.mutate') {
+      if (config.mutateConflictOnce && !config.__mutateRefused) {
+        config.__mutateRefused = true;
+        const fresh = config.mutateConflictOnce;
+        socket.write(
+          encodeFrame(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: 409,
+                message: 'revision_conflict',
+                data: { reason: 'revision_conflict', revision: fresh.revision, execution_generation: fresh.execution_generation },
+              },
+            })}\n`,
+          ),
+        );
+        return;
+      }
+      socket.write(
+        encodeFrame(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: { session_id: params.session_id, operation: params.operation, revision: 1 },
+          })}\n`,
+        ),
+      );
+      return;
+    }
+
     socket.write(
       encodeFrame(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: `unknown method ${method}` } })}\n`),
     );
