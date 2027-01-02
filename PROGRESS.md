@@ -4922,3 +4922,16 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
 - Running staleness: the roster had no live channel for other sessions' turns. `quietRefresh`
   (no spinner) + a 5 s poll while the app is active now moves a finished turn out of Running.
 - Suite 505/505. CI 53204973192 → dist/personae-0.28.0-split-unsigned.ipa → E:\SmoothMarx\Downloads.
+
+## 0.37.0 — clarify delivery to the iPad: attach with session.resume (2027-01-02)
+
+- Root cause: the watcher's first call was `session.activate`, a legacy-sidecar verb. On the
+  authority-backed gateway the session authority owns `session.*` and answers `-32601` (no fallback,
+  tui_gateway/ws_legacy_fallback.py), so the iPad's socket never joined the live session's fanout
+  and never read the answer's `open_requests` — where a clarify asked on a platform turn (this
+  Desktop chat) lives. Live frames missed, replay missed: the card could not appear.
+- Fix: on `-32601` the watcher calls `session.resume` (the authority's attach verb): it joins the
+  transport and returns the snapshot; lease adopted first, then `open_requests`. The 4007 resume
+  branch now adopts open_requests too.
+- Suite 506/506. CI 53223337659 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+- Pending: drag-and-drop (answers: long-press ~0.35 s to lift; full plug-in parity).
