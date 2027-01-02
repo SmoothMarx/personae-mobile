@@ -187,6 +187,45 @@ export function useRoster() {
 
   const configured = Boolean(settings.baseUrl.trim()) && Boolean(settings.apiKey);
   const loadToken = useRef(0);
+
+  /**
+   * 0.42.0 — THE LIVE WORKING SET.
+   *
+   * `session.active_list` (the authority's answer: each live session's `status`) polled every 3 s
+   * over the shared socket. `status === 'working' || 'starting'` is what puts a row in the Running
+   * dock; the list row's own `is_active` is a 300 s window over `last_active`, which is why a turn
+   * that finished kept spinning "for ages". `null` = the surface could not be asked → the screens
+   * fall back to `is_active`.
+   */
+  const [workingIds, setWorkingIds] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!configured) {
+      setWorkingIds(null);
+      return undefined;
+    }
+    let alive = true;
+    const tick = async () => {
+      try {
+        const rows = await backend.activeList();
+        if (!alive || rows === null) return;
+        const set = new Set<string>();
+        for (const row of rows) {
+          if (row.status !== 'working' && row.status !== 'starting') continue;
+          if (row.id) set.add(row.id);
+          if (row.sessionKey) set.add(row.sessionKey);
+        }
+        setWorkingIds(set);
+      } catch {
+        /* a poll that failed leaves the last truth in place */
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [backend, configured]);
   /** 0.8.0 D: the two Session-types checkboxes, and whether BOTH are off (a legal state). */
   const sessionTypes = settings.sessionTypes;
   const typesAllOff = !anySessionType(sessionTypes);
@@ -1214,6 +1253,8 @@ export function useRoster() {
     refresh,
     /** 0.36.0 — the silent poll the split uses to keep Running states honest (no spinner). */
     quietRefresh: useCallback(() => loadAll({ quiet: true }), [loadAll]),
+    /** 0.42.0 — ids whose live status is working/starting (null = unknown → is_active fallback). */
+    workingIds,
     createSession,
     /** 0.22.0 — `Apropos ▸ From this session`, the thread's own action from a roster row. */
     aproposSession,

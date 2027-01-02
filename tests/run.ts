@@ -14723,6 +14723,55 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.ok(pkg.dependencies['react-native-webview'], 'the native dependency is in package.json');
   });
 
+  test('0.42.0: Running means the live status says working — a finished session leaves the dock', () => {
+    const mk = (id: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        profile: 'work',
+        title: `S ${id}`,
+        preview: 'p',
+        source: 'app',
+        last_active: 1_700_000_100,
+        last_read_at: 1_700_000_200,
+        ...extra,
+      }) as unknown as FeedSession;
+
+    // is_active (the 300 s window) says TRUE, but the live list says this session is NOT working.
+    const finished = mk('done', { is_active: true });
+    const workingSet = new Set<string>(['other']);
+    const withTruth = buildSplitList({ profile: 'work', sessions: [finished], working: workingSet });
+    assert.deepEqual(withTruth.running, [], 'the live idle truth wins over the 5-minute is_active window');
+    assert.deepEqual(
+      withTruth.items.filter((x) => x.kind === 'session').map((x) => (x as { model: { id: string } }).model.id),
+      ['done'],
+      'and the finished session lands in the list (read bucket) instead of the dock',
+    );
+
+    // the session still working is in the dock (matched by id, and by resolved_id lineage id)
+    const busy = mk('busy', { is_working: true, is_active: true });
+    assert.deepEqual(buildSplitList({ profile: 'work', sessions: [busy], working: new Set(['busy']) }).running.map((m) => m.id), ['busy']);
+    const compacted = mk('old', { resolved_id: 'tip', is_active: true });
+    assert.deepEqual(
+      buildSplitList({ profile: 'work', sessions: [compacted], working: new Set(['tip']) }).running.map((m) => m.id),
+      ['old'],
+      'a lineage identity in the working set counts too',
+    );
+
+    // unknown (null) keeps the old is_active fallback
+    assert.deepEqual(buildSplitList({ profile: 'work', sessions: [finished] }).running.map((m) => m.id), ['done']);
+    assert.deepEqual(buildSplitList({ profile: 'work', sessions: [finished], working: null }).running.map((m) => m.id), ['done']);
+
+    const roster = read(join('src', 'roster', 'useRoster.ts'));
+    assert.match(roster, /backend\.activeList\(\)/, 'the roster asks the live list');
+    assert.match(roster, /row\.status !== 'working' && row\.status !== 'starting'/, 'only working/starting count');
+    assert.match(roster, /setInterval\(\(\) => void tick\(\), 3000\)/, 'polled every 3 s');
+    assert.match(roster, /workingIds,/, 'exposed as workingIds');
+    const backend = read(join('src', 'api', 'backend.ts'));
+    assert.match(backend, /live\.rpc<\{ sessions\?: unknown \}>\('session\.active_list', \{\}\)/, 'the live list is session.active_list');
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /working: roster\.workingIds,/, 'the split hands it to the model');
+  });
+
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {
     const signIn = read(join('src', 'connect', 'SignIn.tsx'));
     assert.match(signIn, /pairPageUrl\(checked\.value, settings\.deviceLabel\), 'personae:\/\/connect'\)/, 'opens the in-app pairing page with the app=1 flag');

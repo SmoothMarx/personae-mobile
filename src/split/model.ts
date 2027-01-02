@@ -73,8 +73,26 @@ function dedupe(sessions: FeedSession[]): FeedSession[] {
 }
 
 /** Which bucket a session belongs to (the Perso rule: waiting beats running, running beats read). */
-function bucketOf(session: FeedSession, live?: ReadonlySet<string> | null): SplitBucket {
+function bucketOf(
+  session: FeedSession,
+  live?: ReadonlySet<string> | null,
+  working?: ReadonlySet<string> | null,
+): SplitBucket {
   if (isWaiting(session, live) || isUnread(session)) return 'unread';
+  /**
+   * 0.42.0 — WHAT "RUNNING" MEANS.
+   *
+   * The list row's `is_active` is a 300-second window over `last_active`
+   * (`session_rules.activity.session_is_active`): a turn that finished ten seconds ago still reads
+   * active for the next five minutes, which is why a done session sat in the Running dock "for
+   * ages". The live truth is the gateway's `session.active_list` — each live session's status
+   * (`working` / `waiting` / `starting` / `idle`). When the screen supplies that set (`working`),
+   * running means "its status says working"; when it does not (null), the old `is_active` rule
+   * stands as the fallback.
+   */
+  if (working) {
+    return [...rowIdentities(session as Parameters<typeof rowIdentities>[0])].some((id) => working.has(id)) ? 'running' : 'read';
+  }
   if ((session as { is_active?: boolean | null }).is_active) return 'running';
   return 'read';
 }
@@ -95,6 +113,8 @@ export function buildSplitList(input: {
   /** Focus mode: keep only these entries (matched through each session's compression lineage). */
   focus?: readonly FocusRef[] | null;
   live?: ReadonlySet<string> | null;
+  /** 0.42.0 — the live working set (`session.active_list`: status working). null/undefined = unknown → is_active fallback. */
+  working?: ReadonlySet<string> | null;
   query?: string;
   now?: number;
 }): SplitList {
@@ -135,7 +155,7 @@ export function buildSplitList(input: {
     const sessionById = new Map(list.map((session) => [session.id, session]));
     const bucketFor = (model: SessionRowModel): SplitBucket => {
       const session = sessionById.get(model.id);
-      return session ? bucketOf(session, input.live) : 'read';
+      return session ? bucketOf(session, input.live, input.working) : 'read';
     };
     const items: SplitItem[] = [];
     for (const bucket of ['unread', 'read'] as const) {
@@ -202,7 +222,7 @@ export function buildSplitList(input: {
             bucket,
             sessions: drawn.filter((model) => {
               const session = sessionById.get(model.id);
-              return session ? bucketOf(session, input.live) === bucket : false;
+              return session ? bucketOf(session, input.live, input.working) === bucket : false;
             }),
           }))
           .filter((group) => group.sessions.length);
@@ -222,7 +242,7 @@ export function buildSplitList(input: {
           const model = byId.get(id);
           if (!model) continue;
           const session = sessionById.get(model.id);
-          const bucket = session ? bucketOf(session, input.live) : 'read';
+          const bucket = session ? bucketOf(session, input.live, input.working) : 'read';
           if (bucket === 'running') runningSessions.push(session!);
           else if (bucket === 'unread') loose.unread.push(model);
           else loose.read.push(model);

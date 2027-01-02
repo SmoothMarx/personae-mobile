@@ -240,6 +240,7 @@ export function SplitScreen() {
         sessionOrder: roster.prefs.sessionOrder,
         focus: mode === 'focus' ? focus.entries : null,
         live,
+        working: roster.workingIds,
         query,
         now: Date.now(),
       }),
@@ -256,6 +257,7 @@ export function SplitScreen() {
       roster.prefs.sessionOrder,
       focus.entries,
       live,
+      roster.workingIds,
       query,
     ],
   );

@@ -168,6 +168,12 @@ export type Backend = {
   messages(id: string, profile: string, limit?: number): Promise<HermesMessage[]>;
   /** 0.41.0 — a host file as a data URL (`/api/files/read`); null when the surface has no file route. */
   fileDataUrl(path: string): Promise<{ data_url?: string; mime_type?: string; name?: string; size?: number } | null>;
+  /**
+   * 0.42.0 — the gateway's live session list (`session.active_list`): each live session with its
+   * `status` (`working` / `waiting` / `starting` / `idle`). `null` when the surface cannot ask
+   * (the caller then falls back to the list row's `is_active` window).
+   */
+  activeList(): Promise<{ id: string; sessionKey: string; status: string }[] | null>;
   rename(id: string, title: string, profile?: string): Promise<string>;
   createSession(title: string, profile?: string): Promise<HermesSession>;
   chatStream(sessionId: string, text: string, handlers: ChatHandlers, profile?: string): StreamHandle;
@@ -1118,6 +1124,25 @@ function createDashboardBackend(settings: Settings): Backend {
       return Array.isArray(body.messages) ? body.messages : [];
     },
 
+    /**
+     * 0.42.0 — the live truth for "is this session working": `session.active_list` over the shared
+     * socket. The list rows' `is_active` is a 300-second window, so a finished turn kept spinning.
+     */
+    async activeList() {
+      try {
+        const live = await shared();
+        const answer = await live.rpc<{ sessions?: unknown }>('session.active_list', {});
+        const rows = Array.isArray(answer?.sessions) ? (answer.sessions as Record<string, unknown>[]) : [];
+        return rows.map((row) => ({
+          id: String(row.id ?? ''),
+          sessionKey: String(row.session_key ?? row.id ?? ''),
+          status: String(row.status ?? ''),
+        }));
+      } catch {
+        return null;
+      }
+    },
+
     /** 0.41.0 — the host file behind a `::preview{file=…}` widget, as a data URL. */
     async fileDataUrl(path) {
       try {
@@ -1980,6 +2005,11 @@ function createGatewayBackend(settings: Settings, transport: typeof xhrTransport
 
     /** 0.41.0 — the legacy surface has no file route: the preview card says so. */
     async fileDataUrl() {
+      return null;
+    },
+
+    /** 0.42.0 — no `session.active_list` on the legacy surface: the caller falls back to `is_active`. */
+    async activeList() {
       return null;
     },
 
