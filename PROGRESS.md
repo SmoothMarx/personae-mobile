@@ -4958,3 +4958,13 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   writeSessionOrderOp.
 - Suite 508/508. CI 53232378621 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
 - Not device-tested: gesture feel (lift, claim from Pressable/ScrollView, edge scroll).
+
+## 0.40.0 — chat pane rendering: tables + images (2027-01-02)
+
+- Tables: no horizontal scroller any more — full-bubble-width grid, columns flex by content weight
+  (longest cell clamped 6..48), cells wrap, hairline separators (fixed 140 dp column deleted).
+- Images: every markdown image in prose is rendered (was image-only paragraphs); http(s) images
+  load (were alt text); data: policy unchanged (png/jpeg/webp, 4 MiB); 320 dp cap dropped.
+- Suite 508/508. CI 53237144458 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+- Open: renders (HTML previews / ::preview widgets → needs a WebView dep + a file source from the
+  host) and whiteboards (board rendering on iPad; the desktop board is a Desktop pane).
