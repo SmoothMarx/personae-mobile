@@ -8648,8 +8648,8 @@ async function main(): Promise<void> {
     assert.equal((backendSrc.match(/await attachRpc</g) ?? []).length, 2, 'the image path and the file path');
     assert.equal(
       (backendSrc.match(/'session\.resume'/g) ?? []).length,
-      2,
-      'exactly two resume call sites: the attach wrapper and the text path',
+      3,
+      'three resume call sites: the attach wrapper, the text path and the 0.37.0 authority fallback',
     );
     assert.match(backendSrc, /if \(normalized\.status === 4007\)/, 'the text path keeps its 4007 branch');
     assert.match(backendSrc, /if \(normalized\.status === 4009\)/, 'and its 4009 branch');
@@ -9138,8 +9138,8 @@ async function main(): Promise<void> {
     assert.equal((backendSrc.match(/leases\.get\(/g) ?? []).length, 1, 'ONE read of it, inside `leaseFor`');
     assert.equal(
       (backendSrc.match(/leaseFor\(/g) ?? []).length,
-      12,
-      'twelve call sites: the six 0.14.0 read paths (adoption, the retry, the interrupt, the replay cursor, activate, the frame filter) plus 0.16.0\'s five session-scoped RPCs (interruptSession, modelOptions, configGet, configSet, currentEffort) plus 0.31.0\'s pendingRequestFor fallback (a request can land before its lease is adopted)',
+      13,
+      'thirteen call sites: the six 0.14.0 read paths plus 0.16.0\'s five session-scoped RPCs plus 0.31.0\'s pendingRequestFor fallback plus 0.37.0\'s authority-fallback resume',
     );
     // the retry is built from the params WITH the lease, never the params as they arrived
     assert.match(
@@ -9154,13 +9154,14 @@ async function main(): Promise<void> {
     // the attach path and the text path share ONE step
     assert.equal((backendSrc.match(/await withColdSession\(/g) ?? []).length, 1, 'the text path goes through the step');
     assert.equal((backendSrc.match(/=> withColdSession<T>\(/g) ?? []).length, 1, 'and the attach wrapper IS the step');
-    // exactly two resume call sites: the ONE cold step, and the watcher's 4007 branch
+    // THREE resume call sites: the ONE cold step, the watcher's 4007 branch, and 0.37.0's
+    // -32601 authority fallback (the authority serves session.resume, not the legacy activate)
     assert.equal(
       (backendSrc.match(/'session\.resume'/g) ?? []).length,
-      2,
-      'two resume call sites, and one single-flight home for the resume in flight',
+      3,
+      'three resume call sites, and one single-flight home for the resume in flight',
     );
-    assert.equal((backendSrc.match(/singleFlightResume\(/g) ?? []).length, 2, 'both of them go through it');
+    assert.equal((backendSrc.match(/singleFlightResume\(/g) ?? []).length, 2, 'the cold ones go through it');
     // and the frames of a resumed session are not filtered out of its own subscription
     assert.match(backendSrc, /const frameBelongsTo = /, 'frames are matched on BOTH identities');
   });
@@ -14493,6 +14494,57 @@ test('perso: the roster has a door to it, and the words exist in both languages'
       'focus list: unread bucket, then read bucket',
     );
     assert.deepEqual(focusList.running.map((m) => m.id), ['c'], 'and the running entry is the dock');
+  });
+
+  test('0.37.0: an authority-backed gateway answers session.activate -32601 — the watcher resumes, attaches, and adopts the open requests it was handed', async () => {
+    const mock = createMockDashboard({
+      port: 0,
+      bearer: DASH_BEARER,
+      activateRefusal: -32601,
+      resumeMint: true,
+      openRequests: [
+        {
+          id: 'srq-clarify1',
+          method: 'clarify',
+          params: {
+            session_id: 'sess-1-lease-1',
+            questions: [{ qid: 'q1', question: 'Which?', choices: ['A', 'B'], multi_select: false }],
+          },
+        },
+      ],
+    });
+    await mock.listen();
+    const backend = createBackend(settingsFor(mock.url, { apiKey: DASH_BEARER }));
+    const unavailable: string[] = [];
+    const watch = await backend.watchSession('sess-1', { onUnavailable: () => unavailable.push('x') }, '');
+    try {
+      const sent = turnCalls(mock).map((call) => ({ method: call.method, session_id: String(call.params.session_id ?? '') }));
+      assert.deepEqual(
+        sent.map((call) => call.method),
+        ['session.activate', 'session.resume'],
+        'activate is refused with -32601; ONE resume replaces it (the authority attach verb)',
+      );
+      assert.equal(sent[1].session_id, 'sess-1', 'the resume names the lease in force (the stored key, here)');
+      assert.equal(unavailable.length, 0, 'no unavailable notice on the fallback');
+      const stored = liveRequests().byId['srq-clarify1'];
+      assert.ok(stored, 'the clarify replayed by the resume answer is in the live-request store');
+      assert.equal(stored.sessionId, 'sess-1', 'and it was translated from the lease back to the stored key the thread asks for');
+    } finally {
+      watch.close();
+      backend.dispose();
+      await mock.close();
+    }
+
+    // the source: the -32601 branch sits INSIDE activate, before the cold branch
+    const backendSrc = readFileSync(join(process.cwd(), 'src', 'api', 'backend.ts'), 'utf8');
+    const activateAt = backendSrc.indexOf('const activate = async (live: DashboardSocket)');
+    const activateBody = backendSrc.slice(activateAt, backendSrc.indexOf('const live = await shared();', activateAt));
+    assert.match(activateBody, /normalized\.status === -32601/, 'the authority refusal is handled');
+    assert.ok(
+      activateBody.indexOf('normalized.status === -32601') < activateBody.indexOf('isColdSessionRpc(normalized)'),
+      'and it is checked before the cold branch (a -32601 is not a 4001)',
+    );
+    assert.match(activateBody, /adoptLease\(sessionId, answer\);[\s\S]{0,200}adoptOpenRequests\(answer\)/, 'lease first, then the open requests');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

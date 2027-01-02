@@ -1436,6 +1436,33 @@ function createDashboardBackend(settings: Settings): Backend {
           return;
         } catch (error) {
           const normalized = normalizeError(error);
+          /**
+           * 0.37.0 — THE AUTHORITY REFUSES `session.activate` WITH -32601.
+           *
+           * `session.activate` is a LEGACY-sidecar verb; the session authority answers the whole
+           * `session.*` namespace itself and never falls back (tui_gateway/ws_legacy_fallback.py).
+           * The old first call therefore died here and the watcher gave up: this socket was never
+           * attached to the live session's event stream, and the answer's `open_requests` — the
+           * authority's own snapshot, which is where a clarify asked on a PLATFORM turn (Desktop,
+           * Telegram…) lives — was never read. `session.resume` is the authority's attach verb: it
+           * joins the transport AND returns the snapshot, so it replaces the failed activate.
+           */
+          if (normalized.status === -32601 || /method not found/i.test(`${normalized.detail ?? ''} ${normalized.message}`)) {
+            try {
+              const answer = await live.rpc<Record<string, unknown>>('session.resume', {
+                session_id: leaseFor(sessionId),
+                omit_messages: true,
+                ...(profile ? { profile } : {}),
+              });
+              // The lease first: the replayed open_requests name the runtime id this answer carries.
+              adoptLease(sessionId, answer);
+              adoptOpenRequests(answer);
+              return;
+            } catch {
+              handlers.onUnavailable?.();
+              return;
+            }
+          }
           if (isColdSessionRpc(normalized)) {
             try {
               const lease = await resumeColdSession(live, sessionId, profile);
@@ -1461,7 +1488,12 @@ function createDashboardBackend(settings: Settings): Backend {
                   session_id: sessionId,
                   ...(profile ? { profile } : {}),
                 });
-                return adoptLease(sessionId, answer);
+                const lease = adoptLease(sessionId, answer);
+                // 0.37.0 — this resume IS the attach too: its answer carries the open questions
+                // (an authority-backed gateway answers `session.resume` itself). Dropping them is
+                // how a clarify asked before the viewer attached stayed invisible on the thread.
+                adoptOpenRequests(answer);
+                return lease;
               });
               return;
             } catch {
