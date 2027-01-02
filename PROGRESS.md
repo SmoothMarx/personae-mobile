@@ -5003,3 +5003,13 @@ HQ Windows Downloads. Layout behaviour not exercised on a device from this host.
   poll now also yields waitingIds → merged into the live set (dot amber + unread bucket + rail bead).
 - Blue ('working') added to the session-dot state (light only; profile rollups stay 3-state).
 - Suite 511/511. CI 53323399006 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
+
+## 0.44.0 — composer keys + streaming auto-scroll (2027-01-02)
+
+- iOS hardware Return sends; on-screen keyboard Return and hardware ctrl+Return insert a newline.
+  submitBehavior="submit" + keyboard visibility decides; ctrl+Return comes from a new local Expo
+  module KeyCommands (UIKeyCommand on the root view controller, event onKeyCombo). Android untouched.
+- Streaming turns scroll without animation (pure scrollAnimationFor): an animated scroll restarted
+  per delta read as "away from the end" and dropped the pin mid-answer.
+- Suite 512/512. CI 53329000160 failed (addKeyCommand on UIWindow — it is a UIViewController API),
+  fixed in 53330811419 → E:\SmoothMarx\Downloads\personae-0.28.0-split-unsigned.ipa.
