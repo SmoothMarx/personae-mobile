@@ -164,6 +164,8 @@ export function railBlocks(input: {
     sections?: ({ id: string; name: string } & RailSectionDesign)[];
     members?: Record<string, string>;
     collapsed?: string[];
+    /** 0.39.0 — the manual profile order per scope, the rail's drag writes it (`sections-v1.order`). */
+    order?: Record<string, string[]>;
   }) | null;
 }): RailBlock[] {
   const [all, ...discs] = input.entries ?? [];
@@ -177,9 +179,12 @@ export function railBlocks(input: {
   }
   const members = model?.members ?? {};
   const collapsed = new Set(model?.collapsed ?? []);
+  const order = model?.order ?? {};
   const claimed = new Set<string>();
   for (const section of sections) {
-    const mine = discs.filter((entry) => entry.profile !== null && members[String(entry.profile)] === section.id);
+    const held = discs.filter((entry) => entry.profile !== null && members[String(entry.profile)] === section.id);
+    // 0.39.0 — a dragged manual order (`order[sectionId]`) wins over the entries' own order.
+    const mine = applyOrder(held, order[section.id]);
     for (const entry of mine) claimed.add(String(entry.profile));
     const folded = collapsed.has(section.id);
     out.push({
@@ -197,8 +202,23 @@ export function railBlocks(input: {
       ...(section.image ? { image: String(section.image) } : {}),
     });
   }
-  for (const entry of discs) {
-    if (!claimed.has(String(entry.profile))) out.push({ kind: 'entry', key: `entry:${String(entry.profile)}`, entry });
+  const loose = applyOrder(
+    discs.filter((entry) => !claimed.has(String(entry.profile))),
+    order.__unassigned__,
+  );
+  for (const entry of loose) {
+    out.push({ kind: 'entry', key: `entry:${String(entry.profile)}`, entry });
   }
   return out;
+}
+
+/** 0.39.0 — `order[scope]` first (named profiles in that order), then whatever the entries brought. */
+function applyOrder(entries: RailEntry[], order: string[] | undefined): RailEntry[] {
+  if (!order || !order.length) return entries;
+  const rank = new Map(order.map((name, index) => [name, index]));
+  const known = entries
+    .filter((entry) => rank.has(String(entry.profile)))
+    .sort((a, b) => (rank.get(String(a.profile)) ?? 0) - (rank.get(String(b.profile)) ?? 0));
+  const fresh = entries.filter((entry) => !rank.has(String(entry.profile)));
+  return [...known, ...fresh];
 }

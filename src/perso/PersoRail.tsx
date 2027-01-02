@@ -27,6 +27,7 @@ import { dotColorKey } from '../logic/lights';
 import type { RailEntry } from './rail';
 import { folderIcon } from './folderIcons';
 import { railBlocks, type RailBlock } from './rail';
+import type { DragPayload, DropTarget } from '../split/dnd';
 import { solidColour, softColour } from '../logic/colours';
 import { colors, space } from '../theme';
 import { useTextScale } from '../SettingsContext';
@@ -123,6 +124,14 @@ export function PersoRail(props: {
   onToggleFolder?: (id: string) => void;
   /** 0.35.0 — the folder the list is filtered to (drawn with an accent ring). */
   activeFolder?: string | null;
+  /** 0.39.0 — the split's drag controller: pan handlers for a draggable payload… */
+  dragFor?: (payload: DragPayload) => import('react-native').GestureResponderHandlers;
+  /** …and the ref callback that registers a drop target view. */
+  registerDrop?: (key: string, payload: DropTarget) => (view: unknown) => void;
+  /** The target key currently under the finger (drawn lit). */
+  highlightKey?: string | null;
+  /** 0.39.0 — a drag is in flight: the rail's own scroll must not steal the move. */
+  dragActive?: boolean;
 }): React.ReactElement {
   // The rail follows the text-size step like every other sheet: the monogram inside a disc scales,
   // so a disc frozen at 38 px would clip its own initial at the larger steps.
@@ -134,19 +143,28 @@ export function PersoRail(props: {
     [props.entries, props.sections],
   );
 
-  const renderDisc = (key: string, entry: RailEntry) => {
+  const renderDisc = (key: string, entry: RailEntry, inFolder: string | null = null) => {
     const a11y = entry.profile === null
       ? t.perso.railAllLabel
       : t.perso.railProfileLabel(entry.label, entry.rollup.count);
-    return (
+    const profileName = entry.profile === null ? '' : String(entry.profile);
+    const section = inFolder ?? (profileName ? props.sections?.members?.[profileName] ?? null : null);
+    const dropKey = profileName ? `rail-profile:${profileName}` : 'rail-all';
+    const drop: DropTarget = profileName
+      ? { kind: 'rail-profile', key: `rail-profile:${profileName}`, name: profileName, section }
+      : { kind: 'rail-all', key: 'rail-all' };
+    const payload: DragPayload | null = profileName
+      ? { kind: 'profile', key: `rail-profile:${profileName}`, name: profileName, title: entry.label, section }
+      : null;
+    const lit = props.highlightKey === dropKey;
+    const press = (
       <Pressable
-        key={key}
         onPress={() => props.onSelect(entry.profile)}
         accessibilityRole="button"
         accessibilityLabel={a11y}
         accessibilityState={{ selected: entry.active }}
         hitSlop={4}
-        style={({ pressed }) => [styles.item, entry.active && styles.itemActive, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.item, entry.active && styles.itemActive, lit && styles.dropHover, pressed && styles.pressed]}
       >
         <View style={[styles.disc, entry.active && styles.discActive]}>
           {entry.profile === null ? (
@@ -160,6 +178,15 @@ export function PersoRail(props: {
         <View style={[styles.bead, { backgroundColor: BEAD_COLOUR[dotColorKey(entry.rollup.state)] }]} />
       </Pressable>
     );
+    return (
+      <View
+        key={key}
+        ref={props.registerDrop?.(dropKey, drop) as never}
+        {...(payload && props.dragFor ? props.dragFor(payload) : {})}
+      >
+        {press}
+      </View>
+    );
   };
 
   return (
@@ -169,6 +196,7 @@ export function PersoRail(props: {
         contentContainerStyle={styles.content}
         // A rail is short by nature; when it is not, it scrolls on its own and never pushes the list.
         bounces={false}
+        scrollEnabled={!props.dragActive}
       >
         {blocks.map((block) => {
           if (block.kind === 'entry') return renderDisc(block.key, block.entry);
@@ -177,6 +205,12 @@ export function PersoRail(props: {
           const edge = block.collapsed ? colors.border : solidColour(block.color) ?? colors.muted;
           return (
             <React.Fragment key={block.key}>
+              <View
+                ref={props.registerDrop?.(`rail-folder:${block.id}`, { kind: 'rail-folder', key: `rail-folder:${block.id}`, id: block.id }) as never}
+                {...(props.dragFor
+                  ? props.dragFor({ kind: 'folder', key: `rail-folder:${block.id}`, id: block.id, title: block.name })
+                  : {})}
+              >
               <Pressable
                 onPress={() => {
                   // 0.35.0 — the members slide in/out instead of snapping.
@@ -187,7 +221,12 @@ export function PersoRail(props: {
                 accessibilityLabel={`${block.name} (${block.count})`}
                 accessibilityState={{ expanded: !block.collapsed }}
                 hitSlop={4}
-                style={({ pressed }) => [styles.item, styles.folderItem, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.item,
+                  styles.folderItem,
+                  props.highlightKey === `rail-folder:${block.id}` && styles.dropHover,
+                  pressed && styles.pressed,
+                ]}
               >
                 <View
                   style={[
@@ -219,7 +258,8 @@ export function PersoRail(props: {
                   {block.name}
                 </Text>
               </Pressable>
-              {block.entries.map((entry) => renderDisc(`child:${block.id}:${String(entry.profile)}`, entry))}
+              </View>
+              {block.entries.map((entry) => renderDisc(`child:${block.id}:${String(entry.profile)}`, entry, block.id))}
             </React.Fragment>
           );
         })}
@@ -242,6 +282,8 @@ const makeStyles = (scale: TextScaleStep) => {
     item: { width: disc + 8, height: disc + 8, alignItems: 'center', justifyContent: 'center' },
     itemActive: {},
     pressed: { opacity: 0.6 },
+    // 0.39.0 — the target under the finger lights up while a row/folder is dragged over it.
+    dropHover: { borderRadius: 8, backgroundColor: colors.accent + '22' },
     disc: {
       width: disc,
       height: disc,

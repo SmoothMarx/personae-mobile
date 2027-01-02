@@ -22,6 +22,7 @@ import {
   httpRemote,
   writeFocusOp,
   writeSectionsOp,
+  writeSessionOrderOp,
   type FocusWriteResult,
   type Obj,
   type SectionsOp,
@@ -121,6 +122,8 @@ export function useUiSync(opts: {
    * removal). `null` when the sync is not configured yet.
    */
   writeFocus: (op: FocusOp) => Promise<FocusWriteResult | null>;
+  /** 0.39.0 — the only way this surface writes `session-order-v1` (the iPad's session drag). */
+  writeSessionOrder: (profile: string, ids: readonly string[]) => Promise<SectionsWriteResult | null>;
 } {
   const sync = useRef<UiSync | null>(null);
   const [status, setStatus] = useState<SyncStatus>('idle');
@@ -181,5 +184,15 @@ export function useUiSync(opts: {
     [opts.enabled, opts.baseUrl, opts.token],
   );
 
-  return { sync, status, writeSections, writeFocus };
+  const writeSessionOrder = useCallback(
+    async (profile: string, ids: readonly string[]) => {
+      const baseUrl = opts.baseUrl;
+      const token = opts.token;
+      if (!opts.enabled || !baseUrl || !token) return null;
+      return writeSessionOrderOp(httpRemote(baseUrl, token), profile, ids);
+    },
+    [opts.enabled, opts.baseUrl, opts.token],
+  );
+
+  return { sync, status, writeSections, writeFocus, writeSessionOrder };
 }

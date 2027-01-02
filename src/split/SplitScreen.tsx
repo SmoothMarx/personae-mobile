@@ -24,6 +24,7 @@ import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
   FlatList,
   LayoutAnimation,
@@ -46,6 +47,7 @@ import { useFocus } from '../focus/useFocus';
 import { softColour, solidColour } from '../logic/colours';
 import { t, useLanguage } from '../i18n';
 import { conversations, type FeedSession, type SessionRowModel } from '../logic/rosterFeed';
+import { UNASSIGNED, applyScopeOrder } from '../logic/sections';
 import type { RailEntry } from '../perso/rail';
 import { parseActive, railEntries, railOrder } from '../perso/rail';
 import { PersoRail, railWidthFor } from '../perso/PersoRail';
@@ -58,6 +60,8 @@ import ThreadScreen from '../thread/ThreadScreen';
 import { useBackend } from '../useBackend';
 import { FOCUS_STRIP_WIDTH, clampLeftWidth, defaultLeftWidth, retractTitle } from './layout';
 import { buildSplitList, type SplitItem, type SplitList } from './model';
+import { moveOnto, type DragPayload, type DropAction, type DropTarget } from './dnd';
+import { useDragController, type DragScroll } from './useDragController';
 
 /** Device-local: which profile the list is narrowed to (`''` = All). */
 const SPLIT_FILTER_KEY = 'personae.split.profile';
@@ -258,6 +262,107 @@ export function SplitScreen() {
   const items = split.items;
   const running = split.running;
 
+  // ── 0.39.0 — drag and drop: long-press to lift, floating row, lit targets, edge auto-scroll ──
+  const listRef = useRef<FlatList<SplitItem>>(null);
+  const listBoxRef = useRef<unknown>(null);
+  const listOffset = useRef(0);
+  const listContentH = useRef(0);
+  const listViewH = useRef(0);
+  const listBounds = useRef<{ top: number; bottom: number } | null>(null);
+  const measureListBounds = useCallback(() => {
+    const node = listBoxRef.current as { measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void } | null;
+    node?.measureInWindow?.((_x, y, _w, h) => {
+      if (Number.isFinite(y) && h > 0) listBounds.current = { top: y, bottom: y + h };
+    });
+  }, []);
+  const dragScroll = useRef<DragScroll | null>(null);
+  if (!dragScroll.current) {
+    dragScroll.current = {
+      scrollBy: (dy: number) => {
+        const max = Math.max(0, listContentH.current - listViewH.current);
+        const next = Math.min(max, Math.max(0, listOffset.current + dy));
+        listRef.current?.scrollToOffset({ offset: next, animated: false });
+      },
+      bounds: () => listBounds.current,
+    };
+  }
+
+  /** One profile's session ids in the order the list draws them (the session drag rewrites this). */
+  const profileIdOrder = useCallback(
+    (profile: string): string[] => {
+      const out: string[] = [];
+      for (const item of split.items) {
+        if (item.kind === 'groupbox') {
+          if (item.profile !== profile) continue;
+          for (const bucket of item.buckets) for (const model of bucket.sessions) out.push(model.id);
+        } else if (item.kind === 'session' && item.model.profile === profile) {
+          out.push(item.model.id);
+        }
+      }
+      for (const model of split.running) if (model.profile === profile) out.push(model.id);
+      return [...new Set(out)];
+    },
+    [split],
+  );
+
+  /** The names the rail draws inside one folder scope (null = ungrouped), manual order applied. */
+  const namesInScope = useCallback(
+    (section: string | null): string[] => {
+      const names = rail
+        .filter((entry) => entry.profile !== null)
+        .filter((entry) => (roster.sections.members?.[String(entry.profile)] ?? null) === (section ?? null))
+        .map((entry) => String(entry.profile));
+      return applyScopeOrder(names, roster.sections.order?.[section ?? UNASSIGNED], (name) => name);
+    },
+    [rail, roster.sections],
+  );
+
+  const performDrop = useCallback(
+    (action: DropAction) => {
+      switch (action.kind) {
+        case 'file-session':
+          roster.sessionGroupActions.file(action.profile, [action.sessionId], action.groupId);
+          break;
+        case 'reorder-session': {
+          // Dragging a session re-orders the profile's list: the sort mode becomes manual and the
+          // order document takes the drawn sequence with the dragged row moved onto the target row.
+          const next = moveOnto(profileIdOrder(action.profile), action.sessionId, action.ontoId);
+          roster.sessionSortActions.set(action.profile, 'manual');
+          roster.sessionOrderActions.set(action.profile, next);
+          break;
+        }
+        case 'reorder-group':
+          roster.sessionGroupActions.place(action.profile, action.groupId, action.ontoId);
+          break;
+        case 'assign-profile':
+          roster.fileInto([action.profile], action.sectionId);
+          break;
+        case 'reorder-profile': {
+          const next = moveOnto(namesInScope(action.section), action.name, action.ontoName);
+          roster.sectionActions.order(action.section ?? UNASSIGNED, next);
+          break;
+        }
+        case 'reorder-section':
+          roster.sectionActions.place(action.id, action.ontoId);
+          break;
+      }
+    },
+    [
+      namesInScope,
+      profileIdOrder,
+      roster.fileInto,
+      roster.sectionActions,
+      roster.sessionGroupActions,
+      roster.sessionOrderActions,
+      roster.sessionSortActions,
+    ],
+  );
+
+  const dnd = useDragController({ onDrop: performDrop, scroll: dragScroll });
+  const dndDragRef = useRef(dnd.draggingRef);
+  dndDragRef.current = dnd.draggingRef;
+  const dndRemeasure = dnd.remeasure;
+
   // ── the divider ──────────────────────────────────────────────────────────────
   const leftWidthRef = useRef(0);
   const dragStart = useRef(0);
@@ -327,17 +432,42 @@ export function SplitScreen() {
   }, [mode]);
 
   const rowFor = useCallback(
-    (model: SessionRowModel, spinner = false) => {
+    (model: SessionRowModel, spinner = false, groupId: string | null = null) => {
       const isSelected = selected?.id === model.id && (selected?.profile ?? '') === (model.profile ?? '');
       const showAvatar = mode === 'focus';
       const showLabel = mode === 'focus' || active === null;
+      const rowKey = `row:${model.profile}:${model.id}`;
+      const dragPayload: DragPayload = {
+        kind: 'session',
+        key: rowKey,
+        profile: model.profile,
+        id: model.id,
+        title: model.title,
+        groupId,
+      };
+      const rowTarget: DropTarget = {
+        kind: 'row',
+        key: rowKey,
+        profile: model.profile,
+        sessionId: model.id,
+        groupId,
+      };
+      const lit = dnd.highlight === rowKey;
       return (
-        <Pressable
+        <View
           key={`${model.profile}:${model.id}`}
-          onPress={() => openRow(model)}
+          ref={dnd.registerTarget(rowKey, rowTarget) as never}
+          {...dnd.dragProps(dragPayload)}
+        >
+        <Pressable
+          onPress={() => {
+            // A row lifted and released without a drag must not open the thread.
+            if (dnd.justLifted()) return;
+            openRow(model);
+          }}
           accessibilityRole="button"
           accessibilityLabel={model.title}
-          style={({ pressed }) => [styles.row, isSelected && styles.rowActive, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.row, isSelected && styles.rowActive, lit && styles.dropHoverRow, pressed && styles.pressed]}
         >
           <View style={[styles.rowBar, { backgroundColor: model.color ?? 'transparent' }]} />
           {showAvatar ? (
@@ -373,9 +503,10 @@ export function SplitScreen() {
             {model.age ? <Text style={styles.rowAge}>{model.age}</Text> : null}
           </View>
         </Pressable>
+        </View>
       );
     },
-    [active, labelOf, mode, openRow, roster.avatarUrls, selected, styles],
+    [active, dnd, labelOf, mode, openRow, roster.avatarUrls, selected, styles],
   );
 
   const renderItem = useCallback(
@@ -393,32 +524,53 @@ export function SplitScreen() {
         // it softly (header and rows share the paint). 0.33.0 drew a flat heading row over plain rows.
         const fill = softColour(item.color, 0.22);
         const edge = solidColour(item.color) ?? colors.border;
+        const boxKey = `box:${item.profile}:${item.id}`;
+        const boxTarget: DropTarget = { kind: 'box', key: boxKey, profile: item.profile, groupId: item.id };
+        const headPayload: DragPayload = {
+          kind: 'group',
+          key: `head:${item.profile}:${item.id}`,
+          profile: item.profile,
+          id: item.id,
+          title: item.name,
+        };
+        const boxLit = dnd.highlight === boxKey;
         return (
-          <View style={[styles.groupBox, { borderColor: edge, backgroundColor: fill ?? colors.panel }]}>
-            <Pressable
-              onPress={() => {
-                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                roster.sessionGroupActions.toggle(item.profile, item.id);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={t.roster.sessionGroups.toggle(item.name, item.count)}
-              accessibilityState={{ expanded: !item.collapsed }}
-              style={({ pressed }) => [styles.groupRow, pressed && styles.pressed]}
-            >
-              <Ionicons name={item.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
-              <View style={[styles.groupSwatch, { backgroundColor: edge }]} />
-              <Text style={styles.groupName} numberOfLines={1}>
-                {active === null ? `${labelOf(item.profile)} · ${item.name}` : item.name}
-              </Text>
-              <Text style={styles.groupCount}>{item.count}</Text>
-            </Pressable>
+          <View
+            ref={dnd.registerTarget(boxKey, boxTarget) as never}
+            style={[
+              styles.groupBox,
+              { borderColor: edge, backgroundColor: fill ?? colors.panel },
+              boxLit && styles.dropHoverBox,
+            ]}
+          >
+            {/* 0.39.0 — the heading is the group's drag handle: drag it onto another group to re-order. */}
+            <View {...dnd.dragProps(headPayload)}>
+              <Pressable
+                onPress={() => {
+                  if (dnd.justLifted()) return;
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  roster.sessionGroupActions.toggle(item.profile, item.id);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t.roster.sessionGroups.toggle(item.name, item.count)}
+                accessibilityState={{ expanded: !item.collapsed }}
+                style={({ pressed }) => [styles.groupRow, pressed && styles.pressed]}
+              >
+                <Ionicons name={item.collapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={colors.muted} />
+                <View style={[styles.groupSwatch, { backgroundColor: edge }]} />
+                <Text style={styles.groupName} numberOfLines={1}>
+                  {active === null ? `${labelOf(item.profile)} · ${item.name}` : item.name}
+                </Text>
+                <Text style={styles.groupCount}>{item.count}</Text>
+              </Pressable>
+            </View>
             {item.buckets.map((group) => (
               <React.Fragment key={group.bucket}>
                 <View style={styles.boxBucket} accessibilityRole="header">
                   <Text style={styles.boxBucketLabel}>{bucketLabel(group.bucket)}</Text>
                   <Text style={styles.groupCount}>{group.sessions.length}</Text>
                 </View>
-                {group.sessions.map((model) => rowFor(model, group.bucket === 'running'))}
+                {group.sessions.map((model) => rowFor(model, group.bucket === 'running', item.id))}
               </React.Fragment>
             ))}
           </View>
@@ -426,7 +578,7 @@ export function SplitScreen() {
       }
       return rowFor(item.model);
     },
-    [active, labelOf, roster.sessionGroupActions, rowFor, styles],
+    [active, dnd, labelOf, roster.sessionGroupActions, rowFor, styles],
   );
 
   /** Focus mini strip row: short title, avatar, a status dot (spinner while running). */
@@ -608,7 +760,15 @@ export function SplitScreen() {
         ) : null}
       </View>
     ) : (
-      <View style={[styles.listPane, { width: paneWidth }]}>
+      <View
+        ref={(node: unknown) => {
+          listBoxRef.current = node;
+          // The whole list pane is the "plain list" drop target: a grouped session dropped here leaves its group.
+          dnd.registerTarget('list', { kind: 'list', key: 'list', profile: active })(node);
+        }}
+        onLayout={measureListBounds}
+        style={[styles.listPane, { width: paneWidth }]}
+      >
         {searchOpen ? (
           <TextInput
             value={query}
@@ -627,12 +787,29 @@ export function SplitScreen() {
           </Pressable>
         ) : null}
         <FlatList
+          ref={listRef}
           style={styles.list}
+          // 0.39.0 — while a row is lifted the list must NOT steal the move as a scroll: the drag
+          // owns the responder; the edge band scrolls it programmatically instead.
+          scrollEnabled={!dnd.ghost}
           data={items}
           keyExtractor={(item) => item.key}
           renderItem={renderItem}
-          extraData={`${selected?.id ?? ''}|${language}`}
+          extraData={`${selected?.id ?? ''}|${language}|${dnd.highlight ?? ''}`}
           keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={50}
+          onScroll={(event) => {
+            listOffset.current = event.nativeEvent.contentOffset.y;
+            // 0.39.0 — while a row is being dragged the drop targets move with the scroll: re-measure.
+            if (dndDragRef.current?.current) dndRemeasure();
+          }}
+          onContentSizeChange={(_w, h) => {
+            listContentH.current = h;
+          }}
+          onLayout={(event) => {
+            listViewH.current = event.nativeEvent.layout.height;
+            measureListBounds();
+          }}
           refreshControl={
             <RefreshControl refreshing={roster.refreshing} onRefresh={() => void roster.refresh()} tintColor={colors.muted} />
           }
@@ -686,10 +863,20 @@ export function SplitScreen() {
   const railEl = (
     <PersoRail
       entries={rail}
-      onSelect={onDisc}
+      onSelect={(profile) => {
+        dnd.cancel();
+        onDisc(profile);
+      }}
       sections={roster.sections}
-      onToggleFolder={onFolderPress}
+      onToggleFolder={(id) => {
+        dnd.cancel();
+        onFolderPress(id);
+      }}
       activeFolder={folderFilter}
+      dragActive={Boolean(dnd.ghost)}
+      dragFor={dnd.dragProps}
+      registerDrop={dnd.registerTarget}
+      highlightKey={dnd.highlight}
     />
   );
 
@@ -766,6 +953,34 @@ export function SplitScreen() {
         ) : null}
       </View>
 
+      {/* 0.39.0 — the floating copy of the dragged row follows the finger (pointerEvents none). */}
+      {dnd.ghost ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.ghost,
+            { transform: [{ translateX: dnd.ghostX }, { translateY: dnd.ghostY }] },
+          ]}
+        >
+          <Ionicons
+            name={
+              dnd.ghost.kind === 'folder'
+                ? 'folder-outline'
+                : dnd.ghost.kind === 'profile'
+                  ? 'person-outline'
+                  : dnd.ghost.kind === 'group'
+                    ? 'albums-outline'
+                    : 'chatbox-ellipses-outline'
+            }
+            size={14}
+            color={colors.accentText}
+          />
+          <Text style={styles.ghostText} numberOfLines={1}>
+            {dnd.ghost.title}
+          </Text>
+        </Animated.View>
+      ) : null}
+
       <ActivitySheet
         visible={activityOpen}
         backend={backend}
@@ -816,6 +1031,29 @@ const makeStyles = (scale: TextScaleStep) => {
     stripDot: { width: 8, height: 8, borderRadius: 4 },
     stripBucket: { paddingHorizontal: space.xs, paddingVertical: 2, alignItems: 'center' },
     stripBucketLabel: { color: colors.muted, fontSize: scalePx(scale, 9), fontWeight: '800', letterSpacing: 0.4, textTransform: 'uppercase' },
+    // 0.39.0 — DnD: lit drop targets and the floating ghost.
+    dropHoverRow: { backgroundColor: colors.accent + '22' },
+    dropHoverBox: { borderWidth: 2 },
+    ghost: {
+      position: 'absolute',
+      left: 0,
+      top: 0,
+      zIndex: 999,
+      maxWidth: 220,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: space.xs,
+      paddingHorizontal: space.sm,
+      paddingVertical: 6,
+      borderRadius: radius.md,
+      backgroundColor: colors.accent,
+      shadowColor: '#000',
+      shadowOpacity: 0.25,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 6,
+    },
+    ghostText: { flexShrink: 1, color: colors.accentText, fontSize: scalePx(scale, 13), fontWeight: '700' },
     focusHandle: {
       position: 'absolute',
       left: 0,

@@ -247,6 +247,19 @@ export function moveGroup(state: SessionGroupsModel, profile: string, id: string
   return patchSlice(state, profile, { order });
 }
 
+/** 0.39.0 — drag a group heading onto another: move *id* to where *ontoId* sits in the order. */
+export function placeGroup(state: SessionGroupsModel, profile: string, id: string, ontoId: string): SessionGroupsModel {
+  if (id === ontoId) return state;
+  const slice = sliceFor(state, profile);
+  const order = [...slice.order];
+  const from = order.indexOf(id);
+  const to = order.indexOf(ontoId);
+  if (from < 0 || to < 0) return state;
+  order.splice(from, 1);
+  order.splice(to, 0, id);
+  return patchSlice(state, profile, { order });
+}
+
 /** Which group a session is in, or `null` (ungrouped — the ABSENCE of a membership). */
 export function groupOf(state: SessionGroupsModel, profile: string, sessionId: string): string | null {
   return sliceFor(state, profile).members[sessionId] ?? null;

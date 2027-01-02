@@ -239,6 +239,7 @@ import {
   moveGroup,
   normalizeSessionGroups,
   numberedGroupName,
+  placeGroup,
   renameGroup,
   sessionGroupBlocks,
   sliceFor,
@@ -249,9 +250,12 @@ import {
   addSection,
   deleteSection,
   groupsFor,
+  applyScopeOrder,
   normalizeSections,
+  placeSection,
   renameSection,
   sectionOf,
+  setScopeOrder,
 } from '../src/logic/sections';
 import { dotStateFor, isUnread, profileRollup, showBadge } from '../src/logic/lights';
 import {
@@ -287,6 +291,7 @@ import { parseRgb, softColour, solidColour } from '../src/logic/colours';
 import type { FeedSession } from '../src/logic/rosterFeed';
 import { CHAT_MIN_WIDTH, FOCUS_STRIP_WIDTH, LEFT_MIN_WIDTH, SPLIT_MIN_WIDTH, clampLeftWidth, defaultLeftWidth, isSplitWidth, retractTitle } from '../src/split/layout';
 import { buildSplitList } from '../src/split/model';
+import { moveOnto, resolveDrop, type DragPayload, type DropTarget } from '../src/split/dnd';
 import {
   EMPTY_PREFS,
   SWATCHES,
@@ -14251,7 +14256,7 @@ test('perso: the roster has a door to it, and the words exist in both languages'
 
     const split = read(join('src', 'split', 'SplitScreen.tsx'));
     assert.match(split, /sections=\{roster\.sections\}/, 'the split hands the shared sections model to the rail');
-    assert.match(split, /onToggleFolder=\{onFolderPress\}/, 'the folder press goes through the split handler');
+    assert.match(split, /onToggleFolder=\{\(id\) => \{\s*dnd\.cancel\(\);\s*onFolderPress\(id\);\s*\}\}/, 'the folder press goes through the split handler (after cancelling a pending lift, 0.39.0)');
     assert.match(split, /const onFolderPress = useCallback\([\s\S]{0,400}roster\.sectionActions\.toggle\(id\);/, 'which writes the synced sections document');
   });
 
@@ -14349,10 +14354,10 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.match(split, /const edge = solidColour\(item\.color\) \?\? colors\.border;/, 'and outlined in the colour itself');
     assert.match(
       split,
-      /style=\{\[styles\.groupBox, \{ borderColor: edge, backgroundColor: fill \?\? colors\.panel \}\]\}/,
-      'box style carries both',
+      /styles\.groupBox,\s*\{ borderColor: edge, backgroundColor: fill \?\? colors\.panel \},\s*boxLit && styles\.dropHoverBox,/,
+      'box style carries both (plus the 0.39.0 drop highlight)',
     );
-    assert.match(split, /\{group\.sessions\.map\(\(model\) => rowFor\(model, group\.bucket === 'running'\)\)\}/, 'the bucket\'s members render inside the box');
+    assert.match(split, /rowFor\(model, group\.bucket === 'running', item\.id\)/, 'the bucket\'s members render inside the box, tagged with their group for the drag');
     assert.match(split, /groupBox: \{\s*marginHorizontal: space\.xs,\s*marginTop: space\.xs,\s*borderRadius: radius\.md,\s*borderWidth: 1,/, 'box chrome');
 
     const model = read(join('src', 'split', 'model.ts'));
@@ -14558,6 +14563,122 @@ test('perso: the roster has a door to it, and the words exist in both languages'
     assert.ok(answerAt > 0, 'the footer Answer button is the one submit');
     assert.ok(body.indexOf('toggle(question.qid') < answerAt, 'the choice rows only toggle local picks');
     assert.ok(!/onAnswer\(/.test(body.slice(body.indexOf('(question.choices ?? []).map'), body.indexOf('onPress={() => focusOther'))), 'no answer fires from a choice row');
+  });
+
+  test('0.39.0: drag and drop — the desktop pane’s four kinds resolve to the same verdicts', () => {
+    const sessionDrag = (groupId: string | null): DragPayload => ({
+      kind: 'session', key: 'row:p:1', profile: 'p', id: '1', title: 'One', groupId,
+    });
+    const box = (groupId: string, profile = 'p'): DropTarget => ({ kind: 'box', key: `box:${profile}:${groupId}`, profile, groupId });
+    const row = (id: string, groupId: string | null, profile = 'p'): DropTarget => ({
+      kind: 'row', key: `row:${profile}:${id}`, profile, sessionId: id, groupId,
+    });
+    const list: DropTarget = { kind: 'list', key: 'list', profile: null };
+
+    // session → another group's box: file. Own box: nothing.
+    assert.deepEqual(resolveDrop(sessionDrag(null), [box('g1')]).action, { kind: 'file-session', profile: 'p', sessionId: '1', groupId: 'g1' });
+    assert.equal(resolveDrop(sessionDrag('g1'), [box('g1')]).action, null, 'already in that group');
+    // a row inside ANOTHER group is that group (nearest-first: the row is the hit)
+    assert.deepEqual(
+      resolveDrop(sessionDrag('g1'), [row('9', 'g2'), box('g2')]).action,
+      { kind: 'file-session', profile: 'p', sessionId: '1', groupId: 'g2' },
+      'a row of another group files, it does not re-order',
+    );
+    // onto a plain row of the same block: re-order, never a file (plug-in's same-block carve-out)
+    assert.deepEqual(
+      resolveDrop(sessionDrag('g1'), [row('2', 'g1'), box('g1')]).action,
+      { kind: 'reorder-session', profile: 'p', sessionId: '1', ontoId: '2' },
+    );
+    assert.deepEqual(
+      resolveDrop(sessionDrag(null), [row('2', null)]).action,
+      { kind: 'reorder-session', profile: 'p', sessionId: '1', ontoId: '2' },
+    );
+    // onto the plain list: a grouped session leaves its group; an ungrouped one has nothing to do
+    assert.deepEqual(resolveDrop(sessionDrag('g1'), [list]).action, { kind: 'file-session', profile: 'p', sessionId: '1', groupId: null });
+    assert.equal(resolveDrop(sessionDrag(null), [list]).action, null);
+    // cross-profile box is not a target
+    assert.equal(resolveDrop(sessionDrag(null), [box('g9', 'other')]).action, null);
+    // sessions never drop on the rail
+    assert.equal(resolveDrop(sessionDrag(null), [{ kind: 'rail-profile', key: 'rail-profile:q', name: 'q', section: null }]).action, null);
+
+    // group heading → another group of the same profile
+    const groupDrag: DragPayload = { kind: 'group', key: 'head:p:g1', profile: 'p', id: 'g1', title: 'A' };
+    assert.deepEqual(resolveDrop(groupDrag, [box('g2')]).action, { kind: 'reorder-group', profile: 'p', groupId: 'g1', ontoId: 'g2' });
+    assert.equal(resolveDrop(groupDrag, [box('g1')]).action, null);
+    assert.equal(resolveDrop(groupDrag, [box('g2', 'other')]).action, null);
+
+    // profile disc → same section re-orders, another section files, the All disc unfiles
+    const disc = (section: string | null): DragPayload => ({ kind: 'profile', key: 'rail-profile:a', name: 'a', title: 'A', section });
+    const rdisc = (name: string, section: string | null): DropTarget => ({ kind: 'rail-profile', key: `rail-profile:${name}`, name, section });
+    assert.deepEqual(resolveDrop(disc(null), [rdisc('b', null)]).action, { kind: 'reorder-profile', section: null, name: 'a', ontoName: 'b' });
+    assert.deepEqual(resolveDrop(disc('s1'), [rdisc('b', 's1')]).action, { kind: 'reorder-profile', section: 's1', name: 'a', ontoName: 'b' });
+    assert.deepEqual(resolveDrop(disc(null), [rdisc('b', 's2')]).action, { kind: 'assign-profile', profile: 'a', sectionId: 's2' });
+    assert.deepEqual(resolveDrop(disc(null), [{ kind: 'rail-folder', key: 'rail-folder:f1', id: 'f1' }]).action, { kind: 'assign-profile', profile: 'a', sectionId: 'f1' });
+    assert.deepEqual(resolveDrop(disc('s1'), [{ kind: 'rail-all', key: 'rail-all' }]).action, { kind: 'assign-profile', profile: 'a', sectionId: null });
+    assert.equal(resolveDrop(disc(null), [{ kind: 'rail-all', key: 'rail-all' }]).action, null);
+
+    // folder → another folder
+    const folder: DragPayload = { kind: 'folder', key: 'rail-folder:f1', id: 'f1', title: 'F1' };
+    assert.deepEqual(
+      resolveDrop(folder, [{ kind: 'rail-folder', key: 'rail-folder:f2', id: 'f2' }]).action,
+      { kind: 'reorder-section', id: 'f1', ontoId: 'f2' },
+    );
+    assert.equal(resolveDrop(folder, [{ kind: 'rail-folder', key: 'rail-folder:f1', id: 'f1' }]).action, null);
+
+    // nearest-first: the first actionable verdict wins and its key is the highlight
+    const verdict = resolveDrop(sessionDrag(null), [row('2', null), box('g1'), list]);
+    assert.equal(verdict.highlight, 'row:p:2');
+    assert.equal(resolveDrop(sessionDrag(null), [box('g1'), list]).highlight, 'box:p:g1');
+
+    // the move helper
+    assert.deepEqual(moveOnto(['a', 'b', 'c'], 'c', 'a'), ['c', 'a', 'b']);
+    assert.deepEqual(moveOnto(['a', 'b', 'c'], 'a', 'c'), ['b', 'c', 'a']);
+    assert.deepEqual(moveOnto(['a', 'b'], 'x', 'a'), ['a', 'b']);
+
+    // the pure state writers
+    const model = normalizeSections({
+      sections: [{ id: 's1', name: 'One' }, { id: 's2', name: 'Two' }, { id: 's3', name: 'Three' }],
+      members: { a: 's1' },
+    });
+    assert.deepEqual(placeSection(model, 's3', 's1').sections.map((x) => x.id), ['s3', 's1', 's2']);
+    assert.equal(placeSection(model, 's3', 'nope'), model, 'an unknown target is a no-op');
+    const ordered = setScopeOrder(model, 's1', ['b', 'a']);
+    assert.deepEqual(ordered.order.s1, ['b', 'a']);
+    assert.deepEqual(applyScopeOrder([{ n: 'a' }, { n: 'x' }, { n: 'b' }], ['b', 'a'], (row) => row.n).map((r) => r.n), ['b', 'a', 'x'], 'ordered names first, unseen after');
+
+    const groups = normalizeSessionGroups({
+      p: {
+        groups: [{ id: 'g1', name: 'A' }, { id: 'g2', name: 'B' }, { id: 'g3', name: 'C' }],
+        order: ['g1', 'g2', 'g3'],
+        members: {},
+        collapsed: [],
+      },
+    });
+    assert.deepEqual(placeGroup(groups, 'p', 'g3', 'g1').p.order, ['g3', 'g1', 'g2']);
+    assert.equal(placeGroup(groups, 'p', 'g3', 'nope'), groups, 'unknown target is a no-op');
+
+    // the source wiring
+    const split = read(join('src', 'split', 'SplitScreen.tsx'));
+    assert.match(split, /useDragController\(\{ onDrop: performDrop, scroll: dragScroll \}\)/, 'the split owns the drag controller');
+    assert.match(split, /roster\.sessionOrderActions\.set\(action\.profile, next\)/, 'a session drop writes session-order-v1');
+    assert.match(split, /roster\.sessionGroupActions\.place\(action\.profile, action\.groupId, action\.ontoId\)/, 'a heading drop re-orders the groups');
+    assert.match(split, /roster\.fileInto\(\[action\.profile\], action\.sectionId\)/, 'a disc drop files the profile into the folder');
+    assert.match(split, /roster\.sectionActions\.place\(action\.id, action\.ontoId\)/, 'a folder drop re-orders the rail folders');
+    assert.match(split, /pointerEvents="none"[\s\S]{0,400}styles\.ghost/, 'the floating ghost follows the finger');
+    assert.match(split, /dnd\.ghostX \}, \{ translateY: dnd\.ghostY \}/, 'and it is the Animated position');
+    assert.match(split, /dnd\.registerTarget\('list', \{ kind: 'list', key: 'list', profile: active \}\)/, 'the list pane is the unfile target');
+    assert.match(split, /\{\.\.\.dnd\.dragProps\(headPayload\)\}/, 'the group heading is the group drag');
+    assert.match(split, /\{\.\.\.dnd\.dragProps\(dragPayload\)\}/, 'the session row is a drag source');
+    assert.match(split, /dndDragRef\.current\?\.current\) dndRemeasure\(\)/, 'drop targets re-measure while the list auto-scrolls');
+    assert.match(split, /scrollBy: \(dy: number\)/, 'the edge band scrolls the list');
+
+    const rail = read(join('src', 'perso', 'PersoRail.tsx'));
+    assert.match(rail, /props\.dragFor\(\{ kind: 'folder', key: `rail-folder:\$\{block\.id\}`/, 'rail folders are drag sources');
+    assert.match(rail, /kind: 'profile', key: `rail-profile:\$\{profileName\}`/, 'rail discs are drag sources');
+    assert.match(rail, /props\.highlightKey === dropKey/, 'and the target under the finger lights up');
+    const hook = read(join('src', 'split', 'useDragController.ts'));
+    assert.match(hook, /const timer = setTimeout\([\s\S]{0,1600}\}, LONG_PRESS_MS\);/, 'a hold, not a tap, arms the drag');
+    assert.match(hook, /resolveDrop\(payload, hitTest\(x, y\)\)/, 'the pure resolver does the hit-test verdict');
   });
 
   test('0.30.0: one-screen sign-in — address, one button, the dashboard, "Continuar na app"', () => {

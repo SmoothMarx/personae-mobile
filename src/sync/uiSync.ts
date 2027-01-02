@@ -64,11 +64,13 @@ import {
   deleteSection,
   normalizeSections,
   renameSection,
+  setScopeOrder,
   toggleCollapsed,
   type Section,
   type SectionsModel,
   type SortMode,
 } from '../logic/sections';
+import { SESSION_ORDER_SYNC_KEY, normalizeSessionOrder } from '../logic/sessionOrder';
 import { log } from '../logging';
 
 export const SYNC_KEYS = [
@@ -287,7 +289,10 @@ export type SectionsOp =
   | { kind: 'remove'; id: string }
   | { kind: 'toggle'; id: string }
   | { kind: 'sort'; scope: string; mode: SortMode }
-  | { kind: 'assign'; profiles: string[]; sectionId: string | null };
+  | { kind: 'assign'; profiles: string[]; sectionId: string | null }
+  // 0.39.0 — the rail's drags: re-order the folders, and the manual profile order of one scope.
+  | { kind: 'order'; scope: string; names: string[] }
+  | { kind: 'sectionOrder'; ids: string[] };
 
 /**
  * Apply ONE op to a sections model. Pure, and exported because the merge rule is the whole point:
@@ -313,6 +318,20 @@ export function applySectionsOp(model: SectionsModel, op: SectionsOp): SectionsM
       return { ...model, sort: { ...model.sort, [op.scope]: op.mode } };
     case 'assign':
       return assignProfiles(model, op.profiles, op.sectionId);
+    case 'order':
+      return setScopeOrder(model, op.scope, op.names);
+    case 'sectionOrder': {
+      const byId = new Map(model.sections.map((section) => [section.id, section]));
+      const ordered: Section[] = [];
+      for (const id of op.ids) {
+        const section = byId.get(id);
+        if (!section) continue;
+        ordered.push(section);
+        byId.delete(id);
+      }
+      for (const section of model.sections) if (byId.has(section.id)) ordered.push(section);
+      return { ...model, sections: ordered };
+    }
   }
 }
 
@@ -365,6 +384,49 @@ export async function writeSectionsOp(remote: Remote, op: SectionsOp): Promise<S
   } catch (error) {
     const detail = (error as Error)?.message ?? 'the sections could not be written';
     log.warn('api', `sections not written: ${detail}`);
+    return { written: false, reason: 'failed', detail };
+  }
+  return { written: true, document: next as unknown as Obj };
+}
+
+// ───────────────────────────────────────── 0.39.0: the session-order writer ──
+
+/**
+ * Write ONE session re-order into `session-order-v1`: READ the desk's document, replace only the
+ * dragged profile's id list, write the document back. The same three rules as `writeSectionsOp`:
+ * read first, touch one entry, write nothing when unreadable. This document was READ-ONLY for
+ * this surface until the iPad got a drag of its own — a whole-value push from a local reading
+ * would still be wrong, so it goes entry-wise here too.
+ */
+export async function writeSessionOrderOp(
+  remote: Remote,
+  profile: string,
+  ids: readonly string[],
+): Promise<SectionsWriteResult> {
+  const clean = ids.map(String).filter(Boolean);
+  if (!profile || !clean.length) return { written: true, document: {} };
+  let view: StateView | null;
+  try {
+    view = await remote.get();
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the shared options could not be read';
+    log.warn('api', `session-order not written: ${detail}`);
+    return { written: false, reason: 'unreadable', detail };
+  }
+  if (view === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  const slot = view.keys?.[SESSION_ORDER_SYNC_KEY];
+  if (slot && (slot.value === undefined || slot.value === null || typeof slot.value !== 'object' || Array.isArray(slot.value))) {
+    return { written: false, reason: 'unreadable', detail: `${SESSION_ORDER_SYNC_KEY} has no readable value` };
+  }
+  const current = normalizeSessionOrder(slot?.value ?? {}) as Record<string, string[]>;
+  const next = { ...current, [profile]: clean };
+  const rev = Number(slot?.rev ?? 0) + 1;
+  try {
+    const answer = await remote.put({ keys: { [SESSION_ORDER_SYNC_KEY]: { value: next as unknown as Obj, rev } }, tombstones: [] });
+    if (answer === null) return { written: false, reason: 'unsupported', detail: 'this gateway has no shared options' };
+  } catch (error) {
+    const detail = (error as Error)?.message ?? 'the session order could not be written';
+    log.warn('api', `session-order not written: ${detail}`);
     return { written: false, reason: 'failed', detail };
   }
   return { written: true, document: next as unknown as Obj };

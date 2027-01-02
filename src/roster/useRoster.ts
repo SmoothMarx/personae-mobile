@@ -65,7 +65,9 @@ import {
   deleteSection,
   groupsFor,
   isCollapsed,
+  placeSection,
   renameSection,
+  setScopeOrder,
   toggleCollapsed as toggleSectionCollapsed,
   type Section,
   type SectionsModel,
@@ -77,6 +79,7 @@ import {
   fileSessions,
   isGroupCollapsed,
   moveGroup,
+  placeGroup,
   renameGroup,
   sessionGroupBlocks,
   toggleGroupCollapsed,
@@ -214,7 +217,7 @@ export function useRoster() {
 
   // ── options sync (0.6.0): groups/sort + session colours shared with the desktop pane ──
   const { activeUrl } = useConnectivity();
-  const { sync, status: syncStatus, writeSections, writeFocus } = useUiSync({
+  const { sync, status: syncStatus, writeSections, writeFocus, writeSessionOrder } = useUiSync({
     enabled: configured && settings.surface === 'dashboard',
     baseUrl: activeUrl || settings.baseUrl,
     token: settings.apiKey,
@@ -1045,6 +1048,21 @@ export function useRoster() {
         }));
         void writeSections({ kind: 'sort', scope, mode });
       },
+      /** 0.39.0 — rail drag: a folder dropped onto another moves to its slot. */
+      place: (id: string, ontoId: string) => {
+        let ids: string[] = [];
+        mutate((current) => {
+          const next = placeSection(current.sections, id, ontoId);
+          ids = next.sections.map((section) => section.id);
+          return { ...current, sections: next };
+        });
+        if (ids.length) void writeSections({ kind: 'sectionOrder', ids });
+      },
+      /** 0.39.0 — rail drag: the manual profile order of one scope (`order[scope]`). */
+      order: (scope: string, names: readonly string[]) => {
+        mutate((current) => ({ ...current, sections: setScopeOrder(current.sections, scope, names) }));
+        void writeSections({ kind: 'order', scope, names: [...names] });
+      },
     }),
     [mutate, writeSections],
   );
@@ -1067,6 +1085,9 @@ export function useRoster() {
         mutate((current) => ({ ...current, sessionGroups: toggleGroupCollapsed(current.sessionGroups, profile, id) })),
       move: (profile: string, id: string, delta: number) =>
         mutate((current) => ({ ...current, sessionGroups: moveGroup(current.sessionGroups, profile, id, delta) })),
+      /** 0.39.0 — a group heading dropped onto another: move to its slot. */
+      place: (profile: string, id: string, ontoId: string) =>
+        mutate((current) => ({ ...current, sessionGroups: placeGroup(current.sessionGroups, profile, id, ontoId) })),
       /** File one session, or many (a multiselect batch is ONE write, so it cannot half-apply). */
       file: (profile: string, sessionIds: readonly string[], groupId: string | null) =>
         mutate((current) => ({
@@ -1093,6 +1114,24 @@ export function useRoster() {
       modeFor: (profile: string) => sessionSortModeFor(prefs.sessionSort, profile),
     }),
     [mutate, prefs.sessionSort],
+  );
+
+  /**
+   * 0.39.0 — the SESSION-order writer the drag needs: `session-order-v1` was READ-ONLY for this
+   * surface until the iPad got a drag of its own. The local list is written at once and the desk's
+   * document is patched entry-wise (`writeSessionOrder`); the caller also flips the profile's sort
+   * mode to manual, which is what a drag means in the pane.
+   */
+  const sessionOrderActions = useMemo(
+    () => ({
+      set: (profile: string, ids: readonly string[]) => {
+        const clean = ids.map(String).filter(Boolean);
+        if (!profile || !clean.length) return;
+        mutate((current) => ({ ...current, sessionOrder: { ...current.sessionOrder, [profile]: clean } }));
+        void writeSessionOrder(profile, clean);
+      },
+    }),
+    [mutate, writeSessionOrder],
   );
 
   /**
@@ -1155,6 +1194,7 @@ export function useRoster() {
     /** 0.17.0 — the per-profile SESSION sort, and the verb that writes it. */
     sessionSort: prefs.sessionSort,
     sessionSortActions,
+    sessionOrderActions,
     /** 0.17.0 — the roster's filters, the verbs that write them, and the badge count. */
     filters: prefs.filters,
     filterActions,

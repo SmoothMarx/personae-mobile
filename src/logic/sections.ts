@@ -236,3 +236,43 @@ export function groupsFor<T>(model: SectionsModel, rows: T[], nameOf: (row: T) =
   }
   return groups;
 }
+
+
+/**
+ * 0.39.0 — rail drag: move the folder *id* to where *ontoId* sits (drop-onto semantics).
+ * Nothing else changes; an unknown id is a no-op.
+ */
+export function placeSection(model: SectionsModel, id: string, ontoId: string): SectionsModel {
+  if (id === ontoId) return model;
+  const from = model.sections.findIndex((section) => section.id === id);
+  const to = model.sections.findIndex((section) => section.id === ontoId);
+  if (from < 0 || to < 0) return model;
+  const sections = [...model.sections];
+  const [moved] = sections.splice(from, 1);
+  sections.splice(to, 0, moved);
+  return { ...model, sections };
+}
+
+/** 0.39.0 — rail drag: the manual profile order for one scope (`order[scope]`), the desk's shape. */
+export function setScopeOrder(model: SectionsModel, scope: string, names: readonly string[]): SectionsModel {
+  const key = String(scope ?? '');
+  if (!key) return model;
+  const clean = names.map(String).filter(Boolean);
+  const before = model.order[key] ?? [];
+  if (before.length === clean.length && before.every((entry, index) => entry === clean[index])) return model;
+  return { ...model, order: { ...model.order, [key]: clean } };
+}
+
+/**
+ * 0.39.0 — the order the rail draws for a scope: `order[scope]` first, then whatever the entries
+ * brought that the order has never seen (the desktop's applySessionOrder rule, same direction:
+ * an unseen profile is never parked behind a stale list — it goes after the named ones here
+ * because the rail's own recency list is the base).
+ */
+export function applyScopeOrder<T>(names: readonly T[], order: readonly string[] | undefined, nameOf: (row: T) => string): T[] {
+  if (!order || !order.length) return [...names];
+  const rank = new Map(order.map((name, index) => [name, index]));
+  const known = names.filter((row) => rank.has(nameOf(row))).sort((a, b) => (rank.get(nameOf(a)) ?? 0) - (rank.get(nameOf(b)) ?? 0));
+  const fresh = names.filter((row) => !rank.has(nameOf(row)));
+  return [...known, ...fresh];
+}
